@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.toolchain/
+tools/
+src-tauri/target/
+src-tauri/gen/
+*.log
+/XEN Media Downloader.exe
+/artifacts/

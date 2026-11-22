@@ -1,0 +1,13 @@
+# Windows ARM64 feasibility
+
+Measured November 21, 2026 on the development Surface Pro X. Windows 11 Home build 26200; native Arm64; Microsoft SQ1 at 3.0 GHz with eight cores and eight logical processors; 8,090,812,416 bytes physical memory (~7.54 GiB visible); Qualcomm Adreno 680 driver 27.20.2140.0; WebView2 registry version 157.0.4341.60. Free physical memory at one preflight was ~1.03 GiB and disk had ~237.8 GiB free. Both values depend on workload. The desktop was in ordinary use. [Microsoft hardware family](https://support.microsoft.com/en-us/surface/models/surface-pro-x-features-and-specs)
+
+| Classification | Evidence and limit |
+| --- | --- |
+| VERIFIED ON DEVICE | Pinned native ARM64 FFmpeg and FFprobe. H.264/AAC CPU export at 360p and 1080p. D3D11VA H.264 decode to native D3D11 surfaces with explicit NV12 download. Qualcomm Media Foundation H.264 1080p export from NV12, verified for this fixture and driver. |
+| LIKELY FEASIBLE | FFmpeg clip cuts, local analysis, 540p proxies, captions and an initial flat timeline on a single editing/analysis lane. Measured preview proxy generation, not player UI. |
+| REQUIRES PROTOTYPE | WebView2 seek/playback, UI synchronization and audible output, VFR/pixel parity, multi-track real-time preview, HEVC/VP9/AV1 support per backend, hardware export for other frame rates/resolutions, small ARM64-native whisper.cpp, low-resource ONNX and AppContainer worker. Builds listing codecs do not establish OS or device support. |
+| UNSUPPORTED | CUDA/NVENC depend on NVIDIA hardware, absent from this device. Treat emulated x64 tools as unqualified for this release. User-mode emulation does not supply matching drivers. |
+| NOT PRACTICAL | Default SD/FLUX, Wan or LTX inference on this shared-memory SQ1 machine given the documented footprints and no measured compatible accelerated path. Revisit on suitable hardware. |
+
+CPU render is the baseline fallback. Add opt-in hardware capability detection, normalize NV12, and run an encode/decode check at the selected resolution/fps before advertising acceleration. Monitor a measured workload across codec, crop, color and audio sync. CPU-to-hardware numbers compare wall time for one fixture using different encoder settings and don't establish equivalent quality. Separate startup, seek, export, validation and full app-tree memory. Test longer sequences, battery/thermal load, a clean account and a second supported ARM64 GPU. [Windows on Arm FAQ](https://learn.microsoft.com/en-us/windows/arm/faq) · [Media Foundation H.264 encoder](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder) · [Results](PROOF_OF_CONCEPT_RESULTS.md)

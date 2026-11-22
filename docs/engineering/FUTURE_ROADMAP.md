@@ -1,0 +1,9 @@
+# Future roadmap
+
+All entries below are planned. Ship in separate gated missions after requirements, research, threat model and measurable acceptance checks.
+
+- **XEN Studio.** Multi-clip editing, timeline architecture, audio tracks, captions and subtitles, reusable templates, export presets, batch media processing, audio normalization, Smart Clips, and Creator automation. [Studio roadmap](../xen-studio/IMPLEMENTATION_ROADMAP.md)
+- **XEN Media Library.** Folder-based indexing, individual video inspection, thumbnails, metadata extraction, visual content analysis, audio transcription, descriptive asset names and searchable tags, collections and favorites, duplicate detection, safe physical renaming with approval and recovery, drag-and-drop into Studio, local-first storage, and optional AI-assisted semantic search. Personal Grok-generated media stays outside this mission. [Media Library architecture](../future-product/XEN_MEDIA_LIBRARY_ARCHITECTURE.md)
+- **XEN Voice.** Local voice generation, voice library, narration assets, pronunciation controls, speech-to-text, caption generation, optional cloud voice providers, consent and licensing controls. [Voice research](../future-product/XEN_VOICE_RESEARCH.md)
+- **AI and integrations.** Optional local AI, OpenAI API integration, AI-assisted editing, image generation, media understanding, optional MCP connector architecture, external media storage, publishing integrations, and automation workflows. [AI engine research](../xen-studio/AI_ENGINE_RESEARCH.md)
+- **Commercial readiness.** Product identity and branding, professional website, secure downloads, Windows ARM64 and x64, installer and code signing strategy, updates and rollback, licensing, privacy and legal documentation, support, controlled beta, and evidence-based pricing and monetization. [Commercial readiness](../future-product/COMMERCIAL_READINESS.md)

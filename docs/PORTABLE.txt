@@ -1,0 +1,15 @@
+XEN Media Downloader for Windows ARM64
+
+Extract the entire archive and run XEN Media Downloader.exe. Keep tools next
+to the executable. Windows ARM64 with WebView2 is required. The archive
+includes Deno for YouTube stream selection. The app stores the destination
+and history in Windows local app data and accepts public HTTPS sources.
+
+Use only authorized sources. Site access and available formats vary.
+
+Included media tool sources
+yt-dlp 2026.10.26: https://github.com/yt-dlp/yt-dlp/tree/2026.10.26
+FFmpeg / FFprobe snapshot N-128970-g11337618b2-20261116:
+https://github.com/FFmpeg/FFmpeg/tree/11337618b2
+https://github.com/yt-dlp/FFmpeg-Builds
+Deno v2.9.8: https://github.com/denoland/deno/tree/v2.9.8

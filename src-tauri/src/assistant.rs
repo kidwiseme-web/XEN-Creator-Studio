@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::{ErrorKind, Read, Write},
     net::TcpListener,
@@ -413,6 +413,7 @@ enum PlanAction {
         episodes_per_season: Option<u32>,
         formats: Option<Vec<String>>,
         output_folder: Option<String>,
+        captions: Option<bool>,
     },
     OpenBrowser {
         platform: String,
@@ -435,6 +436,12 @@ enum PlanAction {
         asset_id: String,
         title: String,
         kind: String,
+    },
+    Registry {
+        action_id: String,
+        inputs: BTreeMap<String, String>,
+        #[serde(default)]
+        captions: Option<bool>,
     },
 }
 
@@ -505,6 +512,7 @@ pub(crate) enum PreparedAction {
         outputs: Vec<PlannedClip>,
         fail_reason: Option<String>,
         dynamic: bool,
+        captions: bool,
     },
     OpenBrowser {
         platform: String,
@@ -525,6 +533,10 @@ pub(crate) enum PreparedAction {
     StudioAsset {
         asset_action: String,
         asset_id: String,
+    },
+    Registry {
+        action_id: String,
+        inputs: BTreeMap<String, String>,
     },
 }
 
@@ -649,7 +661,180 @@ fn reframe_preview_note(smart_reframe: bool, formats: &[String], planned: &[Plan
     }
 }
 
-fn build_preview(plan: &Plan, env: &PreviewEnv, probe: &dyn Fn(&Path) -> Result<f64, String>) -> PreparedPlan {
+fn preview_from_action_preview(preview: crate::studio_actions::ActionPreview) -> PreviewAction {
+    PreviewAction {
+        action: preview.action,
+        title: preview.title,
+        summary: preview.summary,
+        inputs: preview.inputs,
+        output_folder: preview.output_folder,
+        outputs: preview.outputs,
+        output_count: preview.output_count,
+        files_note: preview.files_note,
+        estimate: preview.estimate,
+        undoable: preview.undoable,
+        undo_note: preview.undo_note,
+        warning: preview.warning,
+    }
+}
+
+fn registry_warning_preview(action: &str, title: &str, message: &str) -> PreviewAction {
+    PreviewAction {
+        action: action.into(),
+        title: title.into(),
+        summary: format!("{} cannot run yet: {message}", title),
+        inputs: Vec::new(),
+        output_folder: String::new(),
+        outputs: Vec::new(),
+        output_count: 0,
+        files_note: "0 files. This step cannot run yet.".into(),
+        estimate: "Fix the input or setting named in this warning, then preview again.".into(),
+        undoable: false,
+        undo_note: "Nothing runs, so there is nothing to undo.".into(),
+        warning: message.into(),
+    }
+}
+
+fn plan_action_for_registry(action: &str, inputs: &BTreeMap<String, String>) -> Result<PlanAction, String> {
+    let get = |name: &str| inputs.get(name).map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
+    match action {
+        "download" => Ok(PlanAction::Download {
+            url: get("url").ok_or("Missing required input \"url\" for Download a link.")?,
+            mode: get("mode"),
+            folder: get("folder"),
+        }),
+        "create_reels" => {
+            let formats = get("formats").map(|raw| {
+                raw.split(',').map(|item| item.trim().to_lowercase()).filter(|item| !item.is_empty()).collect::<Vec<_>>()
+            });
+            let count = get("count").and_then(|value| value.parse::<u32>().ok());
+            let part_seconds = get("part_seconds").and_then(|value| value.parse::<f64>().ok());
+            Ok(PlanAction::CreateReels {
+                input: Some(get("input").ok_or("Missing required input \"input\" for Split into clips.")?),
+                title: get("title"),
+                count,
+                part_seconds,
+                style: get("style").or_else(|| Some("reel".into())),
+                start_number: get("start_number").and_then(|v| v.parse::<u32>().ok()),
+                start_season: get("start_season").and_then(|v| v.parse::<u32>().ok()),
+                episodes_per_season: get("episodes_per_season").and_then(|v| v.parse::<u32>().ok()),
+                formats,
+                output_folder: get("output_folder"),
+                captions: get("captions").map(|v| matches!(v.to_lowercase().as_str(), "yes" | "true" | "on" | "1")),
+            })
+        }
+        "open_browser" => Ok(PlanAction::OpenBrowser {
+            platform: get("platform").unwrap_or_else(|| "youtube".into()),
+            page_url: get("page_url"),
+        }),
+        "open_folder" => Ok(PlanAction::OpenFolder {
+            path: get("path").ok_or("Missing required input \"path\" for Open folder.")?,
+        }),
+        "mcp_call" => {
+            let arguments = match get("arguments") {
+                Some(raw) => Some(serde_json::from_str::<Value>(&raw).map_err(|_| "The arguments input must be valid JSON, for example {\"query\":\"x\"}.")?),
+                None => None,
+            };
+            Ok(PlanAction::McpCall {
+                connector: get("connector").ok_or("Missing required input \"connector\" for Call connector tool.")?,
+                tool: get("tool").ok_or("Missing required input \"tool\" for Call connector tool.")?,
+                arguments,
+            })
+        }
+        "publish_facebook" => Ok(PlanAction::PublishFacebook {
+            page: get("page"),
+            create_page: get("create_page").map(|v| matches!(v.to_lowercase().as_str(), "yes" | "true" | "on" | "1")),
+        }),
+        _ => Err(format!("Action \"{action}\" is not an Assistant action.")),
+    }
+}
+
+pub(crate) fn preview_env_for_app(app: &AppHandle, smart_reframe: bool) -> PreviewEnv {
+    let controls = admin::controls(app);
+    PreviewEnv {
+        downloads_dir: downloads_root(app).map(|root| root.join("XEN Assistant")).unwrap_or_else(|_| PathBuf::from(".")),
+        last_video: None,
+        recent_videos: Vec::new(),
+        allow_downloads: controls.allow_downloads,
+        allow_exports: controls.allow_exports,
+        allow_browser_open: controls.allow_browser_open,
+        allow_connectors: controls.allow_connectors,
+        smart_reframe,
+    }
+}
+
+pub(crate) fn prepare_registry_call(
+    app: &AppHandle,
+    action: &str,
+    inputs: &BTreeMap<String, String>,
+) -> Result<(PreviewAction, PreparedAction), String> {
+    let spec = crate::studio_actions::registry_spec(action)?;
+    let studio = app.state::<crate::studio::Studio>();
+    if crate::studio_actions::is_project_asset_action(action) || action == crate::studio_actions::POST_PUBLISH {
+        match crate::studio_actions::registry_preview(app, &studio, action, inputs) {
+            Ok(preview) => Ok((preview_from_action_preview(preview), PreparedAction::Registry { action_id: action.into(), inputs: inputs.clone() })),
+            Err(error) => Ok((registry_warning_preview(action, &spec.title, &error), PreparedAction::Registry { action_id: action.into(), inputs: inputs.clone() })),
+        }
+    } else {
+        let mapped = match plan_action_for_registry(action, inputs) {
+            Ok(mapped) => mapped,
+            Err(error) => return Ok((registry_warning_preview(action, &spec.title, &error), PreparedAction::Registry { action_id: action.into(), inputs: inputs.clone() })),
+        };
+        let smart_reframe = app.state::<AppState>().smart_reframe();
+        let env = preview_env_for_app(app, smart_reframe);
+        let tools = engine::Tools::detect();
+        let probe = |path: &Path| -> Result<f64, String> {
+            match &tools {
+                Ok(tools) => probe_duration(tools, path),
+                Err(error) => Err(error.clone()),
+            }
+        };
+        let plan = Plan { say: String::new(), actions: vec![mapped], post: None };
+        let prepared = build_preview(&plan, &env, &probe, None);
+        let preview = prepared.preview.into_iter().next().unwrap_or_else(|| registry_warning_preview(action, &spec.title, "The action preview could not be built."));
+        let action_item = prepared.actions.into_iter().next().unwrap_or_else(|| PreparedAction::Registry { action_id: action.into(), inputs: inputs.clone() });
+        Ok((preview, action_item))
+    }
+}
+
+pub(crate) fn execute_registry_call(
+    ctx: &mut RunCtx,
+    action: &str,
+    inputs: &BTreeMap<String, String>,
+) -> Result<ActionOutcome, String> {
+    if crate::studio_actions::is_project_asset_action(action) || action == crate::studio_actions::POST_PUBLISH {
+        let studio = ctx.app.state::<crate::studio::Studio>();
+        return crate::studio_actions::dispatch_registry_call(&ctx.app, &studio, action, inputs);
+    }
+    let mapped = plan_action_for_registry(action, inputs)?;
+    let smart_reframe = ctx.app.state::<AppState>().smart_reframe();
+    let env = PreviewEnv {
+        downloads_dir: downloads_root(&ctx.app)?.join("XEN Assistant"),
+        last_video: ctx.last_video.clone(),
+        recent_videos: ctx.recent_videos.clone(),
+        allow_downloads: ctx.controls.allow_downloads,
+        allow_exports: ctx.controls.allow_exports,
+        allow_browser_open: ctx.controls.allow_browser_open,
+        allow_connectors: ctx.controls.allow_connectors,
+        smart_reframe,
+    };
+    let tools = engine::Tools::detect();
+    let probe = |path: &Path| -> Result<f64, String> {
+        match &tools {
+            Ok(tools) => probe_duration(tools, path),
+            Err(error) => Err(error.clone()),
+        }
+    };
+    let plan = Plan { say: String::new(), actions: vec![mapped], post: None };
+    let prepared = build_preview(&plan, &env, &probe, None);
+    let Some(first) = prepared.actions.into_iter().next() else {
+        let warning = prepared.preview.into_iter().next().map(|item| item.warning).filter(|warning| !warning.is_empty());
+        return Err(warning.unwrap_or_else(|| "The action could not be prepared. Check its inputs and try again.".into()));
+    };
+    crate::studio_actions::dispatch_prepared(ctx, &first, None)
+}
+
+fn build_preview(plan: &Plan, env: &PreviewEnv, probe: &dyn Fn(&Path) -> Result<f64, String>, app: Option<&AppHandle>) -> PreparedPlan {
     let mut preview: Vec<PreviewAction> = Vec::new();
     let mut actions: Vec<PreparedAction> = Vec::new();
     let mut last_video = env.last_video.clone();
@@ -686,7 +871,7 @@ fn build_preview(plan: &Plan, env: &PreviewEnv, probe: &dyn Fn(&Path) -> Result<
                 after_download = true;
                 last_video = None;
             }
-            PlanAction::CreateReels { input, title, count, part_seconds, style, start_number, start_season, episodes_per_season, formats, output_folder } => {
+            PlanAction::CreateReels { input, title, count, part_seconds, style, start_number, start_season, episodes_per_season, formats, output_folder, captions } => {
                 let raw = input.clone().unwrap_or_default();
                 let wants_last = raw.trim().is_empty() || raw.trim() == "@last";
                 let input_text = if wants_last { last_video.clone() } else { Some(raw.clone()) };
@@ -765,7 +950,7 @@ fn build_preview(plan: &Plan, env: &PreviewEnv, probe: &dyn Fn(&Path) -> Result<
                         input: String::new(), title: display_title, style: style_value, start_number: start_number_value,
                         start_season: start_season_value, per_season: per_season_value, count: *count,
                         part_seconds: *part_seconds, formats: chosen_formats, smart_reframe: env.smart_reframe, folder: String::new(),
-                        outputs: Vec::new(), fail_reason: None, dynamic: true,
+                        outputs: Vec::new(), fail_reason: None, dynamic: true, captions: captions.unwrap_or(false),
                     });
                     after_download = false;
                     continue;
@@ -857,7 +1042,7 @@ fn build_preview(plan: &Plan, env: &PreviewEnv, probe: &dyn Fn(&Path) -> Result<
                     title: display_title, style: style_value, start_number: start_number_value,
                     start_season: start_season_value, per_season: per_season_value, count: *count,
                     part_seconds: *part_seconds, formats: chosen_formats, smart_reframe: env.smart_reframe, folder: folder_text,
-                    outputs: planned, fail_reason, dynamic: false,
+                    outputs: planned, fail_reason, dynamic: false, captions: captions.unwrap_or(false),
                 });
                 after_download = false;
                 if let Some(first) = first_output {
@@ -982,6 +1167,29 @@ fn build_preview(plan: &Plan, env: &PreviewEnv, probe: &dyn Fn(&Path) -> Result<
                 });
                 actions.push(PreparedAction::PublishFacebook { page: page.clone(), create_page: create_page.unwrap_or(false) });
             }
+            PlanAction::Registry { action_id, inputs, captions } => {
+                let spec = crate::studio_actions::registry_spec(action_id).ok();
+                let title = spec.as_ref().map(|item| item.title.clone()).unwrap_or_else(|| action_id.clone());
+                let mut call_inputs = inputs.clone();
+                if let Some(captions) = captions {
+                    call_inputs.insert("captions".into(), if *captions { "yes".into() } else { "no".into() });
+                }
+                if let Some(handle) = app {
+                    match prepare_registry_call(handle, action_id, &call_inputs) {
+                        Ok((item_preview, item_action)) => {
+                            preview.push(item_preview);
+                            actions.push(item_action);
+                        }
+                        Err(error) => {
+                            preview.push(registry_warning_preview(action_id, &title, &error));
+                            actions.push(PreparedAction::Registry { action_id: action_id.clone(), inputs: call_inputs });
+                        }
+                    }
+                } else {
+                    preview.push(registry_warning_preview(action_id, &title, "The registry action needs the app to preview."));
+                    actions.push(PreparedAction::Registry { action_id: action_id.clone(), inputs: call_inputs });
+                }
+            }
             PlanAction::UseAsset { name, asset_id, title, kind } => {
                 let mut warning = String::new();
                 if let Err(error) = crate::studio_actions::route_asset_action(name, kind) {
@@ -1050,6 +1258,28 @@ fn pending_view(pending: &PendingFile) -> PendingView {
         post: pending.post.clone(),
         used_model: pending.used_model.clone(),
     }
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct JobRun {
+    id: String,
+    job_ids: Vec<String>,
+    undone_at: Option<u64>,
+}
+
+fn runs_path(root: &Path) -> PathBuf {
+    root.join("runs.json")
+}
+
+fn load_runs(root: &Path) -> Vec<JobRun> {
+    let mut runs: Vec<JobRun> = read_json(&runs_path(root));
+    runs.truncate(MAX_JOBS);
+    runs
+}
+
+fn save_runs(root: &Path, runs: &[JobRun]) -> Result<(), String> {
+    write_json(&runs_path(root), &runs.to_vec())
 }
 
 fn jobs_path(root: &Path) -> PathBuf {
@@ -1158,11 +1388,54 @@ fn undo_job_files(job: &mut JobEntry) -> Result<String, String> {
     Ok(summary)
 }
 
+fn ass_time_ms(ms: u64) -> String {
+    let centis = ms / 10;
+    format!("{}:{:02}:{:02}.{:02}", centis / 360_000, (centis / 6000) % 60, (centis / 100) % 60, centis % 100)
+}
+
+fn write_command_captions_ass(
+    cues: &[(u64, u64, String)],
+    clip_start_ms: u64,
+    clip_end_ms: u64,
+    folder: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let duration = clip_end_ms.saturating_sub(clip_start_ms);
+    let mut events = String::new();
+    for (start, end, text) in cues {
+        if *end <= clip_start_ms || *start >= clip_end_ms {
+            continue;
+        }
+        let local_start = start.saturating_sub(clip_start_ms).min(duration);
+        let local_end = end.saturating_sub(clip_start_ms).min(duration);
+        if local_end <= local_start {
+            continue;
+        }
+        let clean = text.replace(['\r', '\n'], " ").replace('{', "(").replace('}', ")").trim().to_string();
+        if clean.is_empty() {
+            continue;
+        }
+        events.push_str(&format!(
+            "Dialogue: 0,{},{},Captions,,0,0,0,,{}\n",
+            ass_time_ms(local_start), ass_time_ms(local_end), clean
+        ));
+    }
+    if events.is_empty() {
+        return Ok(None);
+    }
+    let script = format!(
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Captions,Arial,72,&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,1,0,0,0,100,100,0,0,1,3,0,2,40,40,160,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n{}",
+        events
+    );
+    let path = folder.join(format!("xen-command-captions-{}.ass", &Uuid::new_v4().simple().to_string()[..8]));
+    fs::write(&path, script).map_err(|_| "XEN could not write the temporary caption file.".to_string())?;
+    Ok(Some(path))
+}
+
 pub(crate) fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) -> Result<(String, Vec<String>), String> {
     if !ctx.controls.allow_exports {
         return Err("Exports are disabled for the assistant by the admin.".into());
     }
-    let PreparedAction::CreateReels { input, title, style, start_number, start_season, per_season, count, part_seconds, formats, smart_reframe, folder, outputs, fail_reason, dynamic } = prepared else {
+    let PreparedAction::CreateReels { input, title, style, start_number, start_season, per_season, count, part_seconds, formats, smart_reframe, folder, outputs, fail_reason, dynamic, captions } = prepared else {
         return Err("Wrong action type.".into());
     };
     if let Some(reason) = fail_reason {
@@ -1180,6 +1453,7 @@ pub(crate) fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) ->
             episodes_per_season: Some(*per_season),
             formats: Some(formats.clone()),
             output_folder: None,
+            captions: Some(*captions),
         };
         let before = ctx.artifacts.len();
         let summary = run_create_reels(ctx, &action, *smart_reframe)?;
@@ -1214,6 +1488,16 @@ pub(crate) fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) ->
             ));
         }
     }
+    let caption_cues = if *captions {
+        let studio = ctx.app.state::<crate::studio::Studio>();
+        let cues = studio.caption_cues_for_command()?;
+        if cues.is_empty() {
+            return Err("This project has no Studio captions. Add captions in Studio, or set captions to no, then try again.".into());
+        }
+        cues
+    } else {
+        Vec::new()
+    };
     let tools = engine::Tools::detect()?;
     let ffmpeg = tools.root.join("ffmpeg.exe");
     let cancel = AtomicBool::new(false);
@@ -1237,7 +1521,7 @@ pub(crate) fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) ->
             _ => ("1080", "1920"),
         };
         let preset = reel_preset(&clip.format);
-        let filter = if *smart_reframe && reframe::applicable(preset) {
+        let mut filter = if *smart_reframe && reframe::applicable(preset) {
             let path = reframe::analyze_file(
                 &tools,
                 &input_path,
@@ -1254,6 +1538,14 @@ pub(crate) fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) ->
         } else {
             format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black", w = size.0, h = size.1)
         };
+        let mut caption_file: Option<PathBuf> = None;
+        if *captions {
+            if let Some(path) = write_command_captions_ass(&caption_cues, clip.start_ms, clip.end_ms, &folder_path)? {
+                let escaped = path.to_string_lossy().replace('\\', "/").replace(':', "\\:");
+                filter.push_str(&format!(",ass=filename='{}'", escaped));
+                caption_file = Some(path);
+            }
+        }
         let args: Vec<String> = vec![
             "-hide_banner".into(),
             "-nostdin".into(),
@@ -1295,6 +1587,9 @@ pub(crate) fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) ->
                     Err(format!("The rendered clip {file_name} did not pass the file check."))
                 }
             });
+        if let Some(path) = caption_file {
+            let _ = fs::remove_file(path);
+        }
         if let Err(error) = outcome {
             let _ = fs::remove_file(&dest);
             for path in &created {
@@ -1315,7 +1610,7 @@ pub(crate) fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) ->
         ctx.last_video = Some(video.clone());
     }
     ctx.made_reels = saved.clone();
-    let mut summary = format!("Created {} verified clip(s) in {}.", saved.len(), folder_text);
+    let mut summary = format!("Created {} verified clip(s) in {}{}.", saved.len(), folder_text, if *captions { " with Studio captions burned in" } else { "" });
     if *smart_reframe && formats_for_audit.iter().any(|preset| reframe::applicable(*preset)) {
         summary.push_str(&format!(
             " smart reframe: {}.",
@@ -2063,7 +2358,7 @@ pub(crate) fn preview_tube_download(app: &AppHandle, url: &str, title: Option<&s
             Err(error) => Err(error.clone()),
         }
     };
-    let prepared = build_preview(&plan, &env, &probe);
+    let prepared = build_preview(&plan, &env, &probe, Some(app));
     let pending = PendingFile {
         id: Uuid::new_v4().to_string(),
         created_at: now_ms(),
@@ -3498,6 +3793,277 @@ fn local_asset_plan(app: &AppHandle, text: &str) -> Option<Plan> {
     })
 }
 
+fn registry_asset_query(app: &AppHandle, studio: &crate::studio::Studio, raw: &str) -> String {
+    let clean = raw.trim().trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ',' | ';' | ' '));
+    if clean.is_empty() {
+        return String::new();
+    }
+    match crate::studio_actions::resolve_registry_target(app, clean) {
+        Ok(crate::studio_actions::RegistryTarget::Asset(asset)) => asset.title,
+        Ok(crate::studio_actions::RegistryTarget::Library(target)) => target.id.to_string(),
+        Err(_) => clean.to_string(),
+    }
+}
+
+fn registry_clause_asset(text: &str, lower: &str, marker: &str, verbs: &[&str]) -> Option<(usize, String)> {
+    let marker_pos = lower.find(marker)?;
+    let prefix = &lower[..marker_pos];
+    let mut best: Option<(usize, usize)> = None;
+    for verb in verbs {
+        if let Some(index) = prefix.rfind(verb) {
+            if best.is_none_or(|(best_index, _)| index > best_index) {
+                best = Some((index, verb.len()));
+            }
+        }
+    }
+    let (verb_index, verb_len) = best?;
+    let start = verb_index + verb_len;
+    let raw = text.get(start..marker_pos)?.trim();
+    let mut query = raw.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | '.' | ';' | ' '));
+    for article in ["the ", "a ", "an "] {
+        if let Some(stripped) = query.strip_prefix(article) {
+            query = stripped.trim();
+        }
+    }
+    if query.is_empty() {
+        None
+    } else {
+        Some((verb_index, query.to_string()))
+    }
+}
+
+fn registry_number_before(text: &str, needle: &str) -> Option<u32> {
+    let lower = text.to_lowercase();
+    let pos = lower.find(needle)?;
+    let before = lower[..pos].split_whitespace().last()?;
+    before.parse::<u32>().ok()
+}
+
+fn add_step(found: &mut Vec<(usize, String, BTreeMap<String, String>)>, position: usize, action: &str, inputs: BTreeMap<String, String>) {
+    if !found.iter().any(|(_, existing, _)| existing == action) {
+        found.push((position, action.to_string(), inputs));
+    }
+}
+
+fn local_registry_plan(app: &AppHandle, text: &str) -> Option<Plan> {
+    let studio = app.state::<crate::studio::Studio>();
+    let state = crate::studio_actions::project_state(app, &studio).ok()?;
+    let lower = text.to_lowercase();
+    let mut found: Vec<(usize, String, BTreeMap<String, String>)> = Vec::new();
+
+    // Asset clauses. First marker wins per clause; each action is added once.
+    let asset_markers: [(&str, &[&str]); 9] = [
+        (" as a title background", &["asset_send_title_background"]),
+        (" as title background", &["asset_send_title_background"]),
+        (" as a background clip", &["asset_send_background"]),
+        (" as background clip", &["asset_send_background"]),
+        (" as an overlay", &["asset_send_overlay"]),
+        (" as overlay", &["asset_send_overlay"]),
+        (" as a logo", &["asset_send_logo"]),
+        (" as logo", &["asset_send_logo"]),
+        (" as watermark", &["asset_send_logo"]),
+    ];
+    let verbs = ["move ", "add ", "use ", "put ", "send ", "place ", "set ", "save a copy of "];
+    for (marker, actions) in asset_markers {
+        if let Some((pos, query)) = registry_clause_asset(text, &lower, marker, &verbs) {
+            let action = actions[0];
+            if !found.iter().any(|(_, existing, _)| existing == action) {
+                let mut inputs = BTreeMap::new();
+                inputs.insert("assetId".into(), registry_asset_query(app, &studio, &query));
+                add_step(&mut found, pos, action, inputs);
+            }
+        }
+    }
+    // "as sfx", "to music", "to project", "as a clip"
+    for (markers, action) in [
+        (vec![" as an sfx", " as sfx", " as sound effect", " as an effect", " to sfx", " on effects"], "asset_send_sfx"),
+        (vec![" to the music", " to music", " as music", " on music", " to the music track"], "asset_send_music"),
+        (vec![" to the studio project", " to the project", " to shared project", " to project"], "asset_add_to_project"),
+        (vec![" as a new clip", " as a clip", " as clip"], "asset_send_clip"),
+    ] {
+        if found.iter().any(|(_, existing, _)| existing == action) {
+            continue;
+        }
+        for marker in markers {
+            if let Some((pos, query)) = registry_clause_asset(text, &lower, marker, &verbs) {
+                let mut inputs = BTreeMap::new();
+                inputs.insert("assetId".into(), registry_asset_query(app, &studio, &query));
+                add_step(&mut found, pos, action, inputs);
+                break;
+            }
+        }
+    }
+    // Save a copy
+    if !found.iter().any(|(_, existing, _)| existing == "asset_save_copy") {
+        for marker in ["save a copy of ", "save copy of "] {
+            if let Some(pos) = lower.find(marker) {
+                let rest = text.get(pos + marker.len()..).unwrap_or("").trim();
+                let query = rest.split([',', ';', '\n']).next().unwrap_or("").trim();
+                let query = query.split(" and ").next().unwrap_or(query).trim();
+                if !query.is_empty() {
+                    let mut inputs = BTreeMap::new();
+                    inputs.insert("assetId".into(), registry_asset_query(app, &studio, query));
+                    add_step(&mut found, pos, "asset_save_copy", inputs);
+                    break;
+                }
+            }
+        }
+    }
+    // Show in folder for a Media Library item
+    if !found.iter().any(|(_, existing, _)| existing == "asset_show_in_folder") {
+        if let Some((pos, query)) = registry_clause_asset(text, &lower, " in folder", &["show ", "reveal "]) {
+            let mut inputs = BTreeMap::new();
+            inputs.insert("assetId".into(), registry_asset_query(app, &studio, &query));
+            add_step(&mut found, pos, "asset_show_in_folder", inputs);
+        }
+    }
+    // Preview an asset
+    if !found.iter().any(|(_, existing, _)| existing == "asset_preview") {
+        if let Some(pos) = lower.find("preview asset ") {
+            let rest = text.get(pos + "preview asset ".len()..).unwrap_or("").trim();
+            let query = rest.split([',', ';', '.', '\n']).next().unwrap_or("").trim();
+            if !query.is_empty() {
+                let mut inputs = BTreeMap::new();
+                inputs.insert("assetId".into(), registry_asset_query(app, &studio, query));
+                add_step(&mut found, pos, "asset_preview", inputs);
+            }
+        }
+    }
+
+    // Download
+    let urls = extract_urls(text);
+    if let Some(url) = urls.first() {
+        if lower.contains("download") {
+            let pos = lower.find("download").unwrap_or(0);
+            let mut inputs = BTreeMap::new();
+            inputs.insert("url".into(), url.clone());
+            if lower.contains("mp3") || lower.contains("audio only") {
+                inputs.insert("mode".into(), "mp3".into());
+            } else if lower.contains("m4a") {
+                inputs.insert("mode".into(), "m4a".into());
+            } else {
+                inputs.insert("mode".into(), "best".into());
+            }
+            add_step(&mut found, pos, "download", inputs);
+        }
+    }
+
+    // Split/export clips, including vertical clips with captions
+    let wants_export = lower.contains("export") || lower.contains("split ") || lower.contains("make ") || lower.contains("create ");
+    let wants_clip = lower.contains("clip") || lower.contains("reel") || lower.contains("short");
+    if wants_export && wants_clip {
+        let pos = ["export", "split", "make", "create"].iter().filter_map(|word| lower.find(word)).min().unwrap_or(0);
+        let local_paths = extract_local_paths(text);
+        let input_path = local_paths.first().cloned()
+            .or_else(|| studio.selected_source_path())
+            .unwrap_or_default();
+        let mut inputs = BTreeMap::new();
+        inputs.insert("input".into(), input_path);
+        let format = if lower.contains("square") {
+            "square"
+        } else if lower.contains("widescreen") || lower.contains("wide ") || lower.contains("16:9") {
+            "widescreen"
+        } else {
+            "vertical"
+        };
+        inputs.insert("formats".into(), format.into());
+        if lower.contains("vertical") || lower.contains("reel") || lower.contains("short") {
+            inputs.insert("count".into(), "1".into());
+            if let Some(count) = registry_number_before(text, "reel").or_else(|| registry_number_before(text, "clip")) {
+                inputs.insert("count".into(), count.to_string());
+            }
+        }
+        if lower.contains("caption") {
+            inputs.insert("captions".into(), "yes".into());
+        }
+        if let Some(title) = extract_title(text) {
+            inputs.insert("title".into(), title);
+        }
+        add_step(&mut found, pos, "create_reels", inputs);
+    }
+
+    // Open upload page
+    let platform_word = ["youtube", "tiktok", "instagram", "facebook"].iter().find(|name| lower.contains(**name)).copied();
+    let wants_browser = lower.contains("upload page") || lower.contains("open browser") || (lower.starts_with("open ") && platform_word.is_some());
+    if wants_browser {
+        let pos = lower.find("open").unwrap_or(0);
+        let mut inputs = BTreeMap::new();
+        inputs.insert("platform".into(), platform_word.unwrap_or("youtube").into());
+        add_step(&mut found, pos, "open_browser", inputs);
+    }
+
+    // Open folder
+    if lower.contains("open folder") || lower.contains("open the folder") {
+        let pos = lower.find("open folder").or_else(|| lower.find("open the folder")).unwrap_or(0);
+        let path = extract_local_paths(text).first().cloned().unwrap_or_else(|| {
+            state.outputs.last().and_then(|output| Path::new(&output.path).parent().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default()
+        });
+        let mut inputs = BTreeMap::new();
+        inputs.insert("path".into(), path);
+        add_step(&mut found, pos, "open_folder", inputs);
+    }
+
+    // Connector tool
+    if lower.contains("call connector") || lower.contains("connector tool") || lower.contains("call tool ") {
+        let pos = lower.find("call ").unwrap_or(0);
+        let mut connector = String::new();
+        let mut tool = String::new();
+        if let Some(index) = lower.find("connector ") {
+            let rest = text.get(index + "connector ".len()..).unwrap_or("");
+            connector = rest.split_whitespace().next().unwrap_or("").trim_matches(|c: char| matches!(c, ',' | '.' | '"')).to_string();
+        }
+        if let Some(index) = lower.find("tool ") {
+            let rest = text.get(index + "tool ".len()..).unwrap_or("");
+            tool = rest.split_whitespace().next().unwrap_or("").trim_matches(|c: char| matches!(c, ',' | '.' | '"')).to_string();
+        }
+        let mut inputs = BTreeMap::new();
+        inputs.insert("connector".into(), connector);
+        inputs.insert("tool".into(), tool);
+        inputs.insert("arguments".into(), "{}".into());
+        add_step(&mut found, pos, "mcp_call", inputs);
+    }
+
+    // Post publish (draft through registry) or prepare Facebook post (old browser action)
+    let wants_post_publish = lower.contains("publish");
+    let wants_facebook_prepare = lower.contains("prepare") && lower.contains("facebook");
+    if wants_post_publish && !wants_facebook_prepare {
+        let platform = platform_word.unwrap_or("youtube");
+        let pos = lower.find("publish").unwrap_or(0);
+        let draft = state.post_drafts.iter().find(|draft| draft.platform == platform);
+        let mut inputs = BTreeMap::new();
+        inputs.insert("platform".into(), platform.into());
+        inputs.insert("title".into(), draft.map(|d| d.title.clone()).unwrap_or_default());
+        inputs.insert("description".into(), draft.map(|d| d.description.clone()).unwrap_or_default());
+        inputs.insert("tags".into(), draft.map(|d| d.tags.clone()).unwrap_or_default());
+        add_step(&mut found, pos, "post_publish", inputs);
+    } else if wants_facebook_prepare {
+        let pos = lower.find("prepare").unwrap_or(0);
+        let mut inputs = BTreeMap::new();
+        if let Some(page) = extract_page_hint(text) {
+            inputs.insert("page".into(), page);
+        }
+        add_step(&mut found, pos, "publish_facebook", inputs);
+    }
+
+    if found.is_empty() {
+        return None;
+    }
+    found.sort_by_key(|(position, _, _)| *position);
+    found.dedup_by(|a, b| a.1 == b.1);
+    let titles: Vec<String> = found.iter().filter_map(|(_, action, _)| {
+        crate::studio_actions::registry_spec(action).ok().map(|spec| spec.title)
+    }).collect();
+    let actions: Vec<PlanAction> = found.into_iter().map(|(_, action, inputs)| {
+        let captions = inputs.get("captions").map(|value| matches!(value.to_lowercase().as_str(), "yes" | "true" | "on" | "1"));
+        PlanAction::Registry { action_id: action, inputs, captions }
+    }).collect();
+    Some(Plan {
+        say: format!("I found {} registry step(s): {}. Review the preview, then click Continue.", actions.len(), titles.join(", ")),
+        actions,
+        post: None,
+    })
+}
+
 fn local_plan(text: &str, attachments: &[Attachment]) -> Plan {
     let lower = text.to_lowercase();
     let words: Vec<String> = text
@@ -3608,6 +4174,7 @@ fn local_plan(text: &str, attachments: &[Attachment]) -> Plan {
                 episodes_per_season: per_season,
                 formats: Some(vec!["vertical".into()]),
                 output_folder: None,
+                captions: None,
             });
         }
         format!("On it. I will download the link{} and report back.", if wants_reels { ", split it into numbered reels" } else { "" })
@@ -3624,6 +4191,7 @@ fn local_plan(text: &str, attachments: &[Attachment]) -> Plan {
                 episodes_per_season: per_season,
                 formats: Some(vec!["vertical".into()]),
                 output_folder: None,
+                captions: None,
             });
             format!("On it. I will turn the video into {}numbered {} clips and show the previews here.", if let Some(seconds) = part_seconds { format!("{seconds:.0}-second ") } else { format!("{} ", count.unwrap_or(3)) }, style)
         } else {
@@ -4022,6 +4590,7 @@ fn run_create_reels(ctx: &mut RunCtx, action_args: &PlanAction, smart_reframe: b
         episodes_per_season,
         formats,
         output_folder,
+        captions: _,
     } = action_args
     else {
         return Err("Wrong action type.".into());
@@ -4577,53 +5146,113 @@ fn continue_impl(app: &AppHandle) -> Result<AssistantView, String> {
     let mut jobs = load_jobs(&root);
     let mut runs: Vec<ToolRun> = pending.planning_runs.clone();
     let mut summaries: Vec<String> = Vec::new();
+    let multi = pending.actions.len() > 1;
+    let mut step_job_ids: Vec<String> = Vec::new();
+    let mut failed_multi = false;
     for (index, prepared) in pending.actions.iter().enumerate() {
         let meta = pending.preview.get(index).cloned().unwrap_or_default();
+        let step_no = index + 1;
+        let total_steps = pending.actions.len();
         let result = execute_prepared(&mut ctx, prepared, pending.post.as_ref());
-        let (ok, summary, outputs, undo_token, undoable, undo_note) = match result {
+        match result {
             Ok(outcome) => {
                 let undoable = outcome.undoable && (!outcome.outputs.is_empty() || outcome.undo_token.is_some());
-                (true, outcome.summary, outcome.outputs, outcome.undo_token, undoable, outcome.undo_note)
+                let job = JobEntry {
+                    id: Uuid::new_v4().to_string(),
+                    at: now_ms(),
+                    prompt: pending.prompt.clone(),
+                    action: meta.action.clone(),
+                    action_title: meta.title.clone(),
+                    inputs: meta.inputs.clone(),
+                    outputs: outcome.outputs.clone(),
+                    output_folder: meta.output_folder.clone(),
+                    ok: true,
+                    summary: outcome.summary.clone(),
+                    undoable,
+                    undo_note: outcome.undo_note,
+                    undone_at: None,
+                    undo_summary: None,
+                    undo_token: outcome.undo_token,
+                };
+                append_job(&mut jobs, job.clone());
+                let _ = save_jobs(&root, &jobs);
+                step_job_ids.push(job.id.clone());
+                if !job.outputs.is_empty() {
+                    crate::studio_actions::record_outputs(&ctx.app, &job.action, &job.action_title, &job.outputs);
+                }
+                ctx.audit(&job.action, &outcome.summary);
+                summaries.push(outcome.summary.clone());
+                runs.push(ToolRun { tool: job.action.clone(), ok: true, summary: outcome.summary, job_id: Some(job.id.clone()), undoable });
             }
-            Err(error) => (
-                false,
-                failure_summary(&meta.action, &error),
-                Vec::new(),
-                None,
-                false,
-                "The job failed and made no changes, so there is nothing to undo.".to_string(),
-            ),
-        };
-        let output_folder = if ok { meta.output_folder.clone() } else { String::new() };
-        let job = JobEntry {
-            id: Uuid::new_v4().to_string(),
-            at: now_ms(),
-            prompt: pending.prompt.clone(),
-            action: meta.action.clone(),
-            action_title: meta.title.clone(),
-            inputs: meta.inputs.clone(),
-            outputs: outputs.clone(),
-            output_folder,
-            ok,
-            summary: summary.clone(),
-            undoable,
-            undo_note,
-            undone_at: None,
-            undo_summary: None,
-            undo_token,
-        };
-        append_job(&mut jobs, job.clone());
-        let _ = save_jobs(&root, &jobs);
-        if ok && !job.outputs.is_empty() {
-            crate::studio_actions::record_outputs(&ctx.app, &job.action, &job.action_title, &job.outputs);
+            Err(error) => {
+                let base = failure_summary(&meta.action, &error);
+                let mut rolled_back = 0usize;
+                if multi {
+                    for prior_id in step_job_ids.iter().rev() {
+                        if let Some(job_index) = jobs.iter().position(|job| &job.id == prior_id) {
+                            let mut prior = jobs[job_index].clone();
+                            if prior.ok && prior.undone_at.is_none() {
+                                let undo_result = if let Some(token) = prior.undo_token.clone() {
+                                    crate::studio_actions::undo_action(&ctx.app, &token)
+                                } else {
+                                    undo_job_files(&mut prior)
+                                };
+                                if let Ok(done) = undo_result {
+                                    prior.undone_at = Some(now_ms());
+                                    prior.undo_summary = Some(format!("Rolled back because step {step_no} failed. {done}"));
+                                    jobs[job_index] = prior;
+                                    rolled_back += 1;
+                                }
+                            }
+                        }
+                    }
+                    let _ = save_jobs(&root, &jobs);
+                }
+                let summary = if multi {
+                    format!(
+                        "Step {step_no} of {total_steps} ({}) failed: {base} Earlier steps in this run were rolled back ({rolled_back} step(s)), so no partial output remains.",
+                        meta.title
+                    )
+                } else {
+                    base
+                };
+                let job = JobEntry {
+                    id: Uuid::new_v4().to_string(),
+                    at: now_ms(),
+                    prompt: pending.prompt.clone(),
+                    action: meta.action.clone(),
+                    action_title: meta.title.clone(),
+                    inputs: meta.inputs.clone(),
+                    outputs: Vec::new(),
+                    output_folder: String::new(),
+                    ok: false,
+                    summary: summary.clone(),
+                    undoable: false,
+                    undo_note: "The job failed and made no changes, so there is nothing to undo.".into(),
+                    undone_at: None,
+                    undo_summary: None,
+                    undo_token: None,
+                };
+                append_job(&mut jobs, job.clone());
+                let _ = save_jobs(&root, &jobs);
+                ctx.audit(&job.action, &format!("failed: {summary}"));
+                summaries.push(summary.clone());
+                runs.push(ToolRun { tool: job.action.clone(), ok: false, summary, job_id: Some(job.id.clone()), undoable: false });
+                if multi {
+                    failed_multi = true;
+                    break;
+                }
+            }
         }
-        if ok {
-            ctx.audit(&job.action, &summary);
-        } else {
-            ctx.audit(&job.action, &format!("failed: {summary}"));
+    }
+    if multi && !failed_multi && !step_job_ids.is_empty() {
+        let mut saved_runs = load_runs(&root);
+        saved_runs.push(JobRun { id: Uuid::new_v4().to_string(), job_ids: step_job_ids, undone_at: None });
+        if saved_runs.len() > MAX_JOBS {
+            let keep = saved_runs.len() - MAX_JOBS;
+            saved_runs.drain(0..keep);
         }
-        summaries.push(summary.clone());
-        runs.push(ToolRun { tool: job.action.clone(), ok, summary, job_id: Some(job.id.clone()), undoable });
+        let _ = save_runs(&root, &saved_runs);
     }
     let mut post = pending.post.clone();
     finish_post(&mut post, &pending.prompt, &ctx);
@@ -4718,7 +5347,9 @@ fn chat_impl(app: &AppHandle, text: &str, attachment_paths: &[String]) -> Result
     }
     let mut used_model: Option<String> = None;
     let mut planning_runs: Vec<ToolRun> = Vec::new();
-    let mut plan = if let Some(asset_plan) = local_asset_plan(app, text) {
+    let mut plan = if let Some(registry_plan) = local_registry_plan(app, text) {
+        registry_plan
+    } else if let Some(asset_plan) = local_asset_plan(app, text) {
         asset_plan
     } else if use_model {
         let model = active.as_ref().expect("active model checked");
@@ -4821,7 +5452,7 @@ fn chat_impl(app: &AppHandle, text: &str, attachment_paths: &[String]) -> Result
             Err(error) => Err(error.clone()),
         }
     };
-    let prepared = build_preview(&plan, &env, &probe);
+    let prepared = build_preview(&plan, &env, &probe, Some(app));
     let pending = PendingFile {
         id: Uuid::new_v4().to_string(),
         created_at: now_ms(),
@@ -4854,27 +5485,65 @@ pub(crate) fn assistant_cancel(app: AppHandle) -> Result<AssistantView, String> 
     build_view(&app, &root)
 }
 
-#[tauri::command]
-pub(crate) fn assistant_undo_job(app: AppHandle, job_id: String) -> Result<AssistantView, String> {
-    let root = assistant_root(&app)?;
-    let assistant = app.state::<Assistant>();
-    let _guard = assistant.lock.lock().map_err(|_| "The assistant is busy.".to_string())?;
-    let mut jobs = load_jobs(&root);
-    let index = jobs.iter().position(|job| job.id == job_id).ok_or("That job is not in the job log. Refresh the log and try again.")?;
+fn undo_one_job(app: &AppHandle, jobs: &mut [JobEntry], index: usize) -> Result<String, String> {
     let mut job = jobs[index].clone();
+    if job.undone_at.is_some() {
+        return Err("This job was already undone.".into());
+    }
+    if !job.ok {
+        return Err("This job failed, so it made no files to undo.".into());
+    }
     let summary = if let Some(token) = job.undo_token.clone() {
-        let summary = crate::studio_actions::undo_action(&app, &token)?;
+        let summary = crate::studio_actions::undo_action(app, &token)?;
         job.undone_at = Some(now_ms());
         job.undo_summary = Some(summary.clone());
         summary
     } else {
         undo_job_files(&mut job)?
     };
-    let action = job.action.clone();
-    jobs[index] = job.clone();
-    save_jobs(&root, &jobs)?;
+    jobs[index] = job;
+    Ok(summary)
+}
+
+#[tauri::command]
+pub(crate) fn assistant_undo_job(app: AppHandle, job_id: String) -> Result<AssistantView, String> {
+    let root = assistant_root(&app)?;
+    let assistant = app.state::<Assistant>();
+    let _guard = assistant.lock.lock().map_err(|_| "The assistant is busy.".to_string())?;
+    let mut jobs = load_jobs(&root);
+    let mut saved_runs = load_runs(&root);
     let actor = format!("assistant ({})", actor_email(&app));
-    admin::audit(&app, &actor, "assistant undo", &format!("Undid job {} ({action}): {summary}", job.id));
+    if let Some(run_index) = saved_runs.iter().position(|run| run.job_ids.iter().any(|id| id == &job_id)) {
+        if saved_runs[run_index].undone_at.is_some() {
+            return Err("This plan run was already undone.".into());
+        }
+        let ids = saved_runs[run_index].job_ids.clone();
+        let mut parts: Vec<String> = Vec::new();
+        for id in ids.iter().rev() {
+            if let Some(index) = jobs.iter().position(|job| &job.id == id) {
+                if jobs[index].undone_at.is_none() {
+                    let summary = undo_one_job(&app, &mut jobs, index)?;
+                    parts.push(summary);
+                }
+            }
+        }
+        let summary = if parts.is_empty() {
+            "Nothing to undo. This plan run made no changes.".to_string()
+        } else {
+            format!("Undid the whole plan run ({} step(s)). {}", parts.len(), parts.join(" "))
+        };
+        saved_runs[run_index].undone_at = Some(now_ms());
+        save_jobs(&root, &jobs)?;
+        save_runs(&root, &saved_runs)?;
+        admin::audit(&app, &actor, "assistant undo", &format!("Undid plan run {} ({} job(s)): {summary}", saved_runs[run_index].id, parts.len()));
+        return build_view(&app, &root);
+    }
+    let index = jobs.iter().position(|job| job.id == job_id).ok_or("That job is not in the job log. Refresh the log and try again.")?;
+    let action = jobs[index].action.clone();
+    let job_ref = jobs[index].id.clone();
+    let summary = undo_one_job(&app, &mut jobs, index)?;
+    save_jobs(&root, &jobs)?;
+    admin::audit(&app, &actor, "assistant undo", &format!("Undid job {} ({action}): {summary}", job_ref));
     build_view(&app, &root)
 }
 
@@ -4965,6 +5634,156 @@ pub(crate) fn log_action_job(
     let actor = format!("assistant ({})", actor_email(app));
     admin::audit(app, &actor, "assistant action", &format!("{action}: {}", summary.chars().take(300).collect::<String>()));
     Ok(id)
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandPending {
+    preview: PreviewAction,
+    prepared: PreparedAction,
+}
+
+fn command_pending_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let root = assistant_root(app)?.join("command-pending");
+    fs::create_dir_all(&root).map_err(|_| "XEN could not create the command preview folder.".to_string())?;
+    Ok(root)
+}
+
+fn command_run_ctx(app: &AppHandle) -> Result<RunCtx, String> {
+    let controls = admin::controls(app);
+    let actor = format!("command bar ({})", actor_email(app));
+    let downloads_display = downloads_root(app)?.join("XEN Assistant").to_string_lossy().into_owned();
+    Ok(RunCtx {
+        app: app.clone(),
+        actor,
+        controls,
+        artifacts: Vec::new(),
+        last_video: None,
+        made_reels: Vec::new(),
+        recent_videos: Vec::new(),
+        downloads_display,
+        connector_tools: Vec::new(),
+    })
+}
+
+#[tauri::command]
+pub(crate) fn command_inputs(
+    app: AppHandle,
+    studio: tauri::State<'_, crate::studio::Studio>,
+    action_id: String,
+) -> Result<Vec<crate::studio_actions::RegistryInput>, String> {
+    crate::studio_actions::command_inputs(&app, &studio, &action_id)
+}
+
+#[tauri::command]
+pub(crate) fn command_preview(
+    app: AppHandle,
+    studio: tauri::State<'_, crate::studio::Studio>,
+    action_id: String,
+    inputs: Option<BTreeMap<String, String>>,
+) -> Result<crate::studio_actions::ActionPreview, String> {
+    let inputs = inputs.unwrap_or_default();
+    let _spec = crate::studio_actions::registry_spec(&action_id)?;
+    let (preview, prepared) = prepare_registry_call(&app, &action_id, &inputs)?;
+    let id = Uuid::new_v4().to_string();
+    let pending = CommandPending { preview: preview.clone(), prepared };
+    let bytes = serde_json::to_vec_pretty(&pending).map_err(|_| "XEN could not save the command preview.")?;
+    fs::write(command_pending_dir(&app)?.join(format!("{id}.json")), bytes).map_err(|_| "XEN could not save the command preview.")?;
+    let state = crate::studio_actions::project_state(&app, &studio)?;
+    Ok(crate::studio_actions::ActionPreview {
+        preview_id: id,
+        action: preview.action,
+        title: preview.title,
+        summary: preview.summary,
+        inputs: preview.inputs,
+        output_folder: preview.output_folder,
+        outputs: preview.outputs,
+        output_count: preview.output_count,
+        files_note: preview.files_note,
+        estimate: preview.estimate,
+        undoable: preview.undoable,
+        undo_note: preview.undo_note,
+        warning: preview.warning,
+        preview_url: None,
+        project_state: state,
+    })
+}
+
+fn command_confirm_impl(app: &AppHandle, preview_id: &str) -> Result<crate::studio_actions::ActionConfirmResult, String> {
+    if preview_id.is_empty() || !preview_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("The command preview id is invalid.".into());
+    }
+    let path = command_pending_dir(app)?.join(format!("{preview_id}.json"));
+    let bytes = fs::read(&path).map_err(|_| "That command preview has expired. Preview the action again.".to_string())?;
+    let _ = fs::remove_file(&path);
+    let pending: CommandPending = serde_json::from_slice(&bytes).map_err(|_| "The command preview could not be read.")?;
+    let mut ctx = command_run_ctx(app)?;
+    match execute_prepared(&mut ctx, &pending.prepared, None) {
+        Ok(outcome) => {
+            let outputs = outcome.outputs.clone();
+            let undoable = outcome.undoable && (!outputs.is_empty() || outcome.undo_token.is_some());
+            let undo_note = if outcome.undo_note.trim().is_empty() {
+                if undoable { "Undo reverses this action.".to_string() } else { "This action cannot be undone.".to_string() }
+            } else { outcome.undo_note.clone() };
+            crate::studio_actions::record_outputs(app, &pending.preview.action, &pending.preview.title, &outputs);
+            let job_id = log_action_job(
+                app,
+                &pending.preview.action,
+                &pending.preview.title,
+                pending.preview.inputs.clone(),
+                outputs.clone(),
+                &pending.preview.output_folder,
+                &outcome.summary,
+                undoable,
+                &undo_note,
+                outcome.undo_token.clone(),
+            )?;
+            let studio = app.state::<crate::studio::Studio>();
+            let state = crate::studio_actions::project_state(app, &studio)?;
+            Ok(crate::studio_actions::ActionConfirmResult {
+                job_id,
+                action: pending.preview.action,
+                title: pending.preview.title,
+                summary: outcome.summary,
+                outputs,
+                undoable,
+                project_state: state,
+            })
+        }
+        Err(error) => {
+            let summary = failure_summary(&pending.preview.action, &error);
+            let job = JobEntry {
+                id: Uuid::new_v4().to_string(),
+                at: now_ms(),
+                prompt: format!("{}: {}", pending.preview.title, summary),
+                action: pending.preview.action.clone(),
+                action_title: pending.preview.title.clone(),
+                inputs: pending.preview.inputs.clone(),
+                outputs: Vec::new(),
+                output_folder: String::new(),
+                ok: false,
+                summary: summary.clone(),
+                undoable: false,
+                undo_note: "The action failed and made no changes, so there is nothing to undo.".into(),
+                undone_at: None,
+                undo_summary: None,
+                undo_token: None,
+            };
+            let _ = record_job(&assistant_root(app)?, job);
+            ctx.audit(&pending.preview.action, &format!("failed: {summary}"));
+            Err(summary)
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn command_confirm(
+    app: AppHandle,
+    preview_id: String,
+) -> Result<crate::studio_actions::ActionConfirmResult, String> {
+    tauri::async_runtime::spawn_blocking(move || command_confirm_impl(&app, &preview_id))
+        .await
+        .map_err(|_| "The command stopped unexpectedly.".to_string())?
 }
 
 #[tauri::command]
@@ -5344,10 +6163,11 @@ mod tests {
                 episodes_per_season: None,
                 formats: Some(vec!["vertical".into()]),
                 output_folder: None,
+                captions: None,
             }],
             post: None,
         };
-        let prepared = build_preview(&plan, &env, &|_| Ok(12.0));
+        let prepared = build_preview(&plan, &env, &|_| Ok(12.0), None);
         assert_eq!(prepared.actions.len(), 1);
         assert_eq!(prepared.preview.len(), 1);
         let p = &prepared.preview[0];
@@ -5376,7 +6196,7 @@ mod tests {
             actions: vec![PlanAction::Download { url: "https://example.com/v.mp4".into(), mode: Some("best".into()), folder: None }],
             post: None,
         };
-        let download_preview = build_preview(&download_plan, &env, &|_| Err("no probe".into()));
+        let download_preview = build_preview(&download_plan, &env, &|_| Err("no probe".into()), None);
         assert_eq!(download_preview.preview[0].action, "download");
         assert!(!download_preview.preview[0].undoable);
         assert!(download_preview.preview[0].undo_note.contains("cannot be undone"));
@@ -5388,7 +6208,7 @@ mod tests {
             actions: vec![PlanAction::PublishFacebook { page: None, create_page: None }],
             post: None,
         };
-        let publish_preview = build_preview(&publish_plan, &env, &|_| Err("no probe".into()));
+        let publish_preview = build_preview(&publish_plan, &env, &|_| Err("no probe".into()), None);
         assert_eq!(publish_preview.preview[0].action, "publish_facebook");
         assert!(!publish_preview.preview[0].undoable);
         assert!(publish_preview.preview[0].undo_note.contains("cannot be undone"));
@@ -5407,10 +6227,11 @@ mod tests {
                 episodes_per_season: None,
                 formats: Some(vec!["vertical".into()]),
                 output_folder: None,
+                captions: None,
             }],
             post: None,
         };
-        let missing_preview = build_preview(&missing_plan, &env, &|_| Ok(5.0));
+        let missing_preview = build_preview(&missing_plan, &env, &|_| Ok(5.0), None);
         assert!(missing_preview.preview[0].warning.starts_with("This will fail:"));
         assert!(!missing_preview.preview[0].undoable);
         assert!(missing_preview.preview[0].outputs.is_empty());
@@ -5569,10 +6390,11 @@ mod tests {
                 episodes_per_season: None,
                 formats: Some(vec!["vertical".into()]),
                 output_folder: None,
+                captions: None,
             }],
             post: None,
         };
-        let prepared = build_preview(&plan, &env, &|_| Ok(6.0));
+        let prepared = build_preview(&plan, &env, &|_| Ok(6.0), None);
         assert!(prepared.preview[0].summary.contains("Smart reframe: on (subject follows, 12 samples at 2 per second)."), "{}", prepared.preview[0].summary);
         match &prepared.actions[0] {
             PreparedAction::CreateReels { smart_reframe, .. } => assert!(*smart_reframe),

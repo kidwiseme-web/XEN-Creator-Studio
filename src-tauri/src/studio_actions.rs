@@ -2,6 +2,7 @@ use crate::asset_library::{self, Asset};
 use crate::assistant::{self, ActionOutcome, PostDraft, PreparedAction, RunCtx};
 use crate::studio::{audio, logo, OverlayRole, Studio};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -39,6 +40,7 @@ pub(crate) struct ActionSpec {
     pub group: String,
     pub inputs: Vec<ActionInput>,
     pub outputs: Vec<String>,
+    pub tags: Vec<String>,
     pub can_preview: bool,
     pub can_undo: bool,
 }
@@ -47,7 +49,18 @@ fn input(name: &str, kind: &str) -> ActionInput {
     ActionInput { name: name.into(), kind: kind.into(), required: true }
 }
 
+fn optional_input(name: &str, kind: &str) -> ActionInput {
+    ActionInput { name: name.into(), kind: kind.into(), required: false }
+}
+
 fn asset_spec(id: &str, title: &str, description: &str, can_preview: bool, can_undo: bool) -> ActionSpec {
+    let mut tags: Vec<String> = vec!["asset".into(), "library".into()];
+    for word in id.split('_').chain(title.split_whitespace()) {
+        let clean = word.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_lowercase();
+        if !clean.is_empty() && clean != "asset" && !tags.contains(&clean) {
+            tags.push(clean);
+        }
+    }
     ActionSpec {
         id: id.into(),
         title: title.into(),
@@ -55,6 +68,7 @@ fn asset_spec(id: &str, title: &str, description: &str, can_preview: bool, can_u
         group: "Assets".into(),
         inputs: vec![input("assetId", "asset-id")],
         outputs: vec!["Studio project or saved file".into()],
+        tags,
         can_preview,
         can_undo,
     }
@@ -80,6 +94,7 @@ pub(crate) fn action_catalog() -> Vec<ActionSpec> {
             group: "Post".into(),
             inputs: vec![input("platform", "platform"), input("title", "title"), input("description", "description"), input("tags", "tags")],
             outputs: vec!["publish job".into()],
+            tags: vec!["post".to_string(), "publish".to_string(), "social".to_string(), "youtube".to_string(), "tiktok".to_string(), "instagram".to_string(), "facebook".to_string()],
             can_preview: true,
             can_undo: true,
         },
@@ -90,6 +105,7 @@ pub(crate) fn action_catalog() -> Vec<ActionSpec> {
             group: "Assistant".into(),
             inputs: vec![input("url", "url")],
             outputs: vec!["media file".into()],
+            tags: vec!["download".to_string(), "url".to_string(), "save".to_string(), "video".to_string(), "audio".to_string()],
             can_preview: true,
             can_undo: true,
         },
@@ -98,8 +114,9 @@ pub(crate) fn action_catalog() -> Vec<ActionSpec> {
             title: "Split into clips".into(),
             description: "Split a local video into vertical, square or widescreen clips.".into(),
             group: "Assistant".into(),
-            inputs: vec![input("input", "video-path")],
+            inputs: vec![input("input", "video-path"), optional_input("title", "text"), optional_input("formats", "formats"), optional_input("captions", "yes-or-no"), optional_input("output_folder", "folder-path")],
             outputs: vec!["clip files".into()],
+            tags: vec!["split".to_string(), "reels".to_string(), "shorts".to_string(), "vertical".to_string(), "export".to_string(), "captions".to_string()],
             can_preview: true,
             can_undo: true,
         },
@@ -110,6 +127,7 @@ pub(crate) fn action_catalog() -> Vec<ActionSpec> {
             group: "Assistant".into(),
             inputs: vec![input("platform", "platform")],
             outputs: vec!["browser page opened".into()],
+            tags: vec!["browser".to_string(), "upload".to_string(), "platform".to_string(), "open".to_string()],
             can_preview: true,
             can_undo: false,
         },
@@ -120,6 +138,7 @@ pub(crate) fn action_catalog() -> Vec<ActionSpec> {
             group: "Assistant".into(),
             inputs: vec![input("path", "folder-path")],
             outputs: vec!["folder opened".into()],
+            tags: vec!["folder".to_string(), "explorer".to_string(), "open".to_string()],
             can_preview: true,
             can_undo: false,
         },
@@ -130,6 +149,7 @@ pub(crate) fn action_catalog() -> Vec<ActionSpec> {
             group: "Assistant".into(),
             inputs: vec![input("connector", "connector"), input("tool", "tool")],
             outputs: vec!["connector result".into()],
+            tags: vec!["connector".to_string(), "tool".to_string(), "mcp".to_string(), "call".to_string()],
             can_preview: true,
             can_undo: false,
         },
@@ -140,6 +160,7 @@ pub(crate) fn action_catalog() -> Vec<ActionSpec> {
             group: "Assistant".into(),
             inputs: vec![input("page", "facebook-page")],
             outputs: vec!["Facebook post prepared".into()],
+            tags: vec!["facebook".to_string(), "post".to_string(), "publish".to_string(), "chromium".to_string(), "browser".to_string()],
             can_preview: true,
             can_undo: false,
         },
@@ -589,13 +610,13 @@ pub(crate) fn describe_asset_action(asset: &Asset, action: &str, studio: &Studio
     })
 }
 
-fn library_target(app: &AppHandle, id: &str) -> Result<crate::studio::library::ActionTarget, String> {
+pub(crate) fn library_target(app: &AppHandle, id: &str) -> Result<crate::studio::library::ActionTarget, String> {
     let uuid = Uuid::parse_str(id).map_err(|_| "The Media Library item id is invalid.")?;
     let library = app.state::<crate::studio::library::Library>();
     library.action_target(uuid)
 }
 
-fn describe_library_action(
+pub(crate) fn describe_library_action(
     app: &AppHandle,
     target: &crate::studio::library::ActionTarget,
     action: &str,
@@ -670,7 +691,7 @@ fn describe_library_action(
     })
 }
 
-fn dispatch_library_action(
+pub(crate) fn dispatch_library_action(
     app: &AppHandle,
     studio: &Studio,
     action: &str,
@@ -741,7 +762,7 @@ fn dispatch_library_action(
     }
 }
 
-fn describe_post_publish(
+pub(crate) fn describe_post_publish(
     platform: &str,
     title: Option<&str>,
     description: Option<&str>,
@@ -1074,6 +1095,237 @@ pub(crate) fn action_confirm(preview_id: String, app: AppHandle) -> Result<Actio
     })
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct RegistryCall {
+    pub action: String,
+    pub inputs: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RegistryInput {
+    pub name: String,
+    pub kind: String,
+    pub required: bool,
+    pub value: String,
+    pub placeholder: String,
+}
+
+pub(crate) fn is_project_asset_action(action: &str) -> bool {
+    matches!(
+        action,
+        ASSET_PREVIEW | ASSET_ADD_TO_PROJECT | ASSET_SEND_MUSIC | ASSET_SEND_SFX | ASSET_SEND_LOGO
+            | ASSET_SEND_OVERLAY | ASSET_SEND_TITLE_BACKGROUND | ASSET_SEND_BACKGROUND
+            | ASSET_SEND_CLIP | ASSET_SAVE_COPY | ASSET_SHOW_IN_FOLDER
+    )
+}
+
+pub(crate) fn registry_spec(action: &str) -> Result<ActionSpec, String> {
+    action_catalog()
+        .into_iter()
+        .find(|spec| spec.id == action)
+        .ok_or_else(|| format!("Unknown action \"{action}\". Choose an action from the registry."))
+}
+
+pub(crate) fn command_inputs(
+    app: &AppHandle,
+    studio: &Studio,
+    action_id: &str,
+) -> Result<Vec<RegistryInput>, String> {
+    let spec = registry_spec(action_id)?;
+    let state = project_state(app, studio)?;
+    let clip_path = studio.selected_source_path().unwrap_or_default();
+    let mut rows = Vec::new();
+    for item in &spec.inputs {
+        let (value, placeholder) = match (action_id, item.name.as_str()) {
+            (POST_PUBLISH, "platform") => (
+                state.post_drafts.first().map(|d| d.platform.clone()).unwrap_or_else(|| "youtube".into()),
+                "youtube, tiktok, instagram or facebook".into(),
+            ),
+            (POST_PUBLISH, "title") => (state.post_drafts.first().map(|d| d.title.clone()).unwrap_or_default(), "Post title".into()),
+            (POST_PUBLISH, "description") => (state.post_drafts.first().map(|d| d.description.clone()).unwrap_or_default(), "Post description".into()),
+            (POST_PUBLISH, "tags") => (state.post_drafts.first().map(|d| d.tags.clone()).unwrap_or_default(), "#tags".into()),
+            (_, "assetId") if action_id == ASSET_SEND_MUSIC || action_id == ASSET_SEND_SFX || action_id == ASSET_ADD_TO_PROJECT => (
+                state.music.first().map(|m| m.name.clone()).unwrap_or_default(),
+                "Asset title, id or tag (Asset Library or Media Library)".into(),
+            ),
+            (_, "assetId") if action_id == ASSET_SEND_LOGO => (
+                state.logo.as_ref().map(|l| l.asset.clone().or_else(|| l.text.clone()).or_else(|| Some(l.name.clone())).unwrap_or_default()).unwrap_or_default(),
+                "Image asset title, id or tag".into(),
+            ),
+            (_, "assetId") if action_id == ASSET_SEND_OVERLAY || action_id == ASSET_SEND_TITLE_BACKGROUND => (
+                state.overlays.first().and_then(|o| o.asset.clone().or_else(|| o.text.clone()).or_else(|| Some(o.name.clone()))).unwrap_or_default(),
+                "Image asset title, id or tag".into(),
+            ),
+            (_, "assetId") if action_id == ASSET_SEND_BACKGROUND || action_id == ASSET_SEND_CLIP => (
+                state.clips.first().map(|c| c.name.clone()).unwrap_or_default(),
+                "Video asset title, id or tag".into(),
+            ),
+            (_, "assetId") => (
+                state.music.first().map(|m| m.name.clone())
+                    .or_else(|| state.clips.first().map(|c| c.name.clone()))
+                    .unwrap_or_default(),
+                "Asset title, id or tag (Asset Library or Media Library)".into(),
+            ),
+            ("download", "url") => (String::new(), "https://example.com/video".into()),
+            ("download", "mode") => ("best".into(), "best, mp4, mp3 or m4a".into()),
+            ("download", "folder") => (String::new(), "Optional full folder path".into()),
+            ("create_reels", "input") => (clip_path.clone(), "Full path of the source video".into()),
+            ("create_reels", "title") => (state.name.clone(), "Title for the clips".into()),
+            ("create_reels", "formats") => ("vertical".into(), "vertical, square or widescreen".into()),
+            ("create_reels", "captions") => (if state.captions.count > 0 { "yes".into() } else { "no".into() }, "yes to burn the Studio captions into the clip".into()),
+            ("create_reels", "output_folder") => (
+                app.path().download_dir().map(|d| d.join("XEN Assistant").join("command-exports").to_string_lossy().into_owned()).unwrap_or_default(),
+                "Full output folder path".into(),
+            ),
+            ("open_browser", "platform") => (
+                state.post_drafts.first().map(|d| d.platform.clone()).unwrap_or_else(|| "youtube".into()),
+                "youtube, tiktok, instagram or facebook".into(),
+            ),
+            ("open_browser", "page_url") => (String::new(), "Optional upload page URL".into()),
+            ("open_folder", "path") => (
+                state.outputs.last().and_then(|o| Path::new(&o.path).parent().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default(),
+                "Full folder path".into(),
+            ),
+            ("mcp_call", "connector") => (String::new(), "Connector name".into()),
+            ("mcp_call", "tool") => (String::new(), "Tool name".into()),
+            ("mcp_call", "arguments") => ("{}".into(), "JSON arguments".into()),
+            ("publish_facebook", "page") => (String::new(), "Optional Facebook Page name".into()),
+            _ => (String::new(), String::new()),
+        };
+        rows.push(RegistryInput { name: item.name.clone(), kind: item.kind.clone(), required: item.required, value, placeholder });
+    }
+    Ok(rows)
+}
+
+pub(crate) fn resolve_registry_target(
+    app: &AppHandle,
+    query: &str,
+) -> Result<RegistryTarget, String> {
+    let clean = query.trim().trim_matches('"');
+    if clean.is_empty() {
+        return Err("Type an asset title, id or tag from Asset Library or Media Library.".into());
+    }
+    if let Ok(asset) = asset_library::resolve_asset(app, clean) {
+        return Ok(RegistryTarget::Asset(asset));
+    }
+    if let Ok(id) = Uuid::parse_str(clean) {
+        if let Ok(target) = library_target(app, clean) {
+            let _ = id;
+            return Ok(RegistryTarget::Library(target));
+        }
+    }
+    let library = app.state::<crate::studio::library::Library>();
+    if let Ok(target) = library.find_action_target(clean) {
+        return Ok(RegistryTarget::Library(target));
+    }
+    Err(format!(
+        "No asset matches \"{clean}\". Next step: type the asset title, id or tag from Asset Library or Media Library."
+    ))
+}
+
+pub(crate) enum RegistryTarget {
+    Asset(Asset),
+    Library(crate::studio::library::ActionTarget),
+}
+
+pub(crate) fn registry_preview(
+    app: &AppHandle,
+    studio: &Studio,
+    action: &str,
+    inputs: &BTreeMap<String, String>,
+) -> Result<ActionPreview, String> {
+    if action == POST_PUBLISH {
+        return describe_post_publish(
+            inputs.get("platform").map(String::as_str).unwrap_or(""),
+            inputs.get("title").map(String::as_str),
+            inputs.get("description").map(String::as_str),
+            inputs.get("tags").map(String::as_str),
+        );
+    }
+    if !is_project_asset_action(action) {
+        return Err(format!("Action \"{action}\" is not an asset action."));
+    }
+    let spec = registry_spec(action)?;
+    let query = inputs.get("assetId").map(|v| v.trim()).unwrap_or("");
+    if query.is_empty() {
+        return Ok(ActionPreview {
+            preview_id: String::new(),
+            action: action.into(),
+            title: spec.title.clone(),
+            summary: format!("{} needs an asset.", spec.title),
+            inputs: vec!["assetId: (missing)".into()],
+            output_folder: String::new(),
+            outputs: Vec::new(),
+            output_count: 0,
+            files_note: "0 files. This step cannot run without an asset.".into(),
+            estimate: "Missing required input assetId.".into(),
+            undoable: false,
+            undo_note: "Nothing runs, so there is nothing to undo.".into(),
+            warning: format!(
+                "Missing required input \"assetId\" for {}. Next step: type an asset title, id or tag.",
+                spec.title
+            ),
+            preview_url: None,
+            project_state: ProjectState::default(),
+        });
+    }
+    let mut preview = match resolve_registry_target(app, query)? {
+        RegistryTarget::Asset(asset) => describe_asset_action(&asset, action, studio)?,
+        RegistryTarget::Library(target) => describe_library_action(app, &target, action, studio)?,
+    };
+    if !matches!(action, ASSET_PREVIEW | ASSET_SAVE_COPY | ASSET_SHOW_IN_FOLDER) {
+        let snapshot = studio.action_snapshot()?;
+        if snapshot.clips.is_empty() {
+            preview.warning = "Import a video in Studio first. This action needs an open Studio project.".into();
+        }
+    }
+    Ok(preview)
+}
+
+pub(crate) fn dispatch_registry_call(
+    app: &AppHandle,
+    studio: &Studio,
+    action: &str,
+    inputs: &BTreeMap<String, String>,
+) -> Result<ActionOutcome, String> {
+    if action == POST_PUBLISH {
+        let preview = describe_post_publish(
+            inputs.get("platform").map(String::as_str).unwrap_or(""),
+            inputs.get("title").map(String::as_str),
+            inputs.get("description").map(String::as_str),
+            inputs.get("tags").map(String::as_str),
+        )?;
+        return Err(if preview.warning.is_empty() {
+            "The platform connector is not built. XEN sent no request.".into()
+        } else {
+            preview.warning
+        });
+    }
+    if !is_project_asset_action(action) {
+        return Err(format!("Unknown asset action \"{action}\"."));
+    }
+    let spec = registry_spec(action)?;
+    let query = inputs.get("assetId").map(|v| v.trim()).unwrap_or("");
+    if query.is_empty() {
+        return Err(format!(
+            "Missing required input \"assetId\" for {}. Next step: type an asset title, id or tag.",
+            spec.title
+        ));
+    }
+    match resolve_registry_target(app, query)? {
+        RegistryTarget::Asset(asset) => {
+            if action == ASSET_SHOW_IN_FOLDER {
+                return Err("Show in folder needs a Media Library item. Pick the item by its id or title.".into());
+            }
+            let resolved = route_asset_action(action, &asset.kind)?;
+            dispatch_asset(app, studio, resolved, &asset.id)
+        }
+        RegistryTarget::Library(target) => dispatch_library_action(app, studio, action, &target),
+    }
+}
+
 pub(crate) fn route_asset_action(action: &str, kind: &str) -> Result<&'static str, String> {
     match action {
         ASSET_PREVIEW => Ok(ASSET_PREVIEW),
@@ -1166,6 +1418,7 @@ pub(crate) fn dispatch_prepared(
     post: Option<&PostDraft>,
 ) -> Result<ActionOutcome, String> {
     match prepared {
+        PreparedAction::Registry { action_id, inputs } => crate::assistant::execute_registry_call(ctx, action_id, inputs),
         PreparedAction::StudioAsset { asset_action, asset_id } => {
             if asset_action == ASSET_SAVE_COPY && !ctx.controls.allow_exports {
                 return Err("Exports are disabled for the assistant by the admin.".into());

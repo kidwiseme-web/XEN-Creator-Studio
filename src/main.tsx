@@ -19,6 +19,7 @@ import { AdminWorkspace } from "./AdminWorkspace";
 import { AssistantWorkspace } from "./AssistantWorkspace";
 import { Tube, TubeSettings } from "./Tube";
 import { AssetLibrary } from "./AssetLibrary";
+import { CommandBar } from "./CommandBar";
 import "./style.css";
 import "./asset-legal.css";
 
@@ -633,6 +634,7 @@ function App() {
           <a className="skip-link" href={"#" + headings[workspace]}>Skip to workspace</a>
         </div>
         <div className="shell-header-actions">
+          <CommandBar />
           <button className="secondary" onClick={() => navigate("Settings")}>Settings</button>
           <details ref={overflow}>
             <summary aria-label="More commands">⋯</summary>
@@ -707,6 +709,7 @@ function App() {
             <div className="panel shell-info" id="help-shortcuts" tabIndex={-1}><h2>Keyboard shortcuts</h2>
               <p><kbd>Ctrl</kbd> + <kbd>N</kbd> New project · <kbd>Ctrl</kbd> + <kbd>I</kbd> Import video · <kbd>Ctrl</kbd> + <kbd>O</kbd> Open project</p>
               <p><kbd>Ctrl</kbd> + <kbd>S</kbd> Save · <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>S</kbd> Save As · <kbd>Ctrl</kbd> + <kbd>E</kbd> Export</p>
+              <p><kbd>Ctrl</kbd> + <kbd>K</kbd> Open or close the command bar. It works in every workspace and lists every action in the registry.</p>
               <p>In a trim field, use the Up and Down arrow keys to move by one frame. Use Tab to reach playback and export controls.</p>
             </div>
             <div className="panel shell-info" id="help-privacy" tabIndex={-1}><h2>Privacy</h2>

@@ -2886,6 +2886,21 @@ pub(crate) struct ActionSnapshot {
 }
 
 impl Studio {
+    pub(crate) fn selected_source_path(&self) -> Option<String> {
+        let session = self.session().ok()?;
+        let clip = session.clip()?;
+        let asset = session.asset_for(clip)?;
+        Some(asset.path.to_string_lossy().into_owned())
+    }
+
+    pub(crate) fn caption_cues_for_command(&self) -> Result<Vec<(u64, u64, String)>, String> {
+        let session = self.session()?;
+        let project = session.project.as_ref().ok_or("Open a Studio project first.")?;
+        Ok(project.captions.as_ref().map(|track| {
+            track.cues.iter().map(|cue| (cue.start_ms, cue.end_ms, cue.text.clone())).collect()
+        }).unwrap_or_default())
+    }
+
     pub(crate) fn action_snapshot(&self) -> Result<ActionSnapshot, String> {
         let session = self.session()?;
         let project = session.project.as_ref();

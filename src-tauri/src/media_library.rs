@@ -64,6 +64,29 @@ impl Library {
         Ok(ActionTarget { id, title, name, kind, path })
     }
 
+    pub(crate) fn find_action_target(&self, query: &str) -> Result<ActionTarget, String> {
+        let clean = query.trim();
+        if clean.is_empty() {
+            return Err("Type a Media Library item title or id.".into());
+        }
+        let db = database(&self.database)?;
+        let lower = clean.to_lowercase();
+        let like = format!("%{lower}%");
+        let row: Option<(String, String, String)> = db
+            .query_row(
+                "SELECT id,name,label FROM assets WHERE lower(name)=?1 OR lower(label)=?1 OR lower(name) LIKE ?2 OR lower(label) LIKE ?2 ORDER BY CASE WHEN lower(name)=?1 OR lower(label)=?1 THEN 0 ELSE 1 END, name LIMIT 1",
+                params![lower, like],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(storage)?;
+        let Some((id, _, _)) = row else {
+            return Err(format!("No Media Library item matches \"{clean}\"."));
+        };
+        let uuid = Uuid::parse_str(&id).map_err(|_| "The Media Library item id is invalid.")?;
+        self.action_target(uuid)
+    }
+
     pub(crate) fn save_action_copy(
         &self,
         id: Uuid,

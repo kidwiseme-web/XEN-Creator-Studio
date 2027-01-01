@@ -19,10 +19,10 @@ const MAX_FILE: u64 = 128 * 1024;
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Cue {
-    id: Uuid,
-    start_ms: u64,
-    end_ms: u64,
-    text: String,
+    pub(super) id: Uuid,
+    pub(super) start_ms: u64,
+    pub(super) end_ms: u64,
+    pub(super) text: String,
 }
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
@@ -33,7 +33,7 @@ pub(super) struct Track {
     audio_basis: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     style: Option<CaptionStyle>,
-    cues: Vec<Cue>,
+    pub(super) cues: Vec<Cue>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]

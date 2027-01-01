@@ -593,7 +593,7 @@ export function PostWorkspace({ visible }: { visible: boolean }) {
             </div>
             {cookieStatus && <p className={"post-cookie-status " + cookieStatus.state} role="status">{cookieStatus.detail}</p>}
             {cookieError && <p className="message error" role="alert">{cookieError}</p>}
-            <p className="post-note muted">XEN does not upload to Facebook yet. The Sign-in cookies file is used for downloads and for this check only. The upload itself happens in your browser on the Facebook page you open here.</p>
+            <p className="post-note muted">The Sign-in cookies file is used for downloads, for this check, and by XEN Assistant when it opens Chromium with your Facebook session. Use Post reels with Chromium in Assistant to pick or create a Page, upload the reel, and confirm before publishing.</p>
           </div>}
         </section>
         <section className="panel post-platforms" aria-labelledby="post-destination-heading">
@@ -695,7 +695,7 @@ export function PostWorkspace({ visible }: { visible: boolean }) {
           <button type="button" className="secondary" disabled={!fullText} onClick={() => saveToQueue()}>{queueEditId ? "Update saved post" : "Save to post queue"}</button>
           {queueEditId && <button type="button" className="secondary" onClick={() => { setQueueEditId(""); setSchedule(""); setMessage("Editing a new post."); }}>Start new saved post</button>}
         </div>
-        <p className="post-note muted">The page opens in your default browser. Sign in to that platform there and choose the video file. XEN does not upload the file for you yet.</p>
+        <p className="post-note muted">The page opens in your default browser. Sign in there and choose the video file. For Facebook Reels, XEN Assistant can open Chromium with your session, prepare the upload, and ask for your confirmation before publishing.</p>
       </section>
     </div>
     <section className="panel post-queue" aria-labelledby="post-queue-heading">

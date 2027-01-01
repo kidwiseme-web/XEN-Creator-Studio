@@ -35,12 +35,27 @@ type View = {
   connectors: Connector[];
   catalog: CatalogItem[];
   messages: ChatMessage[];
+  browser: BrowserState;
   downloadsFolder: string;
 };
 type ModelList = { models: string[]; message: string };
 type McpTool = { name: string; description: string };
 type ConnectorTest = { message: string; tools: McpTool[] };
 type ConnectorCall = { message: string; result: string };
+type BrowserStep = { key: string; label: string; status: string; detail: string; at: number };
+type BrowserState = {
+  state: string;
+  pendingConfirmation: boolean;
+  page: string;
+  reelIndex: number;
+  reelCount: number;
+  currentVideo: string;
+  caption: string;
+  hashtags: string;
+  steps: BrowserStep[];
+  message: string;
+};
+type FacebookPage = { name: string; url: string };
 
 const examplePrompts = [
   "Split the attached video into 5 reels titled \"My Series\" for Facebook",
@@ -88,6 +103,22 @@ function readSetting(key: string, fallback: boolean) {
 
 function writeSetting(key: string, value: boolean) {
   try { localStorage.setItem(key, value ? "true" : "false"); } catch { /* ignore */ }
+}
+
+function savedFacebookPages(): FacebookPage[] {
+  try {
+    const raw = localStorage.getItem("xen.post.destinations");
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { accounts?: { facebook?: unknown } };
+    const list = parsed?.accounts?.facebook;
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((item): item is { name: string; url: string } => Boolean(item && typeof item.name === "string" && typeof item.url === "string" && item.name.trim() && item.url.trim()))
+      .slice(0, 30)
+      .map(item => ({ name: item.name.trim().slice(0, 80), url: item.url.trim().slice(0, 2048) }));
+  } catch {
+    return [];
+  }
 }
 
 function readNumber(key: string, fallback: number, min: number, max: number) {
@@ -140,6 +171,14 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
   const [dialogBusy, setDialogBusy] = useState<"oauth" | "token" | "">("");
   const [dialogTest, setDialogTest] = useState<ConnectorTest | null>(null);
   const [dialogError, setDialogError] = useState("");
+  const [browserBusy, setBrowserBusy] = useState<"start" | "confirm" | "cancel" | "">("");
+  const [fbOpen, setFbOpen] = useState(false);
+  const [fbVideos, setFbVideos] = useState<string[]>([]);
+  const [fbCaption, setFbCaption] = useState("");
+  const [fbHashtags, setFbHashtags] = useState("");
+  const [fbPageChoice, setFbPageChoice] = useState("");
+  const [fbPageValue, setFbPageValue] = useState("");
+  const [fbPages, setFbPages] = useState<FacebookPage[]>([]);
   const bottom = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
 
@@ -394,6 +433,97 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
       setNotice("Copied the assistant reply.");
     } catch {
       setError("Could not copy the reply. Select the text and copy it.");
+    }
+  }
+
+  function openFacebookDialog(message: ChatMessage) {
+    const videos = message.artifacts.filter(artifact => artifact.kind === "video").map(artifact => artifact.path);
+    if (videos.length === 0 && message.post?.videoPath) videos.push(message.post.videoPath);
+    if (videos.length === 0) {
+      setError("No reel video is ready in this reply. Make reels or attach a video first.");
+      return;
+    }
+    setFbVideos(videos);
+    setFbCaption(message.post?.caption ?? "");
+    setFbHashtags(message.post?.hashtags ?? "");
+    const pages = savedFacebookPages();
+    setFbPages(pages);
+    const preferred = pages[0]?.url ?? "";
+    setFbPageChoice(preferred);
+    setFbPageValue("");
+    setFbOpen(true);
+    setError("");
+    setNotice("");
+  }
+
+  async function refreshAfterBrowserError() {
+    try {
+      setView(await invoke<View>("assistant_snapshot"));
+    } catch { /* keep the shown error */ }
+  }
+
+  async function startFacebookPost() {
+    if (browserBusy) return;
+    const createPage = fbPageChoice === "__create";
+    const customPage = fbPageChoice === "__custom";
+    if ((createPage || customPage) && !fbPageValue.trim()) {
+      setError(createPage ? "Enter the name of the new Facebook Page." : "Enter a Facebook Page link or name.");
+      return;
+    }
+    const page = createPage || customPage ? fbPageValue.trim() : fbPageChoice || null;
+    setBrowserBusy("start");
+    setError("");
+    setNotice("");
+    try {
+      const next = await invoke<View>("assistant_facebook_start", {
+        videos: fbVideos,
+        caption: fbCaption,
+        hashtags: fbHashtags,
+        page,
+        createPage,
+      });
+      setView(next);
+      setFbOpen(false);
+      setNotice(next.browser.message);
+    } catch (reason) {
+      setError(String(reason));
+      await refreshAfterBrowserError();
+    } finally {
+      setBrowserBusy("");
+    }
+  }
+
+  async function confirmFacebookPost() {
+    if (browserBusy) return;
+    setBrowserBusy("confirm");
+    setError("");
+    setNotice("");
+    try {
+      const next = await invoke<View>("assistant_facebook_confirm");
+      setView(next);
+      setNotice(next.browser.message);
+    } catch (reason) {
+      setError(String(reason));
+      await refreshAfterBrowserError();
+    } finally {
+      setBrowserBusy("");
+    }
+  }
+
+  async function cancelFacebookPost() {
+    if (browserBusy) return;
+    setBrowserBusy("cancel");
+    setError("");
+    setNotice("");
+    try {
+      const next = await invoke<View>("assistant_facebook_cancel");
+      setView(next);
+      setNotice(next.browser.message);
+    } catch (reason) {
+      setError(String(reason));
+      await refreshAfterBrowserError();
+    } finally {
+      setBrowserBusy("");
     }
   }
 
@@ -657,7 +787,8 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
     ? view.messages.flatMap(message => message.artifacts.map(artifact => ({ ...artifact, messageId: message.id })))
     : [];
   const activeArtifact = artifactEntries.find(item => item.path === selectedArtifact) ?? artifactEntries[artifactEntries.length - 1] ?? null;
-  const latestPost = view ? [...view.messages].reverse().find(message => message.role === "assistant" && message.post)?.post ?? null : null;
+  const latestPostMessage = view ? [...view.messages].reverse().find(message => message.role === "assistant" && message.post) ?? null : null;
+  const latestPost = latestPostMessage?.post ?? null;
 
   const pickerValue = (() => {
     if (!view) return "builtin";
@@ -718,6 +849,7 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
             <li>“Take "C:\Videos\movie.mp4" and make 30 second episodes titled "My Series"”</li>
             <li>“Split my video into a season with S01E01 labels and 4 episodes per season”</li>
             <li>“Open the Facebook upload page”</li>
+            <li>“Split the attached video into 3 reels and post them to Facebook”</li>
           </ul>
           <p className="muted">Default clips are vertical 9:16 MP4s saved under Downloads → XEN Assistant. Models are optional; the built-in planner works with no key.</p>
         </div>}
@@ -750,13 +882,37 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
             <p><strong>Post package</strong> · {message.post.platform}</p>
             <p>{message.post.caption}</p>
             <p className="muted">{message.post.hashtags}</p>
-            <button type="button" className="primary" onClick={() => sendToPost(message.post as PostDraft)}>Send to Post</button>
-            {message.post.videoPath && <button type="button" className="secondary" onClick={() => void openPath(message.post!.videoPath)}>Show video file</button>}
+            <div className="studio-actions">
+              <button type="button" className="primary" onClick={() => sendToPost(message.post as PostDraft)}>Send to Post</button>
+              {message.post.platform === "facebook" && <button type="button" className="secondary" disabled={browserBusy !== "" || view.browser.pendingConfirmation} onClick={() => openFacebookDialog(message)}>Post reels with Chromium</button>}
+              {message.post.videoPath && <button type="button" className="secondary" onClick={() => void openPath(message.post!.videoPath)}>Show video file</button>}
+            </div>
           </div>}
         </article>)}
         {busy && <p className="assistant-working" role="status">Working on your request…</p>}
         <div ref={bottom} />
       </div>
+      {view.browser && view.browser.steps.length > 0 && <div className={"assistant-browser panel" + (view.browser.pendingConfirmation ? " pending" : "")} aria-label="Facebook browser steps">
+        <div className="assistant-browser-head">
+          <h2>Facebook browser</h2>
+          <span className={"assistant-browser-state " + view.browser.state}>{view.browser.state.replaceAll("_", " ")}</span>
+        </div>
+        <p className="assistant-browser-message" role="status">{view.browser.message}</p>
+        {view.browser.page && <p className="muted assistant-browser-page">Page: {view.browser.page}{view.browser.reelCount > 0 ? " · Reel " + view.browser.reelIndex + " of " + view.browser.reelCount : ""}</p>}
+        <ol className="assistant-browser-steps">
+          {view.browser.steps.map(step => <li key={step.key} className={"assistant-browser-step " + step.status}>
+            <strong>{step.label}</strong>
+            <span>{step.detail}</span>
+          </li>)}
+        </ol>
+        {view.browser.pendingConfirmation && <div className="assistant-browser-confirm">
+          <p><strong>Publishing needs your confirmation.</strong> Nothing is posted until you choose Publish to Facebook.</p>
+          <div className="studio-actions">
+            <button type="button" className="primary" disabled={browserBusy !== ""} onClick={() => void confirmFacebookPost()}>{browserBusy === "confirm" ? "Publishing…" : "Publish to Facebook"}</button>
+            <button type="button" className="secondary" disabled={browserBusy !== ""} onClick={() => void cancelFacebookPost()}>{browserBusy === "cancel" ? "Canceling…" : "Cancel"}</button>
+          </div>
+        </div>}
+      </div>}
       <form className="assistant-composer" onSubmit={event => void send(event)}>
         <label htmlFor="assistant-input">Ask XEN Assistant</label>
         {attachments.length > 0 && <div className="assistant-composer-attachments" aria-label="Attached files">
@@ -839,7 +995,10 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
           <p><strong>Latest post package</strong> · {latestPost.platform}</p>
           <p>{latestPost.caption}</p>
           <p className="muted">{latestPost.hashtags}</p>
-          <button type="button" className="primary" onClick={() => sendToPost(latestPost)}>Send to Post</button>
+          <div className="studio-actions">
+            <button type="button" className="primary" onClick={() => sendToPost(latestPost)}>Send to Post</button>
+            {latestPost.platform === "facebook" && latestPostMessage && <button type="button" className="secondary" disabled={browserBusy !== "" || view.browser.pendingConfirmation} onClick={() => openFacebookDialog(latestPostMessage)}>Post reels with Chromium</button>}
+          </div>
         </div>}
       </aside>
       </div>
@@ -998,6 +1157,41 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
         </>}
       </div>
     </>}
+
+    {fbOpen && <div className="assistant-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && browserBusy === "") setFbOpen(false); }}>
+      <div className="assistant-dialog panel" role="dialog" aria-modal="true" aria-labelledby="assistant-facebook-dialog-title">
+        <div className="assistant-dialog-head">
+          <h2 id="assistant-facebook-dialog-title">Post reels to Facebook with Chromium</h2>
+          <button type="button" className="secondary" aria-label="Close Facebook post setup" disabled={browserBusy !== ""} onClick={() => setFbOpen(false)}>×</button>
+        </div>
+        <p>XEN opens Chromium with your Facebook session from Settings. It picks or creates the Page, uploads the reel and stops before publishing. Nothing is posted until you confirm.</p>
+        <p className="muted assistant-url">Reel(s): {fbVideos.map(path => path.split(/[\\/]/).pop()).join(", ")}</p>
+        <label className="assistant-dialog-field">Page
+          <select value={fbPageChoice} disabled={browserBusy !== ""} onChange={event => { setFbPageChoice(event.target.value); setFbPageValue(""); }}>
+            <option value="">Current Facebook Page or profile</option>
+            {fbPages.map(page => <option key={page.url} value={page.url}>{page.name} — {page.url}</option>)}
+            <option value="__custom">Other Page link or name…</option>
+            <option value="__create">Create a new Page…</option>
+          </select>
+        </label>
+        {(fbPageChoice === "__custom" || fbPageChoice === "__create") && <label className="assistant-dialog-field">
+          {fbPageChoice === "__create" ? "New Page name" : "Page link or Page name"}
+          <input type="text" value={fbPageValue} maxLength={2048} disabled={browserBusy !== ""}
+            placeholder={fbPageChoice === "__create" ? "My New Page" : "https://www.facebook.com/MyPage or My Page"}
+            onChange={event => setFbPageValue(event.target.value)} />
+        </label>}
+        <label className="assistant-dialog-field">Caption
+          <textarea rows={3} value={fbCaption} maxLength={60000} disabled={browserBusy !== ""} onChange={event => setFbCaption(event.target.value)} />
+        </label>
+        <label className="assistant-dialog-field">Hashtags
+          <input type="text" value={fbHashtags} maxLength={2000} disabled={browserBusy !== ""} onChange={event => setFbHashtags(event.target.value)} />
+        </label>
+        <div className="studio-actions">
+          <button type="button" className="primary" disabled={browserBusy !== "" || fbVideos.length === 0} onClick={() => void startFacebookPost()}>{browserBusy === "start" ? "Opening Chromium…" : "Open Chromium and prepare reel"}</button>
+          <button type="button" className="secondary" disabled={browserBusy !== ""} onClick={() => setFbOpen(false)}>Cancel</button>
+        </div>
+      </div>
+    </div>}
 
     {connDialog && <div className="assistant-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeConnectorDialog(); }}>
       <div className="assistant-dialog panel" role="dialog" aria-modal="true" aria-labelledby="assistant-connector-dialog-title">

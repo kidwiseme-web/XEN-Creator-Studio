@@ -6,6 +6,7 @@ mod guardian;
 mod identity;
 mod admin;
 mod assistant;
+mod browser;
 mod asset_library;
 mod legal;
 mod process;
@@ -1215,6 +1216,9 @@ fn main() {
             assistant::assistant_connector_toggle,
             assistant::assistant_connector_test,
             assistant::assistant_connector_call,
+            assistant::assistant_facebook_start,
+            assistant::assistant_facebook_confirm,
+            assistant::assistant_facebook_cancel,
             updates::update_status,
             updates::update_check,
             updates::update_download,

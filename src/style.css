@@ -960,6 +960,23 @@ a:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); ou
 .assistant-artifact-row small { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .assistant-post { border: 1px solid var(--active-line); background: var(--active-surface); border-radius: 8px; padding: 10px; display: grid; gap: 6px; }
 .assistant-post p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.assistant-browser { flex: none; max-height: 250px; overflow: auto; padding: 10px 12px; display: grid; gap: 6px; border-color: var(--line); }
+.assistant-browser.pending { border-color: var(--active-line); background: var(--active-surface); }
+.assistant-browser-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.assistant-browser-head h2 { margin: 0; font-size: 14px; }
+.assistant-browser-state { border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; font-size: 11px; text-transform: capitalize; color: var(--muted); background: var(--inset-surface); }
+.assistant-browser-message { margin: 0; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.assistant-browser-page { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.assistant-browser-steps { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.assistant-browser-step { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 8px; align-items: start; border: 1px solid var(--line); border-radius: 7px; padding: 5px 7px; font-size: 12px; background: var(--panel); overflow-wrap: anywhere; }
+.assistant-browser-step strong { font-size: 12px; }
+.assistant-browser-step.done { border-color: var(--success-border); }
+.assistant-browser-step.failed { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger); }
+.assistant-browser-step.waiting { border-color: var(--active-line); background: var(--active-surface); }
+.assistant-browser-step.running { border-color: var(--active-line); }
+.assistant-browser-confirm { border-top: 1px solid var(--line); padding-top: 8px; display: grid; gap: 6px; }
+.assistant-browser-confirm p { margin: 0; font-size: 12px; line-height: 1.45; }
+@media (max-width: 760px) { .assistant-browser-step { grid-template-columns: 1fr; gap: 2px; } }
 .assistant-working { margin: 0; color: var(--muted); font-size: 13px; }
 .assistant-composer { display: grid; gap: 6px; margin-top: 12px; }
 .assistant-composer label { font-size: 13px; font-weight: 600; }

@@ -3,6 +3,7 @@
 //! Every tool action runs on the local machine and is recorded in the admin audit log.
 
 use crate::admin::{self, Controls};
+use crate::browser;
 use crate::{engine, process, queue_store, AppState, Entry};
 use base64::{engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD}, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -46,11 +47,22 @@ const CHATGPT_BASE_URL: &str = "https://api.openai.com/v1";
 
 pub(crate) struct Assistant {
     pub(crate) lock: Mutex<()>,
+    pub(crate) browser: Mutex<Option<PendingBrowserPost>>,
+}
+
+pub(crate) struct PendingBrowserPost {
+    session: browser::ChromiumSession,
+    videos: Vec<String>,
+    index: usize,
+    caption: String,
+    hashtags: String,
+    page: String,
+    state: browser::BrowserState,
 }
 
 impl Assistant {
     pub(crate) fn new() -> Self {
-        Self { lock: Mutex::new(()) }
+        Self { lock: Mutex::new(()), browser: Mutex::new(None) }
     }
 }
 
@@ -362,6 +374,7 @@ pub(crate) struct AssistantView {
     pub connectors: Vec<ConnectorView>,
     pub catalog: Vec<CatalogItem>,
     pub messages: Vec<ChatMessage>,
+    pub browser: browser::BrowserState,
     pub downloads_folder: String,
 }
 
@@ -405,6 +418,10 @@ enum PlanAction {
         tool: String,
         arguments: Option<Value>,
     },
+    PublishFacebook {
+        page: Option<String>,
+        create_page: Option<bool>,
+    },
 }
 
 fn now_ms() -> u64 {
@@ -442,6 +459,44 @@ fn load_config(root: &Path) -> Config {
 fn load_connectors(root: &Path) -> Vec<Connector> {
     let rows: Vec<Connector> = read_json(&root.join("connectors.json"));
     rows.into_iter().take(20).collect()
+}
+
+fn browser_state_path(root: &Path) -> PathBuf {
+    root.join("browser-state.json")
+}
+
+fn save_browser_state(root: &Path, state: &browser::BrowserState) {
+    let _ = write_json(&browser_state_path(root), state);
+}
+
+fn current_browser_state(app: &AppHandle, root: &Path) -> browser::BrowserState {
+    let mut state: browser::BrowserState = read_json(&browser_state_path(root));
+    if state.pending_confirmation {
+        let waiting = app
+            .state::<Assistant>()
+            .browser
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false);
+        if !waiting {
+            state.pending_confirmation = false;
+            state.state = "failed".into();
+            state.message = "The Facebook browser session ended before publishing. Start again.".into();
+            save_browser_state(root, &state);
+        }
+    }
+    state
+}
+
+fn audit_browser(app: &AppHandle, label: &str, detail: &str) {
+    let actor = format!("assistant ({})", actor_email(app));
+    admin::audit(app, &actor, "assistant browser", &format!("{label}: {detail}"));
+}
+
+fn browser_step(app: &AppHandle, root: &Path, state: &mut browser::BrowserState, key: &str, label: &str, status: &str, detail: &str) {
+    state.step(key, label, status, detail);
+    save_browser_state(root, state);
+    audit_browser(app, label, detail);
 }
 
 fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
@@ -987,6 +1042,7 @@ fn build_view(app: &AppHandle, root: &Path) -> Result<AssistantView, String> {
         connectors: connector_view(root),
         catalog: catalog(),
         messages: conversation.messages,
+        browser: current_browser_state(app, root),
         downloads_folder: downloads.to_string_lossy().into_owned(),
     })
 }
@@ -2241,6 +2297,36 @@ fn extract_local_paths(text: &str) -> Vec<String> {
     found
 }
 
+fn extract_page_hint(text: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    for marker in ["page name:", "page:", "as page ", "to page "] {
+        if let Some(index) = lower.find(marker) {
+            let rest = text[index + marker.len()..].trim_start_matches([' ', ':', '-']);
+            if let Some(stripped) = rest.strip_prefix('"') {
+                if let Some(end) = stripped.find('"') {
+                    let value = stripped[..end].trim();
+                    if !value.is_empty() {
+                        return Some(value.chars().take(200).collect());
+                    }
+                }
+            }
+            let value = rest
+                .split([',', '\n'])
+                .next()
+                .unwrap_or("")
+                .split(" then ")
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches('"');
+            if !value.is_empty() && value.len() <= 300 {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn extract_title(text: &str) -> Option<String> {
     let lower = text.to_lowercase();
     for keyword in ["titled", "called", "named"] {
@@ -2366,8 +2452,11 @@ fn local_plan(text: &str, attachments: &[Attachment]) -> Plan {
     });
     let platform = detect_platform(text);
     let mut actions = Vec::new();
-    let wants_browser = lower.contains("open browser") || lower.contains("open facebook") || lower.contains("open instagram") || lower.contains("open tiktok") || lower.contains("open youtube") || lower.contains("open the upload page");
-    let say = if !urls.is_empty() && wants_download {
+    let wants_browser = lower.contains("open browser") || lower.contains("open facebook") || lower.contains("open instagram") || lower.contains("open tiktok") || lower.contains("open youtube") || lower.contains("open the upload page") || lower.contains("upload page");
+    let wants_publish = !wants_browser
+        && lower.contains("facebook")
+        && (lower.contains("post ") || lower.contains("post them") || lower.contains("post the") || lower.contains("publish") || lower.contains("upload"));
+    let mut say = if !urls.is_empty() && wants_download {
         let mode = if lower.contains("mp3") || lower.contains("audio only") {
             "mp3"
         } else if lower.contains("m4a") {
@@ -2418,6 +2507,22 @@ fn local_plan(text: &str, attachments: &[Attachment]) -> Plan {
         "I can work with links and local videos. Try: Download https://example.com/video then split it into 5 reels for Facebook. Or paste a local video path and say: split it into 3 episodes titled \"My Series\".".into()
     };
 
+    if wants_publish {
+        let create_page = lower.contains("create a page") || lower.contains("create new page") || lower.contains("new page");
+        actions.push(PlanAction::PublishFacebook {
+            page: extract_page_hint(text),
+            create_page: create_page.then_some(true),
+        });
+        if say.starts_with("I can work with links") {
+            say = if create_page {
+                "I will open Chromium, create a new Facebook Page, and prepare your reels for your confirmation before publishing.".into()
+            } else {
+                "I will open Chromium with your Facebook session and prepare your reels for your confirmation before publishing.".into()
+            };
+        } else {
+            say.push_str(" I will open Chromium and prepare the post for your confirmation before publishing.");
+        }
+    }
     let video = local_file.unwrap_or_default();
     let post = if actions.iter().any(|action| matches!(action, PlanAction::CreateReels { .. } | PlanAction::Download { .. })) {
         Some(make_post(platform, title.as_deref().unwrap_or("New video"), &video))
@@ -2456,7 +2561,8 @@ Allowed actions:\n\
 {\"action\":\"open_browser\",\"platform\":\"facebook\",\"pageUrl\":null}\n\
 {\"action\":\"open_folder\",\"path\":\"folder path\"}\n\
 {\"action\":\"mcp_call\",\"connector\":\"connector name or id\",\"tool\":\"tool name\",\"arguments\":{}}\n\
-Rules: use max 5 actions. Use only these tools. For a download then split, use download first and create_reels with input \"@last\". Choose count OR partSeconds, not both. Default format is vertical. Do not claim an action happened before it runs. Put a caption and hashtags in post when clips or media are produced. Never ask for passwords or payment details.\n"
+{\"action\":\"publish_facebook\",\"page\":\"Page name or Page link (optional)\",\"createPage\":false}\n\
+Rules: use max 5 actions. Use only these tools. For a download then split, use download first and create_reels with input \"@last\". Choose count OR partSeconds, not both. Default format is vertical. Do not claim an action happened before it runs. Put a caption and hashtags in post when clips or media are produced. publish_facebook opens Chromium with the user's Facebook session, picks or creates the Page, uploads the reels and stops for the user's confirmation before publishing. Never say a reel was published before the user confirms. Never ask for passwords or payment details.\n"
     );
     prompt.push_str(&format!(
         "Context: Downloads folder is {}. Default output folder is {}/<job>.\n",
@@ -2684,6 +2790,8 @@ struct RunCtx {
     artifacts: Vec<Artifact>,
     runs: Vec<ToolRun>,
     last_video: Option<String>,
+    made_reels: Vec<String>,
+    recent_videos: Vec<String>,
     downloads_display: String,
     connector_tools: Vec<(String, String, String)>,
 }
@@ -2926,6 +3034,7 @@ fn run_create_reels(ctx: &mut RunCtx, action_args: &PlanAction) -> Result<String
     if let Some(video) = saved.first() {
         ctx.last_video = Some(video.clone());
     }
+    ctx.made_reels = saved.clone();
     Ok(format!("Created {} verified clip(s) in {}.", saved.len(), folder_text))
 }
 
@@ -2982,13 +3091,300 @@ fn run_mcp_call(ctx: &RunCtx, connector_query: &str, tool: &str, arguments: Opti
     Ok(format!("{} returned: {}", connector.name, text.chars().take(3000).collect::<String>()))
 }
 
-fn execute_action(ctx: &mut RunCtx, action: &PlanAction) -> ToolRun {
+fn video_file_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("reel.mp4")
+        .chars()
+        .take(100)
+        .collect()
+}
+
+fn valid_video_path(path: &str) -> bool {
+    let file = Path::new(path.trim().trim_matches('"'));
+    if !crate::is_normal_windows_path(file) || !file.is_file() {
+        return false;
+    }
+    let ext = file.extension().and_then(|value| value.to_str()).unwrap_or("").to_lowercase();
+    matches!(ext.as_str(), "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "flv" | "wmv")
+}
+
+fn compose_post_text(caption: &str, hashtags: &str) -> String {
+    let caption = caption.trim();
+    let hashtags = hashtags.trim();
+    if caption.is_empty() { hashtags.to_string() }
+    else if hashtags.is_empty() { caption.to_string() }
+    else { format!("{caption}\n\n{hashtags}") }
+}
+
+fn fail_browser_step(app: &AppHandle, root: &Path, state: &mut browser::BrowserState, key: &str, label: &str, detail: &str) -> String {
+    state.pending_confirmation = false;
+    state.state = "failed".into();
+    state.message = detail.to_string();
+    browser_step(app, root, state, key, label, "failed", detail);
+    detail.to_string()
+}
+
+fn prepare_pending_reel(app: &AppHandle, root: &Path, pending: &mut PendingBrowserPost) -> Result<(), String> {
+    let video = pending.videos.get(pending.index).cloned().ok_or("No reel video is left to upload.")?;
+    let name = video_file_name(&video);
+    let reel_number = pending.index + 1;
+    let total = pending.videos.len();
+    pending.state.reel_index = reel_number;
+    pending.state.current_video = video.clone();
+    pending.state.pending_confirmation = false;
+    pending.state.state = "preparing".into();
+    pending.state.message = format!("Uploading reel {reel_number} of {total}...");
+    pending.state.step("upload", "Upload reel", "running", &format!("Uploading \"{name}\" to Facebook..."));
+    save_browser_state(root, &pending.state);
+    if let Err(error) = pending.session.upload_reel(Path::new(&video)) {
+        let detail = format!("Could not upload \"{name}\". {error}");
+        return Err(fail_browser_step(app, root, &mut pending.state, "upload", "Upload reel", &detail));
+    }
+    browser_step(app, root, &mut pending.state, "upload", "Upload reel", "done", &format!("Uploaded \"{name}\" to Facebook."));
+    let caption_text = compose_post_text(&pending.caption, &pending.hashtags);
+    pending.state.step("caption", "Reel caption", "running", "Filling the caption and hashtags.");
+    save_browser_state(root, &pending.state);
+    if let Err(error) = pending.session.fill_caption(&caption_text) {
+        let detail = format!("Could not fill the reel caption. {error}");
+        return Err(fail_browser_step(app, root, &mut pending.state, "caption", "Reel caption", &detail));
+    }
+    browser_step(app, root, &mut pending.state, "caption", "Reel caption", "done", "Filled the caption and hashtags.");
+    if let Err(error) = pending.session.publish_ready() {
+        let detail = format!("The Facebook Post button is not ready. {error}");
+        return Err(fail_browser_step(app, root, &mut pending.state, "confirm", "Confirm before publishing", &detail));
+    }
+    let page_label = if pending.page.trim().is_empty() { "Facebook" } else { pending.page.trim() };
+    let detail = format!("Reel {reel_number} of {total} is ready on {page_label}. Confirm to publish.");
+    pending.state.pending_confirmation = true;
+    pending.state.state = "awaiting_confirmation".into();
+    pending.state.message = detail.clone();
+    browser_step(app, root, &mut pending.state, "confirm", "Confirm before publishing", "waiting", &detail);
+    Ok(())
+}
+
+fn start_facebook_post_blocking(app: &AppHandle, videos: Vec<String>, caption: String, hashtags: String, page: Option<String>, create_page: bool) -> Result<browser::BrowserState, String> {
+    let controls = admin::controls(app);
+    if !controls.assistant_enabled {
+        return Err("The assistant is disabled by the admin.".into());
+    }
+    if !controls.allow_browser_open {
+        return Err("Opening browser pages is disabled for the assistant by the admin.".into());
+    }
+    let mut clean_videos: Vec<String> = Vec::new();
+    for raw in videos {
+        let path = raw.trim().trim_matches('"').to_string();
+        if valid_video_path(&path) && !clean_videos.contains(&path) {
+            clean_videos.push(path);
+        }
+        if clean_videos.len() >= 20 {
+            break;
+        }
+    }
+    if clean_videos.is_empty() {
+        return Err("No reels or videos are ready to post. Make reels or attach a video first.".into());
+    }
+    let root = assistant_root(app)?;
+    {
+        let assistant = app.state::<Assistant>();
+        let guard = assistant.browser.lock().map_err(|_| "The Facebook browser state is unavailable.".to_string())?;
+        if guard.is_some() {
+            return Err("Finish or cancel the current Facebook post first.".into());
+        }
+    }
+    let clean_caption = caption.trim().chars().take(60000).collect::<String>();
+    let caption_text = if clean_caption.is_empty() { "New reel\n\nWatch the full series. Follow for more.".to_string() } else { clean_caption };
+    let clean_hashtags = hashtags.trim().chars().take(2000).collect::<String>();
+    let hashtag_text = if clean_hashtags.is_empty() { make_hashtags(&caption_text, "facebook") } else { clean_hashtags };
+    let page_name = page.as_deref().map(str::trim).filter(|value| !value.is_empty()).map(|value| value.chars().take(300).collect::<String>());
+    let page_label = if create_page { page_name.clone().unwrap_or_else(|| "New Facebook Page".into()) } else { page_name.clone().unwrap_or_else(|| "Current Facebook Page or profile".into()) };
+    let mut state = browser::BrowserState {
+        state: "preparing".into(),
+        reel_count: clean_videos.len(),
+        page: page_label.clone(),
+        caption: caption_text.clone(),
+        hashtags: hashtag_text.clone(),
+        message: "Opening Chromium...".into(),
+        ..browser::BrowserState::default()
+    };
+    save_browser_state(&root, &state);
+    state.step("open", "Open Chromium", "running", "Starting Chromium...");
+    save_browser_state(&root, &state);
+    let cookies_path = app.state::<AppState>().cookies();
+    let cookies = match browser::read_facebook_cookies(cookies_path.as_deref()) {
+        Ok(cookies) => cookies,
+        Err(error) => {
+            let detail = fail_browser_step(app, &root, &mut state, "open", "Open Chromium", &error);
+            return Err(detail);
+        }
+    };
+    let profile = root.join("chromium-profile");
+    let mut session = match browser::ChromiumSession::launch(&profile) {
+        Ok(session) => session,
+        Err(error) => {
+            let detail = fail_browser_step(app, &root, &mut state, "open", "Open Chromium", &error);
+            return Err(detail);
+        }
+    };
+    let open_detail = if cookies.is_empty() {
+        "Opened Chromium with its saved Facebook profile.".to_string()
+    } else {
+        format!("Opened Chromium and loaded {} saved Facebook cookie(s).", cookies.len())
+    };
+    browser_step(app, &root, &mut state, "open", "Open Chromium", "done", &open_detail);
+    state.step("session", "Facebook session", "running", "Checking the Facebook session in Chromium.");
+    save_browser_state(&root, &state);
+    let imported = match session.open_with_session(&cookies) {
+        Ok(imported) => imported,
+        Err(error) => {
+            let detail = fail_browser_step(app, &root, &mut state, "session", "Facebook session", &error);
+            return Err(detail);
+        }
+    };
+    let session_detail = if imported > 0 {
+        "Confirmed a signed-in Facebook session with the cookies from Settings."
+    } else {
+        "Confirmed a signed-in Facebook session in Chromium."
+    };
+    browser_step(app, &root, &mut state, "session", "Facebook session", "done", session_detail);
+    state.step("page", if create_page { "Create a Page" } else { "Pick a Page" }, "running", if create_page { "Opening Facebook Page creation." } else { "Opening the Facebook Page composer." });
+    save_browser_state(&root, &state);
+    let page_detail = match session.prepare_page(page_name.as_deref(), create_page) {
+        Ok(detail) => detail,
+        Err(error) => {
+            let label = if create_page { "Create a Page" } else { "Pick a Page" };
+            let detail = fail_browser_step(app, &root, &mut state, "page", label, &error);
+            return Err(detail);
+        }
+    };
+    browser_step(app, &root, &mut state, "page", if create_page { "Create a Page" } else { "Pick a Page" }, "done", &page_detail);
+    state.page = page_label;
+    let mut pending = PendingBrowserPost {
+        session,
+        videos: clean_videos,
+        index: 0,
+        caption: caption_text,
+        hashtags: hashtag_text,
+        page: state.page.clone(),
+        state,
+    };
+    if let Err(error) = prepare_pending_reel(app, &root, &mut pending) {
+        return Err(error);
+    }
+    let final_state = pending.state.clone();
+    let assistant = app.state::<Assistant>();
+    let mut guard = assistant.browser.lock().map_err(|_| "The Facebook browser state is unavailable.".to_string())?;
+    *guard = Some(pending);
+    drop(guard);
+    save_browser_state(&root, &final_state);
+    Ok(final_state)
+}
+
+fn confirm_facebook_blocking(app: &AppHandle) -> Result<AssistantView, String> {
+    let controls = admin::controls(app);
+    if !controls.assistant_enabled {
+        return Err("The assistant is disabled by the admin.".into());
+    }
+    if !controls.allow_browser_open {
+        return Err("Opening browser pages is disabled for the assistant by the admin.".into());
+    }
+    let root = assistant_root(app)?;
+    let assistant = app.state::<Assistant>();
+    let mut guard = assistant.browser.lock().map_err(|_| "The Facebook browser state is unavailable.".to_string())?;
+    let mut pending = guard.take().ok_or("There is no Facebook post waiting for confirmation.")?;
+    pending.state.pending_confirmation = false;
+    let reel_number = pending.index + 1;
+    let total = pending.videos.len();
+    let page_label = pending.page.clone();
+    browser_step(app, &root, &mut pending.state, "confirm", "Confirm before publishing", "done", &format!("Confirmed reel {reel_number} of {total} for publishing."));
+    pending.state.state = "publishing".into();
+    let publishing_detail = format!("Publishing reel {reel_number} of {total} to {page_label}...");
+    pending.state.message = publishing_detail.clone();
+    pending.state.step("publish", "Publish reel", "running", &publishing_detail);
+    save_browser_state(&root, &pending.state);
+    if let Err(error) = pending.session.publish() {
+        let detail = format!("Facebook did not publish reel {reel_number} of {total}. {error}");
+        fail_browser_step(app, &root, &mut pending.state, "publish", "Publish reel", &detail);
+        drop(pending);
+        drop(guard);
+        return build_view(app, &root);
+    }
+    let published_detail = format!("Published reel {reel_number} of {total} to {page_label}.");
+    browser_step(app, &root, &mut pending.state, "publish", "Publish reel", "done", &published_detail);
+    pending.index += 1;
+    if pending.index < pending.videos.len() {
+        if let Err(_error) = prepare_pending_reel(app, &root, &mut pending) {
+            drop(pending);
+            drop(guard);
+            return build_view(app, &root);
+        }
+        *guard = Some(pending);
+        drop(guard);
+        return build_view(app, &root);
+    }
+    let done_detail = format!("Posted {total} reel(s) to {page_label}.");
+    browser_step(app, &root, &mut pending.state, "done", "Finished browser post", "done", &done_detail);
+    pending.state.pending_confirmation = false;
+    pending.state.state = "done".into();
+    pending.state.message = done_detail;
+    pending.state.current_video.clear();
+    save_browser_state(&root, &pending.state);
+    drop(pending);
+    drop(guard);
+    build_view(app, &root)
+}
+
+fn cancel_facebook_blocking(app: &AppHandle) -> Result<AssistantView, String> {
+    let root = assistant_root(app)?;
+    let assistant = app.state::<Assistant>();
+    let mut guard = assistant.browser.lock().map_err(|_| "The Facebook browser state is unavailable.".to_string())?;
+    let mut pending = guard.take().ok_or("There is no Facebook post waiting for confirmation.")?;
+    let detail = if pending.index > 0 {
+        "Canceled the remaining reels before publishing. Closed Chromium."
+    } else {
+        "Canceled before publishing. Closed Chromium."
+    };
+    pending.state.pending_confirmation = false;
+    pending.state.state = "canceled".into();
+    pending.state.message = detail.to_string();
+    pending.state.current_video.clear();
+    browser_step(app, &root, &mut pending.state, "cancel", "Cancel browser post", "done", detail);
+    drop(pending);
+    drop(guard);
+    build_view(app, &root)
+}
+
+fn run_publish_facebook(ctx: &RunCtx, page: Option<&str>, create_page: bool, post: Option<&PostDraft>) -> Result<String, String> {
+    if !ctx.controls.allow_browser_open {
+        return Err("Opening browser pages is disabled for the assistant by the admin.".into());
+    }
+    let mut videos: Vec<String> = Vec::new();
+    for path in ctx.made_reels.iter().chain(ctx.artifacts.iter().filter(|artifact| artifact.kind == "video").map(|artifact| &artifact.path)).chain(ctx.recent_videos.iter()) {
+        if valid_video_path(path) && !videos.contains(path) {
+            videos.push(path.clone());
+        }
+        if videos.len() >= 20 {
+            break;
+        }
+    }
+    if videos.is_empty() {
+        return Err("No reels or videos are ready to post. Make reels or attach a video first.".into());
+    }
+    let caption = post.map(|draft| draft.caption.trim().to_string()).filter(|value| !value.is_empty()).unwrap_or_else(|| "New reel\n\nWatch the full series. Follow for more.".into());
+    let hashtags = post.map(|draft| draft.hashtags.trim().to_string()).filter(|value| !value.is_empty()).unwrap_or_else(|| make_hashtags(&caption, "facebook"));
+    let state = start_facebook_post_blocking(&ctx.app, videos.clone(), caption, hashtags, page.map(str::to_string), create_page)?;
+    Ok(format!("{} ({} reel(s) ready). Waiting for your confirmation before publishing.", state.message, videos.len()))
+}
+
+fn execute_action(ctx: &mut RunCtx, action: &PlanAction, post: Option<&PostDraft>) -> ToolRun {
     let name = match action {
         PlanAction::Download { .. } => "download",
         PlanAction::CreateReels { .. } => "create_reels",
         PlanAction::OpenBrowser { .. } => "open_browser",
         PlanAction::OpenFolder { .. } => "open_folder",
         PlanAction::McpCall { .. } => "mcp_call",
+        PlanAction::PublishFacebook { .. } => "publish_facebook",
     };
     let result = match action {
         PlanAction::Download { url, mode, folder } => run_download(ctx, url, mode.as_deref(), folder.as_deref()),
@@ -2996,6 +3392,7 @@ fn execute_action(ctx: &mut RunCtx, action: &PlanAction) -> ToolRun {
         PlanAction::OpenBrowser { platform, page_url } => run_open_browser(ctx, platform, page_url.as_deref()),
         PlanAction::OpenFolder { path } => run_open_folder(ctx, path),
         PlanAction::McpCall { connector, tool, arguments } => run_mcp_call(ctx, connector, tool, arguments.as_ref()),
+        PlanAction::PublishFacebook { page, create_page } => run_publish_facebook(ctx, page.as_deref(), create_page.unwrap_or(false), post),
     };
     match result {
         Ok(summary) => {
@@ -3053,6 +3450,22 @@ fn chat_impl(app: &AppHandle, text: &str, attachment_paths: &[String]) -> Result
     conversation.messages.push(user_message);
     let downloads_display = downloads_root(app)?.join("XEN Assistant").to_string_lossy().into_owned();
     let actor = format!("assistant ({})", actor_email(app));
+    let recent_videos: Vec<String> = conversation
+        .messages
+        .iter()
+        .rev()
+        .filter(|message| message.role == "assistant")
+        .find_map(|message| {
+            let videos: Vec<String> = message.artifacts.iter().filter(|artifact| artifact.kind == "video").map(|artifact| artifact.path.clone()).collect();
+            if videos.is_empty() { return None; }
+            let folder = message.artifacts.iter().find(|artifact| artifact.kind == "folder").map(|artifact| artifact.path.clone());
+            let picked: Vec<String> = match folder {
+                Some(folder) => videos.into_iter().filter(|path| Path::new(path).parent().is_some_and(|parent| parent.to_string_lossy() == folder)).collect(),
+                None => videos,
+            };
+            if picked.is_empty() { None } else { Some(picked) }
+        })
+        .unwrap_or_default();
     let mut ctx = RunCtx {
         app: app.clone(),
         actor,
@@ -3060,6 +3473,8 @@ fn chat_impl(app: &AppHandle, text: &str, attachment_paths: &[String]) -> Result
         artifacts: Vec::new(),
         runs: Vec::new(),
         last_video: attachments.iter().find(|item| item.kind == "video").map(|item| item.path.clone()),
+        made_reels: Vec::new(),
+        recent_videos,
         downloads_display,
         connector_tools: Vec::new(),
     };
@@ -3091,12 +3506,29 @@ fn chat_impl(app: &AppHandle, text: &str, attachment_paths: &[String]) -> Result
     } else {
         local_plan(text, &attachments)
     };
+    if plan.actions.iter().any(|action| matches!(action, PlanAction::PublishFacebook { .. })) {
+        let previous = conversation
+            .messages
+            .iter()
+            .rev()
+            .filter(|message| message.role == "assistant")
+            .find_map(|message| message.post.as_ref().filter(|draft| draft.platform == "facebook" && !draft.caption.trim().is_empty()).cloned());
+        match plan.post.as_mut() {
+            Some(draft) => {
+                draft.platform = "facebook".into();
+                if draft.caption.trim().is_empty() {
+                    if let Some(previous) = previous { *draft = previous; }
+                }
+            }
+            None => { plan.post = previous; }
+        }
+    }
     if plan.actions.len() > MAX_ACTIONS {
         plan.actions.truncate(MAX_ACTIONS);
     }
     let mut summaries: Vec<String> = Vec::new();
     for action in &plan.actions {
-        let run = execute_action(&mut ctx, action);
+        let run = execute_action(&mut ctx, action, plan.post.as_ref());
         summaries.push(run.summary.clone());
         ctx.runs.push(run);
     }
@@ -3157,6 +3589,41 @@ pub(crate) async fn assistant_chat(app: AppHandle, text: String, attachments: Op
     tauri::async_runtime::spawn_blocking(move || chat_impl(&app, &text, &paths))
         .await
         .map_err(|_| "The assistant stopped unexpectedly.".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn assistant_facebook_start(
+    app: AppHandle,
+    videos: Vec<String>,
+    caption: String,
+    hashtags: String,
+    page: Option<String>,
+    create_page: bool,
+) -> Result<AssistantView, String> {
+    let worker = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        start_facebook_post_blocking(&worker, videos, caption, hashtags, page, create_page)?;
+        let root = assistant_root(&worker)?;
+        build_view(&worker, &root)
+    })
+    .await
+    .map_err(|_| "The Facebook browser task stopped.".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn assistant_facebook_confirm(app: AppHandle) -> Result<AssistantView, String> {
+    let worker = app.clone();
+    tauri::async_runtime::spawn_blocking(move || confirm_facebook_blocking(&worker))
+        .await
+        .map_err(|_| "The Facebook publish task stopped.".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn assistant_facebook_cancel(app: AppHandle) -> Result<AssistantView, String> {
+    let worker = app.clone();
+    tauri::async_runtime::spawn_blocking(move || cancel_facebook_blocking(&worker))
+        .await
+        .map_err(|_| "The Facebook cancel task stopped.".to_string())?
 }
 
 #[tauri::command]
@@ -3292,6 +3759,33 @@ mod tests {
             other => panic!("unexpected action {other:?}"),
         }
         assert_eq!(plan.post.unwrap().platform, "facebook");
+    }
+
+    #[test]
+    fn local_planner_adds_facebook_publish_only_when_asked_to_post() {
+        let plan = local_plan("Split the attached video into 2 reels titled \"Trip\" for Facebook and post them to Facebook", &[]);
+        assert!(plan.actions.iter().any(|action| matches!(action, PlanAction::PublishFacebook { .. })));
+        assert!(plan.say.contains("confirmation before publishing"));
+        let draft_plan = local_plan("Split the attached video into 3 reels titled \"Trip\" for Facebook", &[]);
+        assert!(!draft_plan.actions.iter().any(|action| matches!(action, PlanAction::PublishFacebook { .. })));
+        let open_plan = local_plan("Open the Facebook upload page", &[]);
+        assert!(!open_plan.actions.iter().any(|action| matches!(action, PlanAction::PublishFacebook { .. })));
+        let page_plan = local_plan("Post the reels to Facebook Page: https://www.facebook.com/ZooPage", &[]);
+        match page_plan.actions.iter().find(|action| matches!(action, PlanAction::PublishFacebook { .. })) {
+            Some(PlanAction::PublishFacebook { page, create_page }) => {
+                assert_eq!(page.as_deref(), Some("https://www.facebook.com/ZooPage"));
+                assert_ne!(*create_page, Some(true));
+            }
+            other => panic!("unexpected action {other:?}"),
+        }
+        let create_plan = local_plan("Create a new page named \"Zoo Reels\" and post the reels to Facebook Page: Zoo Reels", &[]);
+        match create_plan.actions.iter().find(|action| matches!(action, PlanAction::PublishFacebook { .. })) {
+            Some(PlanAction::PublishFacebook { page, create_page }) => {
+                assert_eq!(page.as_deref(), Some("Zoo Reels"));
+                assert_eq!(*create_page, Some(true));
+            }
+            other => panic!("unexpected action {other:?}"),
+        }
     }
 
     #[test]

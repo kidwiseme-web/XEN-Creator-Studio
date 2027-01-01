@@ -30,9 +30,27 @@ const LOCAL_FFMPEG_INPUTS: &str =
 #[derive(Clone)]
 pub(crate) struct Tools {
     pub root: PathBuf,
+    pub ffmpeg: PathBuf,
+    pub ffprobe: PathBuf,
+    pub ytdlp: PathBuf,
+    pub deno: PathBuf,
     #[cfg(test)]
     allow_fixture: bool,
     pub cookies: Option<PathBuf>,
+}
+
+impl Tools {
+    pub(crate) fn ffmpeg_path(&self) -> PathBuf {
+        self.ffmpeg.clone()
+    }
+
+    pub(crate) fn ffprobe_path(&self) -> PathBuf {
+        self.ffprobe.clone()
+    }
+
+    pub(crate) fn ytdlp_path(&self) -> PathBuf {
+        self.ytdlp.clone()
+    }
 }
 
 impl Tools {
@@ -44,26 +62,25 @@ impl Tools {
     }
 
     pub fn detect() -> Result<Self, String> {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let sibling = exe
+        let resolve = |id: &str| {
+            crate::tooling::resolve_engine_tool(id)
+                .ok_or_else(|| crate::tooling::missing_engine_error(id))
+        };
+        let ffmpeg = resolve("ffmpeg")?;
+        let ffprobe = resolve("ffprobe")?;
+        let ytdlp = resolve("yt-dlp")?;
+        let deno = resolve("deno")?;
+        let root = ffmpeg
             .parent()
-            .ok_or("Could not locate the application.")?
-            .join("tools");
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("tools");
-        let required = ["yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe", "deno.exe"];
-        let mut locations = vec![sibling];
-        if cfg!(debug_assertions) && !cfg!(feature = "installed") {
-            locations.push(source);
-        }
-        let root = locations.into_iter()
-            .find(|dir| required.iter().all(|tool| dir.join(tool).is_file()))
-            .ok_or("Media tools are missing. Place yt-dlp.exe, ffmpeg.exe, ffprobe.exe and deno.exe in the tools folder beside the executable or in the development project.")?
+            .ok_or("Could not locate the FFmpeg folder.")?
             .canonicalize()
             .map_err(|e| format!("Could not access the media tools folder. {e}"))?;
         Ok(Self {
             root,
+            ffmpeg,
+            ffprobe,
+            ytdlp,
+            deno,
             #[cfg(test)]
             allow_fixture: false,
             cookies: None,
@@ -128,7 +145,7 @@ impl Tools {
             args.extend(["--proxy".into(), gateway.proxy_url()]);
             args.extend([
                 "--js-runtimes".into(),
-                format!("deno:{}", self.root.join("deno.exe").display()),
+                format!("deno:{}", self.deno.display()),
             ]);
         }
         args
@@ -207,7 +224,7 @@ pub(crate) fn analyze(tools: &Tools, input: &str, cancel: &AtomicBool) -> Result
     args.push(url.to_string());
     let mut output = String::new();
     run(
-        &tools.root.join("yt-dlp.exe"),
+        &tools.ytdlp_path(),
         &args,
         cancel,
         Some(Duration::from_secs(100)),
@@ -437,7 +454,7 @@ pub(crate) fn preview_playlist(
     args.push(source.to_string());
     let mut output = String::new();
     run(
-        &tools.root.join("yt-dlp.exe"),
+        &tools.ytdlp_path(),
         &args,
         cancel,
         Some(Duration::from_secs(75)),
@@ -568,7 +585,7 @@ pub(crate) fn download_tracked<S: AsRef<Path>>(
     #[cfg(test)]
     crate::queue_store::tests::checkpoint("before-worker", 0);
     run(
-        &tools.root.join("yt-dlp.exe"),
+        &tools.ytdlp_path(),
         &args,
         cancel,
         None,
@@ -724,7 +741,7 @@ fn verify(
     args.push(file.display().to_string());
     let mut output = String::new();
     run(
-        &tools.root.join("ffprobe.exe"),
+        &tools.ffprobe_path(),
         &args,
         cancel,
         Some(Duration::from_secs(45 + size / (8 * 1024 * 1024))),
@@ -1008,7 +1025,7 @@ mod tests {
             |_| {},
         )
         .unwrap();
-        let probe = std::process::Command::new(tools.root.join("ffprobe.exe"))
+        let probe = std::process::Command::new(tools.ffprobe_path())
             .args([
                 "-v",
                 "error",
@@ -1177,12 +1194,16 @@ mod tests {
         );
         let missing_merger = tempfile::tempdir().unwrap();
         fs::copy(
-            tools.root.join("yt-dlp.exe"),
+            tools.ytdlp_path(),
             missing_merger.path().join("yt-dlp.exe"),
         )
         .unwrap();
         let missing_merger_tools = Tools {
             root: missing_merger.path().to_owned(),
+            ffmpeg: missing_merger.path().join("ffmpeg.exe"),
+            ffprobe: missing_merger.path().join("ffprobe.exe"),
+            ytdlp: missing_merger.path().join("yt-dlp.exe"),
+            deno: tools.deno.clone(),
             allow_fixture: true,
             cookies: None,
         };
@@ -1232,7 +1253,7 @@ mod tests {
             |_| {},
         )
         .unwrap();
-        let ffmpeg = tools.root.join("ffmpeg.exe");
+        let ffmpeg = tools.ffmpeg_path();
         let staging = TempDir::with_prefix_in(".xen-mux-test-", output.path()).unwrap();
         let mut args = strings(&["-v", "error", "-i"]);
         args.push(source.path.display().to_string());

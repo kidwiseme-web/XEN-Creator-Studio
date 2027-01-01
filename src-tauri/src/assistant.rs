@@ -770,7 +770,7 @@ pub(crate) fn prepare_registry_call(
 ) -> Result<(PreviewAction, PreparedAction), String> {
     let spec = crate::studio_actions::registry_spec(action)?;
     let studio = app.state::<crate::studio::Studio>();
-    if crate::studio_actions::is_project_asset_action(action) || action == crate::studio_actions::POST_PUBLISH || action == crate::studio_actions::EXTERNAL_IMPORT {
+    if crate::studio_actions::is_project_asset_action(action) || action == crate::studio_actions::POST_PUBLISH || action == crate::studio_actions::EXTERNAL_IMPORT || action == crate::studio_actions::TOOL_CHECK {
         match crate::studio_actions::registry_preview(app, &studio, action, inputs) {
             Ok(preview) => Ok((preview_from_action_preview(preview), PreparedAction::Registry { action_id: action.into(), inputs: inputs.clone() })),
             Err(error) => Ok((registry_warning_preview(action, &spec.title, &error), PreparedAction::Registry { action_id: action.into(), inputs: inputs.clone() })),
@@ -802,7 +802,7 @@ pub(crate) fn execute_registry_call(
     action: &str,
     inputs: &BTreeMap<String, String>,
 ) -> Result<ActionOutcome, String> {
-    if crate::studio_actions::is_project_asset_action(action) || action == crate::studio_actions::POST_PUBLISH || action == crate::studio_actions::EXTERNAL_IMPORT {
+    if crate::studio_actions::is_project_asset_action(action) || action == crate::studio_actions::POST_PUBLISH || action == crate::studio_actions::EXTERNAL_IMPORT || action == crate::studio_actions::TOOL_CHECK {
         let studio = ctx.app.state::<crate::studio::Studio>();
         return crate::studio_actions::dispatch_registry_call(&ctx.app, &studio, action, inputs);
     }
@@ -879,6 +879,19 @@ fn build_preview(plan: &Plan, env: &PreviewEnv, probe: &dyn Fn(&Path) -> Result<
                 let mut warning = String::new();
                 if !env.allow_exports {
                     set_fail(&mut warning, "Exports are disabled for the assistant by the admin.");
+                }
+                if warning.is_empty() {
+                    if let Some(app) = app {
+                        if let Ok(snapshot) = crate::tooling::cached(app) {
+                            if !snapshot.ffmpeg_ready {
+                                let detail = snapshot
+                                    .tool("ffmpeg")
+                                    .map(|tool| if tool.fix.is_empty() { tool.status.clone() } else { format!("{} {}", tool.status, tool.fix) })
+                                    .unwrap_or_else(|| "FFmpeg was not found.".into());
+                                set_fail(&mut warning, &format!("Export needs FFmpeg. {detail}"));
+                            }
+                        }
+                    }
                 }
                 let style_value = style.clone().unwrap_or_else(|| "reel".into());
                 if warning.is_empty() && !matches!(style_value.as_str(), "reel" | "episode" | "part" | "movie" | "season") {
@@ -1499,7 +1512,7 @@ pub(crate) fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) ->
         Vec::new()
     };
     let tools = engine::Tools::detect()?;
-    let ffmpeg = tools.root.join("ffmpeg.exe");
+    let ffmpeg = tools.ffmpeg_path();
     let cancel = AtomicBool::new(false);
     let folder_text = folder_path.to_string_lossy().into_owned();
     let formats_for_audit: Vec<ExportPreset> = formats.iter().map(|format| reel_preset(format)).collect();
@@ -1621,6 +1634,9 @@ pub(crate) fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) ->
 }
 
 fn execute_prepared(ctx: &mut RunCtx, prepared: &PreparedAction, post: Option<&PostDraft>) -> Result<ActionOutcome, String> {
+    if matches!(prepared, PreparedAction::CreateReels { .. }) {
+        crate::tooling::require_ffmpeg(&ctx.app)?;
+    }
     crate::studio_actions::dispatch_prepared(ctx, prepared, post)
 }
 
@@ -2133,7 +2149,18 @@ fn profile_base(config: &Config, provider: &str) -> (String, String) {
 fn resolve_active_model(root: &Path, config: &Config, ollama: &OllamaStatus) -> Option<ResolvedModel> {
     let provider = config.provider.as_str();
     if provider == "builtin" {
-        return None;
+        if !ollama.running {
+            return None;
+        }
+        let model = ollama.models.first()?.clone();
+        return Some(ResolvedModel {
+            provider: "ollama".into(),
+            provider_name: "Ollama (local)".into(),
+            kind: "ollama".into(),
+            base_url: OLLAMA_BASE_URL.into(),
+            model,
+            key: None,
+        });
     }
     if provider == "auto" {
         let model = ollama.models.first()?.clone();
@@ -3481,7 +3508,7 @@ fn unique_folder(parent: &Path, name: &str) -> PathBuf {
 }
 
 fn probe_duration(tools: &engine::Tools, input: &Path) -> Result<f64, String> {
-    let ffprobe = tools.root.join("ffprobe.exe");
+    let ffprobe = tools.ffprobe_path();
     let args: Vec<String> = ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", &input.to_string_lossy()]
         .iter()
         .map(|value| value.to_string())
@@ -3503,7 +3530,7 @@ fn probe_duration(tools: &engine::Tools, input: &Path) -> Result<f64, String> {
 }
 
 fn probe_video_dimensions(tools: &engine::Tools, input: &Path) -> Result<(u32, u32), String> {
-    let ffprobe = tools.root.join("ffprobe.exe");
+    let ffprobe = tools.ffprobe_path();
     let args: Vec<String> = [
         "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
         "-of", "default=nw=1:nk=1", &input.to_string_lossy(),
@@ -3845,10 +3872,68 @@ fn add_step(found: &mut Vec<(usize, String, BTreeMap<String, String>)>, position
     }
 }
 
+fn tool_check_filter(lower: &str) -> Option<String> {
+    let asks_all = lower.contains("what tools")
+        || lower.contains("which tools")
+        || lower.contains("tools do i have")
+        || lower.contains("tools are installed")
+        || lower.contains("tool check")
+        || lower.contains("check tools")
+        || lower.contains("check local tools")
+        || lower.contains("check my tools")
+        || lower.contains("tool_check");
+    if asks_all {
+        return Some("all".into());
+    }
+    let candidates = [
+        ("ollama", "ollama"),
+        ("piper", "piper"),
+        ("ffmpeg", "ffmpeg"),
+        ("ffprobe", "ffprobe"),
+        ("whisper", "whisper"),
+        ("yt-dlp", "yt-dlp"),
+        ("ytdlp", "yt-dlp"),
+    ];
+    let diagnostic = lower.contains("ready")
+        || lower.contains("installed")
+        || lower.contains("present")
+        || lower.contains("available")
+        || lower.contains("running")
+        || lower.contains("version")
+        || lower.starts_with("check ")
+        || lower.contains("do i have")
+        || lower.contains("is there")
+        || lower.contains("is my");
+    if !diagnostic {
+        return None;
+    }
+    candidates
+        .iter()
+        .find(|(word, _)| lower.contains(word))
+        .map(|(_, id)| (*id).to_string())
+}
+
 fn local_registry_plan(app: &AppHandle, text: &str) -> Option<Plan> {
     let studio = app.state::<crate::studio::Studio>();
     let state = crate::studio_actions::project_state(app, &studio).ok()?;
     let lower = text.to_lowercase();
+    if let Some(filter) = tool_check_filter(&lower) {
+        let mut inputs = BTreeMap::new();
+        inputs.insert("tool".into(), filter.clone());
+        let answer = crate::tooling::answer(app, &filter)
+            .unwrap_or_else(|error| format!("The local tool check failed: {error}"));
+        return Some(Plan {
+            say: format!("I checked the local tools on this PC.
+
+{answer}"),
+            actions: vec![PlanAction::Registry {
+                action_id: crate::studio_actions::TOOL_CHECK.into(),
+                inputs,
+                captions: None,
+            }],
+            post: None,
+        });
+    }
     let mut found: Vec<(usize, String, BTreeMap<String, String>)> = Vec::new();
 
     // Asset clauses. First marker wins per clause; each action is added once.
@@ -4776,7 +4861,7 @@ fn run_create_reels(ctx: &mut RunCtx, action_args: &PlanAction, smart_reframe: b
         }
     };
     fs::create_dir_all(&folder).map_err(|_| "XEN could not create the output folder.".to_string())?;
-    let ffmpeg = tools.root.join("ffmpeg.exe");
+    let ffmpeg = tools.ffmpeg_path();
     let source_stem = input_path.file_stem().and_then(|value| value.to_str()).unwrap_or("video");
     let cancel = AtomicBool::new(false);
     let formats_for_audit: Vec<ExportPreset> = chosen_formats.iter().map(|format| reel_preset(format)).collect();
@@ -5435,7 +5520,7 @@ fn chat_impl(app: &AppHandle, text: &str, attachment_paths: &[String]) -> Result
     let text = if raw_text.is_empty() { "Use the attached file." } else { raw_text };
     let config = normalize_config(load_config(&root));
     migrate_legacy_secrets(&root, &config);
-    let ollama = if matches!(config.provider.as_str(), "auto" | "ollama") { detect_ollama() } else { OllamaStatus::default() };
+    let ollama = if matches!(config.provider.as_str(), "auto" | "ollama" | "builtin") { detect_ollama() } else { OllamaStatus::default() };
     let active = resolve_active_model(&root, &config, &ollama);
     let conversation: Conversation = read_json(&root.join("conversation.json"));
     let recent_videos = recent_videos_from(&conversation);

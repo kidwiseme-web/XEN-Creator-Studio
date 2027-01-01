@@ -528,6 +528,9 @@ pub(crate) struct TubeView {
     tabs: Vec<TubeTabView>,
     quota: QuotaView,
     console_url: &'static str,
+    ytdlp_available: bool,
+    ytdlp_version: String,
+    ytdlp_status: String,
 }
 
 fn parse_iso_duration(raw: &str) -> u32 {
@@ -761,12 +764,31 @@ fn save_ledger(root: &Path, ledger: &QuotaLedger) -> Result<(), String> {
         .map_err(|_| "XEN could not save the Tube quota count. Next step: check that the local app folder is writable, then try again.".to_string())
 }
 
-fn build_tube_view(key: Option<&str>, ledger: &QuotaLedger, now: u64) -> TubeView {
+fn build_tube_view(key: Option<&str>, ledger: &QuotaLedger, now: u64, ytdlp: Option<&crate::tooling::ToolView>) -> TubeView {
+    let (ytdlp_available, ytdlp_version, ytdlp_status) = match ytdlp {
+        Some(tool) if tool.found => (
+            true,
+            tool.version.clone(),
+            format!(
+                "URL import is available with yt-dlp {}. Path: {} ({}).",
+                tool.version, tool.path, tool.source
+            ),
+        ),
+        Some(tool) => (
+            false,
+            String::new(),
+            format!("URL import is not available. {} {}", tool.status, tool.fix),
+        ),
+        None => (false, String::new(), "URL import availability was not checked.".into()),
+    };
     TubeView {
         key_saved: key.is_some_and(|value| !value.trim().is_empty()),
         tabs: tabs().iter().map(TubeTab::view).collect(),
         quota: ledger.view(now),
         console_url: GOOGLE_CONSOLE_URL,
+        ytdlp_available,
+        ytdlp_version,
+        ytdlp_status,
     }
 }
 
@@ -1001,7 +1023,9 @@ pub(crate) fn tube_view(app: AppHandle) -> Result<TubeView, String> {
     let now = now_secs();
     let ledger = load_ledger(&root, now);
     let key = assistant::app_secret_get(&app, TUBE_KEY_NAME);
-    Ok(build_tube_view(key.as_deref(), &ledger, now))
+    let snapshot = crate::tooling::refresh(&app).ok();
+    let ytdlp = snapshot.as_ref().and_then(|snapshot| snapshot.tool("yt-dlp"));
+    Ok(build_tube_view(key.as_deref(), &ledger, now, ytdlp))
 }
 
 #[tauri::command]
@@ -1310,13 +1334,13 @@ mod tests {
     fn no_key_view_has_tabs_quota_and_plain_setup_path() {
         let ledger = QuotaLedger::default();
         let now = 1_800_000_000;
-        let view = build_tube_view(None, &ledger, now);
+        let view = build_tube_view(None, &ledger, now, None);
         assert!(!view.key_saved);
         assert_eq!(view.tabs.len(), 9);
         assert_eq!(view.quota.search_remaining, 100);
         assert_eq!(view.quota.units_remaining, 10_000);
         assert_eq!(view.console_url, GOOGLE_CONSOLE_URL);
-        let blank = build_tube_view(Some("   "), &ledger, now);
+        let blank = build_tube_view(Some("   "), &ledger, now, None);
         assert!(!blank.key_saved);
         let err = require_key(None).unwrap_err();
         assert!(err.contains("Add a YouTube Data API key in Settings"));

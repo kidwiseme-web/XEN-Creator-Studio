@@ -15,6 +15,7 @@ mod queue_store;
 mod studio;
 mod tube;
 mod external_media;
+mod tooling;
 mod capabilities;
 mod studio_menu;
 
@@ -1167,6 +1168,8 @@ fn main() {
             app.manage(updates::Updates::default());
             app.manage(studio::Studio::new(&root));
             app.manage(studio::library::Library::new(&root));
+            app.manage(tooling::ToolCache::default());
+            tooling::prime(app.handle());
             studio_menu::install(app.handle())?;
             Ok(())
         })
@@ -1301,6 +1304,11 @@ fn main() {
             assistant::command_inputs,
             assistant::command_preview,
             assistant::command_confirm,
+            tooling::tools_snapshot,
+            tooling::tools_refresh,
+            tooling::tools_set_path,
+            tooling::tools_clear_path,
+            tooling::caption_cleanup,
             studio_actions::project_state_get,
             studio_actions::project_state_rename,
             studio_actions::post_drafts_get,

@@ -99,7 +99,7 @@ pub(crate) fn load_image(
     ]));
     let mut header = String::new();
     crate::studio::run_worker(
-        &tools.root.join("ffprobe.exe"),
+        &tools.ffprobe_path(),
         &args,
         None,
         cancel,
@@ -173,7 +173,7 @@ pub(crate) fn load_image(
     ]));
     args.push(path_arg(&normalized));
     crate::studio::run_worker(
-        &tools.root.join("ffmpeg.exe"),
+        &tools.ffmpeg_path(),
         &args,
         Some(&normalized),
         cancel,

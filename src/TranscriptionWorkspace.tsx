@@ -13,6 +13,8 @@ export type Transcript = {
   untimed: { window: number; proposedStartMs: number; text: string }[];
   timelineOffsetMs: number | null;
   timelineBasis: string | null;
+  engine?: string;
+  enginePath?: string;
 };
 export type TranscriptionJob = "Verifying transcription pack" | "Transcribing local media";
 type Status = "installed" | "notInstalled" | "corrupt" | "unavailable";
@@ -114,8 +116,46 @@ export function TranscriptionWorkspace({ visible, busy, hasProject, canPlace, se
     });
   }
 
-  function removeAllFillers() {
+  async function removeAllFillers() {
     if (!transcript) return;
+    let localModel = "";
+    try {
+      const snapshot = await invoke<{ ollamaRunning: boolean; ollamaModel: string }>("tools_snapshot");
+      if (snapshot.ollamaRunning && snapshot.ollamaModel) localModel = snapshot.ollamaModel;
+    } catch {
+      localModel = "";
+    }
+    if (localModel) {
+      try {
+        const cleaned: string[] = [];
+        const segments = [];
+        for (const segment of transcript.segments) {
+          if (!segment.text.trim()) {
+            segments.push(segment);
+            continue;
+          }
+          const result = await invoke<{ text: string; engine: string; usedModel: boolean }>("caption_cleanup", { text: segment.text });
+          if (result.usedModel && result.text.trim()) {
+            cleaned.push(result.engine);
+            segments.push({ ...segment, text: result.text });
+          } else {
+            segments.push(segment);
+          }
+        }
+        if (cleaned.length === 0) {
+          setNotice("No caption text was changed by the local model.");
+          setError("");
+          return;
+        }
+        setTranscript({ ...transcript, segments });
+        setNotice(`Cleaned ${cleaned.length} ${cleaned.length === 1 ? "segment" : "segments"} with ${cleaned[0]}. Check the text before adding captions.`);
+        setError("");
+        return;
+      } catch (reason) {
+        console.warn("Local caption cleanup failed; using built-in filler removal.", reason);
+      }
+    }
+    // No Ollama: keep the existing no-model filler removal path unchanged.
     let removed = 0;
     let lines = 0;
     const segments = transcript.segments.map(segment => {
@@ -288,6 +328,7 @@ export function TranscriptionWorkspace({ visible, busy, hasProject, canPlace, se
     </div>}
     <p role="status">{progress}</p>
     {transcript && <>
+      <p data-testid="transcript-engine">Engine <strong>{transcript.engine ?? "Bundled Whisper tiny.en (sherpa-onnx)"}</strong>{transcript.enginePath ? ` · ${transcript.enginePath}` : ""}.</p>
       <p>Source <strong>{transcript.source}</strong>. Review the recognized text before adding captions.
         {" "}{transcript.segments.length} {transcript.segments.length === 1 ? "segment" : "segments"} · {totalWords} {totalWords === 1 ? "word" : "words"}.</p>
       {transcript.contestedBoundaries > 0 &&
@@ -302,7 +343,7 @@ export function TranscriptionWorkspace({ visible, busy, hasProject, canPlace, se
           onChange={event => setQuery(event.target.value)} /></label>
         <button type="button" className="secondary" disabled={busy} onClick={() => void copyText(false)}>Copy transcript</button>
         <button type="button" className="secondary" disabled={busy} onClick={() => void copyText(true)}>Copy without filler words</button>
-        <button type="button" className="secondary" disabled={busy} onClick={removeAllFillers}>Remove filler words from text</button>
+        <button type="button" className="secondary" disabled={busy} onClick={() => void removeAllFillers()}>Clean captions (local model when available)</button>
       </div>
       {needle && <p role="status">{rows.length} of {transcript.segments.length} {transcript.segments.length === 1 ? "segment matches" : "segments match"} “{query.trim()}”.</p>}
       {error && <p className="message error" role="alert">{error}</p>}

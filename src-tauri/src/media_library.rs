@@ -2178,7 +2178,7 @@ mod tests {
             ("thirty.mp4", "30", "240x240", false),
         ];
         for (name, seconds, size, audio) in cases {
-            let mut command = std::process::Command::new(tools.root.join("ffmpeg.exe"));
+            let mut command = std::process::Command::new(tools.ffmpeg_path());
             command.args([
                 "-v",
                 "error",
@@ -2277,7 +2277,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
         let tools = crate::engine::Tools::detect().unwrap();
-        let ffmpeg = tools.root.join("ffmpeg.exe");
+        let ffmpeg = tools.ffmpeg_path();
         let codec_cases = [
             ("Café mov.mov", "libx264", "yuv420p", "mov"),
             ("短編 webm.webm", "libsvtav1", "yuv420p", "webm"),
@@ -2519,7 +2519,7 @@ mod tests {
             .collect::<Vec<_>>();
         let portrait = root.join("Portrait.mp4");
         let tools = crate::engine::Tools::detect().unwrap();
-        let generated = std::process::Command::new(tools.root.join("ffmpeg.exe"))
+        let generated = std::process::Command::new(tools.ffmpeg_path())
             .args([
                 "-v",
                 "error",

@@ -23,6 +23,7 @@ pub(crate) const ASSET_SAVE_COPY: &str = "asset_save_copy";
 pub(crate) const ASSET_SHOW_IN_FOLDER: &str = "asset_show_in_folder";
 pub(crate) const POST_PUBLISH: &str = "post_publish";
 pub(crate) const EXTERNAL_IMPORT: &str = "external_import";
+pub(crate) const TOOL_CHECK: &str = "tool_check";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -162,6 +163,17 @@ pub(crate) fn action_catalog() -> Vec<ActionSpec> {
             inputs: vec![input("connector", "connector"), input("tool", "tool")],
             outputs: vec!["connector result".into()],
             tags: vec!["connector".to_string(), "tool".to_string(), "mcp".to_string(), "call".to_string()],
+            can_preview: true,
+            can_undo: false,
+        },
+        ActionSpec {
+            id: TOOL_CHECK.into(),
+            title: "Check local tools".into(),
+            description: "Report which local tools (Ollama, Piper, FFmpeg, FFprobe, Whisper, yt-dlp) are on this PC, with version, path and how each was found. Reads tool output only and changes nothing.".into(),
+            group: "System".into(),
+            inputs: vec![optional_input("tool", "tool-name")],
+            outputs: vec!["Tool snapshot".into()],
+            tags: vec!["tools".to_string(), "check".to_string(), "ffmpeg".to_string(), "ffprobe".to_string(), "ollama".to_string(), "whisper".to_string(), "piper".to_string(), "yt-dlp".to_string(), "diagnostics".to_string()],
             can_preview: true,
             can_undo: false,
         },
@@ -544,6 +556,7 @@ fn action_title(action: &str) -> Result<&'static str, String> {
         ASSET_SAVE_COPY => Ok("Save a copy of asset"),
         ASSET_SHOW_IN_FOLDER => Ok("Show in folder"),
         EXTERNAL_IMPORT => Ok("Bring in outside media"),
+        TOOL_CHECK => Ok("Check local tools"),
         POST_PUBLISH => Ok("Publish post"),
         _ => Err(format!("Unknown action \"{action}\".")),
     }
@@ -1179,6 +1192,7 @@ pub(crate) fn command_inputs(
     let mut rows = Vec::new();
     for item in &spec.inputs {
         let (value, placeholder) = match (action_id, item.name.as_str()) {
+            (TOOL_CHECK, "tool") => ("all".into(), "all, ollama, piper, ffmpeg, ffprobe, whisper or yt-dlp".into()),
             (POST_PUBLISH, "platform") => (
                 state.post_drafts.first().map(|d| d.platform.clone()).unwrap_or_else(|| "youtube".into()),
                 "youtube, tiktok, instagram or facebook".into(),
@@ -1288,6 +1302,29 @@ pub(crate) fn registry_preview(
 ) -> Result<ActionPreview, String> {
     if action == EXTERNAL_IMPORT {
         return crate::external_media::preview_import(app, inputs);
+    }
+    if action == TOOL_CHECK {
+        let filter = inputs.get("tool").map(String::as_str).unwrap_or("all");
+        let snapshot = crate::tooling::refresh(app)?;
+        let answer = crate::tooling::answer_from(&snapshot, filter)?;
+        let spec = registry_spec(action)?;
+        return Ok(ActionPreview {
+            preview_id: String::new(),
+            action: action.into(),
+            title: spec.title.clone(),
+            summary: answer,
+            inputs: vec![format!("tool: {}", if filter.trim().is_empty() { "all" } else { filter.trim() })],
+            output_folder: String::new(),
+            outputs: Vec::new(),
+            output_count: 0,
+            files_note: "0 files. This check only reads tool output and changes nothing.".into(),
+            estimate: format!("Detection took {} ms.", snapshot.detection_ms),
+            undoable: false,
+            undo_note: "This check changes nothing, so there is nothing to undo.".into(),
+            warning: String::new(),
+            preview_url: None,
+            project_state: ProjectState::default(),
+        });
     }
     if action == POST_PUBLISH {
         return describe_post_publish(
@@ -1462,6 +1499,12 @@ pub(crate) fn dispatch_registry_call(
     if action == EXTERNAL_IMPORT {
         return execute_external_import(app, studio, inputs);
     }
+    if action == TOOL_CHECK {
+        let filter = inputs.get("tool").map(String::as_str).unwrap_or("all");
+        let snapshot = crate::tooling::refresh(app)?;
+        let answer = crate::tooling::answer_from(&snapshot, filter)?;
+        return Ok(ActionOutcome::plain(answer, Vec::new()));
+    }
     if action == POST_PUBLISH {
         let preview = describe_post_publish(
             inputs.get("platform").map(String::as_str).unwrap_or(""),
@@ -1538,7 +1581,7 @@ mod tests {
     #[test]
     fn registry_lists_asset_and_assistant_actions_with_metadata() {
         let catalog = action_catalog();
-        assert_eq!(catalog.len(), 19);
+        assert_eq!(catalog.len(), 20);
         let mut ids = std::collections::HashSet::new();
         for spec in &catalog {
             assert!(ids.insert(spec.id.clone()), "duplicate action id {}", spec.id);
@@ -1548,7 +1591,7 @@ mod tests {
         }
         for id in [ASSET_PREVIEW, ASSET_ADD_TO_PROJECT, ASSET_SEND_MUSIC, ASSET_SEND_SFX, ASSET_SEND_LOGO,
                    ASSET_SEND_OVERLAY, ASSET_SEND_TITLE_BACKGROUND, ASSET_SEND_BACKGROUND, ASSET_SEND_CLIP, ASSET_SAVE_COPY,
-                   ASSET_SHOW_IN_FOLDER, POST_PUBLISH, EXTERNAL_IMPORT,
+                   ASSET_SHOW_IN_FOLDER, POST_PUBLISH, EXTERNAL_IMPORT, TOOL_CHECK,
                    "download", "create_reels", "open_browser", "open_folder", "mcp_call", "publish_facebook"] {
             assert!(ids.contains(id), "missing registry action {id}");
         }

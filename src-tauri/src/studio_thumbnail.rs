@@ -97,7 +97,7 @@ fn dimensions(tools: &Tools, file: &Path) -> Option<(u32, u32)> {
     .chain([file.to_string_lossy().into_owned()])
     .collect();
     process::run(
-        &tools.root.join("ffprobe.exe"),
+        &tools.ffprobe_path(),
         &args,
         &AtomicBool::new(false),
         Some(Duration::from_secs(15)),
@@ -159,7 +159,7 @@ fn extract_frame(video: &Path, at_us: i64, dest: &Path) -> Result<(), String> {
     .chain([temp.to_string_lossy().into_owned()])
     .collect();
     process::run(
-        &tools.root.join("ffmpeg.exe"),
+        &tools.ffmpeg_path(),
         &args,
         &AtomicBool::new(false),
         Some(Duration::from_secs(30)),
@@ -192,7 +192,7 @@ fn convert_image(source: &Path, dest: &Path) -> Result<(), String> {
     .chain([dest.to_string_lossy().into_owned()])
     .collect();
     process::run(
-        &tools.root.join("ffmpeg.exe"),
+        &tools.ffmpeg_path(),
         &args,
         &AtomicBool::new(false),
         Some(Duration::from_secs(30)),

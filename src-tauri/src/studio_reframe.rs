@@ -525,7 +525,7 @@ fn analyze_source(
     report(5);
     let timeout = Duration::from_secs((dur_s * 30.0).clamp(60.0, 900.0) as u64);
     let run = run_worker(
-        &tools.root.join("ffmpeg.exe"),
+        &tools.ffmpeg_path(),
         &args,
         Some(&output),
         cancel,

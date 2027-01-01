@@ -2531,6 +2531,7 @@ pub(crate) async fn studio_export(
     app: State<'_, AppState>,
     studio: State<'_, Studio>,
 ) -> Result<Option<ExportResult>, String> {
+    crate::tooling::require_ffmpeg(&window.app_handle())?;
     let work = studio.begin(&app, operation_id)?;
     let (plan, location, provenance, reframe_preset, reframe_on) = {
         let session = studio.session()?;

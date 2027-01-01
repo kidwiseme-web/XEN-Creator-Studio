@@ -601,7 +601,7 @@ mod tests {
         let _broker = worker::enable_in_fixture(root).expect("isolated worker");
         let tools = crate::engine::Tools::detect().unwrap();
         let source = root.join("Original.mp4");
-        let status = std::process::Command::new(tools.root.join("ffmpeg.exe"))
+        let status = std::process::Command::new(tools.ffmpeg_path())
             .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
                 "color=teal:s=320x240:r=30:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
             .arg(&source).status().unwrap();
@@ -644,7 +644,7 @@ mod tests {
         assert!(loaded.clips[0].matches(&attached));
         let output = root.join("Reopened render.mp4");
         export_to(&attached, loaded.clips[0].trim, &Composition::default(), &output, &root.join("export.json"), &cancel, |_, _| {}).unwrap();
-        let decoded = std::process::Command::new(tools.root.join("ffprobe.exe"))
+        let decoded = std::process::Command::new(tools.ffprobe_path())
             .args(["-v", "error", "-count_frames", "-select_streams", "v:0",
                 "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
             .arg(output).output().unwrap();
@@ -666,7 +666,7 @@ mod tests {
         let _broker = worker::enable_in_fixture(root).expect("isolated worker");
         let tools = crate::engine::Tools::detect().unwrap();
         let run = |args: &[&str], destination: &Path| {
-            assert!(std::process::Command::new(tools.root.join("ffmpeg.exe"))
+            assert!(std::process::Command::new(tools.ffmpeg_path())
                 .args(["-hide_banner", "-loglevel", "error"]).args(args).arg(destination)
                 .status().unwrap().success());
         };
@@ -795,13 +795,13 @@ mod tests {
                 .peak_media_commit_after(previous).expect("Windows job peak commit");
             assert!(peak_commit > 0);
             println!("{label} {phase}: render and verification {render_ms} ms; peak media job commit {peak_commit} bytes");
-            let probe = std::process::Command::new(tools.root.join("ffprobe.exe"))
+            let probe = std::process::Command::new(tools.ffprobe_path())
                 .args(["-v", "error", "-count_frames", "-select_streams", "v:0",
                     "-show_entries", "stream=width,height,nb_read_frames", "-of", "csv=p=0"])
                 .arg(&output).output().unwrap();
             assert!(probe.status.success());
             assert_eq!(String::from_utf8(probe.stdout).unwrap().trim(), format!("{dimensions},{frames}"));
-            let audio = std::process::Command::new(tools.root.join("ffmpeg.exe"))
+            let audio = std::process::Command::new(tools.ffmpeg_path())
                 .args(["-v", "error", "-xerror", "-i"]).arg(&output)
                 .args(["-vn", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", "-f", "s16le", "-"]).output().unwrap();
             assert!(audio.status.success());

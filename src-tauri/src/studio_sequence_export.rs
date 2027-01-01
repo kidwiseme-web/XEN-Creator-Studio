@@ -42,7 +42,7 @@ impl Sequence {
         let rendering = super::super::recovery_qa::tool_checkpoint("export-rendering");
         let mut last = 0;
         crate::studio::run_caption_render(
-            &tools.root.join("ffmpeg.exe"),
+            &tools.ffmpeg_path(),
             &args,
             staging,
             self.captions.as_deref(),
@@ -113,7 +113,7 @@ impl Sequence {
         }
         let tools = Tools::detect()?;
         crate::studio::run_caption_render(
-            &tools.root.join("ffmpeg.exe"),
+            &tools.ffmpeg_path(),
             &args,
             &path,
             self.captions.as_deref(),
@@ -150,7 +150,7 @@ impl Sequence {
         let (args, output) = self.arguments(staging, false, true)?;
         let tools = Tools::detect()?;
         super::super::run_worker(
-            &tools.root.join("ffmpeg.exe"),
+            &tools.ffmpeg_path(),
             &args,
             Some(staging),
             cancel,
@@ -649,7 +649,7 @@ mod tests {
     use std::process::{Command, Stdio};
 
     fn ff(tools: &Tools, args: &[&str]) -> Vec<u8> {
-        let output = Command::new(tools.root.join("ffmpeg.exe"))
+        let output = Command::new(tools.ffmpeg_path())
             .args(["-v", "error", "-nostdin"])
             .args(args)
             .stdin(Stdio::null())
@@ -858,7 +858,7 @@ mod tests {
             let limit = args.iter().position(|arg| arg == "-filter_buffered_frames").unwrap();
             args[limit + 1] = "1".into();
             crate::studio::run_caption_render(
-                &tools.root.join("ffmpeg.exe"), &args, stage, None, &cancel,
+                &tools.ffmpeg_path(), &args, stage, None, &cancel,
                 Duration::from_secs(30), |_| {},
             )?;
             Err("The bounded exhaustion fixture unexpectedly completed.".into())
@@ -1190,7 +1190,7 @@ mod tests {
             })
             .unwrap_or_else(|error| panic!("Benchmark {label}: {error}"));
             let elapsed = started.elapsed();
-            let probe = Command::new(tools.root.join("ffprobe.exe"))
+            let probe = Command::new(tools.ffprobe_path())
                 .args([
                     "-v",
                     "error",

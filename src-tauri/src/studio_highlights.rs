@@ -482,7 +482,7 @@ fn analyze_levels(
         percent: 0,
     });
     run_worker(
-        &tools.root.join("ffmpeg.exe"),
+        &tools.ffmpeg_path(),
         &args,
         None,
         cancel,

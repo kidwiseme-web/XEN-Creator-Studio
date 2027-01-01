@@ -19,6 +19,7 @@ import { AdminWorkspace } from "./AdminWorkspace";
 import { AssistantWorkspace } from "./AssistantWorkspace";
 import { Tube, TubeSettings } from "./Tube";
 import { ExternalMediaSettings } from "./ExternalMediaSettings";
+import { ToolsSettings } from "./ToolsSettings";
 import { AssetLibrary } from "./AssetLibrary";
 import { CommandBar } from "./CommandBar";
 import "./style.css";
@@ -699,6 +700,7 @@ function App() {
             </div>
             <TubeSettings />
             <ExternalMediaSettings />
+            <ToolsSettings />
             {workspace === "Settings" && <AccountSettings />}
             <WorkerDiagnostics />
             <UpdatesSettings status={updateStatus} onStatus={setUpdateStatus} checkRequest={updateCheckRequest} />

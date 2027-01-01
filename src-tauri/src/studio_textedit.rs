@@ -120,7 +120,7 @@ fn detect_pauses(
     );
     let mut levels: Vec<f32> = Vec::new();
     run_worker(
-        &tools.root.join("ffmpeg.exe"),
+        &tools.ffmpeg_path(),
         &args,
         None,
         cancel,

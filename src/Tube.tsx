@@ -11,7 +11,7 @@ type QuotaView = {
   day: string; searchUsed: number; searchLimit: number; searchRemaining: number;
   unitsUsed: number; unitsLimit: number; unitsRemaining: number; resetsInSeconds: number;
 };
-type TubeView = { keySaved: boolean; tabs: TubeTab[]; quota: QuotaView; consoleUrl: string };
+type TubeView = { keySaved: boolean; tabs: TubeTab[]; quota: QuotaView; consoleUrl: string; ytdlpAvailable: boolean; ytdlpVersion: string; ytdlpStatus: string };
 type TubeVideo = {
   id: string; title: string; channel: string; views: number | null; publishedAt: string;
   durationSeconds: number; thumbnail: string; url: string; embeddable: boolean;
@@ -501,6 +501,7 @@ export function Tube({ visible, onNavigate }: { visible: boolean; onNavigate: (d
     <div className="tube-header">
       <div>
         <h1 id="tube-heading" tabIndex={-1}>Tube</h1>
+        {view && <p className={"message " + (view.ytdlpAvailable ? "notice" : "tube-ytdlp-missing")} role="status">{view.ytdlpStatus}</p>}
         <p className="muted">Search and browse YouTube, watch inside XEN with the YouTube player, and send any result to Download without opening a browser. Watching downloads nothing.</p>
       </div>
     </div>
@@ -739,6 +740,7 @@ export function TubeSettings() {
       {view?.keySaved && <button type="button" className="secondary" disabled={busy} onClick={() => void removeKey()}>Remove key</button>}
     </div>
     {view && view.keySaved && <p className="muted">Search calls left today: {view.quota.searchRemaining} of {view.quota.searchLimit} · Quota units left: {view.quota.unitsRemaining} of {view.quota.unitsLimit} · resets at midnight Pacific.</p>}
+    {view && <p className={view.ytdlpAvailable ? "muted" : "message error"} role="status">{view.ytdlpStatus}</p>}
     {notice && <p role="status">{notice}</p>}
     {error && <p className="message error" role="alert">{error}</p>}
   </div>;

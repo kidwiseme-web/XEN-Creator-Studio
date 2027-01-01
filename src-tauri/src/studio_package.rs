@@ -129,7 +129,7 @@ fn inspect(path: &Path) -> Result<VideoCheck, String> {
     .chain([path.to_string_lossy().into_owned()])
     .collect();
     process::run(
-        &tools.root.join("ffprobe.exe"),
+        &tools.ffprobe_path(),
         &args,
         &AtomicBool::new(false),
         Some(Duration::from_secs(30)),

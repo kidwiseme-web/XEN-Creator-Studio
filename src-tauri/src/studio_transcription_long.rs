@@ -422,7 +422,7 @@ mod tests {
             let before = fs::read(&path).unwrap();
             let clip = root.join(format!("{seconds}.mkv"));
             let tools = crate::engine::Tools::detect().unwrap();
-            let status = std::process::Command::new(tools.root.join("ffmpeg.exe"))
+            let status = std::process::Command::new(tools.ffmpeg_path())
                 .args([
                     "-nostdin",
                     "-n",
@@ -614,7 +614,7 @@ mod tests {
                     .export(&published, &staging, &cancel, |_| Ok(()), |_, _| {})
                     .unwrap();
                 let elapsed = export_started.elapsed().as_millis();
-                let probe = std::process::Command::new(tools.root.join("ffprobe.exe"))
+                let probe = std::process::Command::new(tools.ffprobe_path())
                     .args([
                         "-v",
                         "error",
@@ -648,7 +648,7 @@ mod tests {
                 };
                 assert_eq!(video["width"], width);
                 assert_eq!(video["height"], height);
-                let audio = std::process::Command::new(tools.root.join("ffmpeg.exe"))
+                let audio = std::process::Command::new(tools.ffmpeg_path())
                     .args(["-v", "error", "-xerror", "-i"])
                     .arg(&published)
                     .args(["-vn", "-ac", "1", "-ar", "48000", "-f", "s16le", "-"])
@@ -658,7 +658,7 @@ mod tests {
                 let samples = audio.stdout.len() as u64 / 2;
                 assert!(samples.abs_diff(seconds * 48_000) < 1_024);
                 let brightness = |at: &str| {
-                    let frame = std::process::Command::new(tools.root.join("ffmpeg.exe"))
+                    let frame = std::process::Command::new(tools.ffmpeg_path())
                         .args(["-v", "error", "-ss", at, "-i"])
                         .arg(&published)
                         .args([
@@ -752,7 +752,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let tools = crate::engine::Tools::detect().unwrap();
         crate::studio::run_worker(
-            &tools.root.join("ffmpeg.exe"),
+            &tools.ffmpeg_path(),
             &args,
             Some(&wav),
             &cancel,

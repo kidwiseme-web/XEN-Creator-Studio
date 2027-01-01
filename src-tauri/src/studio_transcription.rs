@@ -165,6 +165,8 @@ pub(crate) struct Transcript {
     contested_boundaries: usize,
     timeline_offset_ms: Option<u64>,
     timeline_basis: Option<String>,
+    engine: String,
+    engine_path: String,
 }
 
 #[derive(Deserialize)]
@@ -284,8 +286,8 @@ pub(crate) async fn studio_transcribe_file(
             return Err("Choose a supported local audio or video file.".into());
         }
         let root = root(&studio);
-        if !pack(&studio).exists() {
-            return Err("Install and verify the local transcription pack first.".into());
+        if !pack(&studio).exists() && crate::tooling::resolve_engine_tool("whisper").is_none() {
+            return Err("Install and verify the local transcription pack first, or set a local whisper-cli.exe path in Settings > Tools.".into());
         }
         let _root = worker::directory_lock(&root)
             .map_err(|_| "The transcription folder is unavailable.")?;
@@ -332,7 +334,7 @@ pub(crate) async fn studio_transcribe_file(
         .map(str::to_owned);
         let tools = crate::engine::Tools::detect()?;
         run_worker(
-            &tools.root.join("ffmpeg.exe"),
+            &tools.ffmpeg_path(),
             &args,
             Some(&wav),
             &work.cancel,
@@ -359,6 +361,124 @@ pub(crate) async fn studio_transcribe_file(
     .map_err(|_| "The local speech recognition worker stopped.")?
 }
 
+fn parse_whisper_cpp_json(body: &str, duration_ms: u64) -> Result<Vec<Segment>, String> {
+    let value: serde_json::Value = serde_json::from_str(body)
+        .map_err(|_| "Local Whisper returned invalid JSON.".to_string())?;
+    let items = value
+        .get("transcription")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("Local Whisper returned no transcript segments.")?;
+    let mut segments = Vec::new();
+    for item in items {
+        let text = item.get("text").and_then(serde_json::Value::as_str).unwrap_or("").trim();
+        if text.is_empty() {
+            continue;
+        }
+        let offsets = item.get("offsets");
+        let from = offsets.and_then(|value| value.get("from")).and_then(serde_json::Value::as_u64);
+        let to = offsets.and_then(|value| value.get("to")).and_then(serde_json::Value::as_u64);
+        let (start_ms, end_ms) = match (from, to) {
+            (Some(start), Some(end)) => (start, end),
+            _ => {
+                let parse_stamp = |key: &str| -> Option<u64> {
+                    let raw = item.get("timestamps")?.get(key)?.as_str()?;
+                    let mut parts = raw.split([':', ',', '.']);
+                    let h: u64 = parts.next()?.parse().ok()?;
+                    let m: u64 = parts.next()?.parse().ok()?;
+                    let s: u64 = parts.next()?.parse().ok()?;
+                    let ms: u64 = parts.next().unwrap_or("0").parse().unwrap_or(0);
+                    Some((h * 3600 + m * 60 + s) * 1000 + ms)
+                };
+                match (parse_stamp("from"), parse_stamp("to")) {
+                    (Some(start), Some(end)) => (start, end),
+                    _ => continue,
+                }
+            }
+        };
+        if end_ms <= start_ms {
+            continue;
+        }
+        let (start_ms, end_ms) = if duration_ms > 0 {
+            (start_ms.min(duration_ms), end_ms.min(duration_ms))
+        } else {
+            (start_ms, end_ms)
+        };
+        if end_ms <= start_ms {
+            continue;
+        }
+        let text: String = text.chars().take(500).collect();
+        segments.push(Segment { start_ms, end_ms, text });
+        if segments.len() >= 500 {
+            break;
+        }
+    }
+    if segments.is_empty() {
+        return Err("Local Whisper found no timestamped speech in this input.".into());
+    }
+    Ok(segments)
+}
+
+fn recognize_local_whisper(
+    wav: &Path,
+    scratch: &Path,
+    cancel: &AtomicBool,
+) -> Result<(Vec<Segment>, String, String), String> {
+    let binary = crate::tooling::resolve_engine_tool("whisper")
+        .ok_or("No local Whisper binary was found.")?;
+    let model = crate::tooling::whisper_model_for(&binary).ok_or_else(|| {
+        format!(
+            "Local Whisper was found at {} but no ggml model file was found beside it. Next step: place a ggml-*.bin model beside whisper-cli.exe.",
+            binary.display()
+        )
+    })?;
+    let prefix = scratch.join("xen-whisper-result");
+    let args: Vec<String> = [
+        "-m".to_string(),
+        model.to_string_lossy().into_owned(),
+        "-f".to_string(),
+        wav.to_string_lossy().into_owned(),
+        "-l".to_string(),
+        "auto".to_string(),
+        "-oj".to_string(),
+        "-of".to_string(),
+        prefix.to_string_lossy().into_owned(),
+    ]
+    .into_iter()
+    .collect();
+    crate::process::run(&binary, &args, cancel, Some(Duration::from_secs(600)), |_| {})
+        .map_err(|error| format!("Local Whisper could not finish. {error}"))?;
+    let json_path = scratch.join("xen-whisper-result.json");
+    let body = fs::read_to_string(&json_path)
+        .map_err(|_| "Local Whisper did not write a transcript result file.".to_string())?;
+    let duration_ms = long_form::pcm(wav)
+        .map(|(_, samples)| samples * 1000 / 16000)
+        .unwrap_or(0);
+    let segments = parse_whisper_cpp_json(&body, duration_ms)?;
+    let engine = "Local Whisper (whisper-cli)".to_string();
+    Ok((segments, engine, binary.to_string_lossy().into_owned()))
+}
+
+/// Run bundled tiny.en; this stays the default path.
+fn bundled_recognition(
+    window: &WebviewWindow,
+    studio: &Studio,
+    wav: &Path,
+    scratch: &Path,
+    cancel: &AtomicBool,
+    operation_id: u32,
+) -> Result<long_form::Recognition, String> {
+    long_form::recognize(
+        &pack(studio),
+        wav,
+        &root(studio),
+        scratch,
+        cancel,
+        |done, total| {
+            let _ = window.emit("studio-transcription-progress", (operation_id, done, total));
+        },
+    )
+}
+
 fn finish_recognition(
     window: &WebviewWindow,
     studio: &Studio,
@@ -370,31 +490,48 @@ fn finish_recognition(
     timeline_offset_ms: Option<u64>,
     timeline_basis: Option<String>,
 ) -> Result<Transcript, String> {
-    let long_form::Recognition {
-        segments,
-        contested_boundaries,
-        untimed,
-    } = long_form::recognize(
-        &pack(studio),
-        wav,
-        &root(studio),
-        scratch,
-        cancel,
-        |done, total| {
-            let _ = window.emit("studio-transcription-progress", (operation_id, done, total));
-        },
-    )?;
-    if segments.is_empty() && untimed.is_empty() {
-        return Err("The engine found no timestamped speech in this input.".into());
+    let bundled = if pack(studio).exists() {
+        Some(bundled_recognition(window, studio, wav, scratch, cancel, operation_id))
+    } else {
+        None
+    };
+    let bundled_ok = match &bundled {
+        Some(Ok(recognition)) => !recognition.segments.is_empty() || !recognition.untimed.is_empty(),
+        _ => false,
+    };
+    if bundled_ok {
+        let recognition = bundled.expect("checked").expect("checked");
+        return Ok(Transcript {
+            source,
+            segments: recognition.segments,
+            untimed: recognition.untimed,
+            contested_boundaries: recognition.contested_boundaries,
+            timeline_offset_ms,
+            timeline_basis,
+            engine: "Bundled Whisper tiny.en (sherpa-onnx)".into(),
+            engine_path: pack(studio).to_string_lossy().into_owned(),
+        });
     }
-    Ok(Transcript {
-        source,
-        segments,
-        untimed,
-        contested_boundaries,
-        timeline_offset_ms,
-        timeline_basis,
-    })
+    // Bundled tiny.en is the default. When its pack is missing, it fails, or it
+    // finds no speech, use a local Whisper binary if one is present.
+    if crate::tooling::resolve_engine_tool("whisper").is_some() {
+        let (segments, engine, engine_path) = recognize_local_whisper(wav, scratch, cancel)?;
+        return Ok(Transcript {
+            source,
+            segments,
+            untimed: Vec::new(),
+            contested_boundaries: 0,
+            timeline_offset_ms,
+            timeline_basis,
+            engine,
+            engine_path,
+        });
+    }
+    match bundled {
+        Some(Ok(_)) => Err("The engine found no timestamped speech in this input.".into()),
+        Some(Err(error)) => Err(error),
+        None => Err("The local transcription pack is not installed, and no local Whisper binary was found. Next step: install the transcription pack or set a whisper-cli.exe path in Settings > Tools.".into()),
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -548,6 +685,20 @@ pub(crate) fn studio_transcription_place(
 
 #[cfg(test)]
 #[test]
+fn parses_local_whisper_json_segments() {
+    let body = r#"{"transcription":[{"offsets":{"from":500,"to":1750},"text":" Hello there. "},{"offsets":{"from":1800,"to":2600},"text":"  "},{"timestamps":{"from":"00:00:03,000","to":"00:00:04,250"},"text":"Second line."}]}"#;
+    let segments = parse_whisper_cpp_json(body, 5000).unwrap();
+    assert_eq!(segments.len(), 2);
+    assert_eq!(segments[0].start_ms, 500);
+    assert_eq!(segments[0].end_ms, 1750);
+    assert_eq!(segments[0].text, "Hello there.");
+    assert_eq!(segments[1].start_ms, 3000);
+    assert_eq!(segments[1].end_ms, 4250);
+    assert!(parse_whisper_cpp_json("{}", 5000).is_err());
+}
+
+#[cfg(test)]
+#[test]
 #[ignore = "requires the staged verified Whisper pack"]
 fn native_studio_whisper_timestamps_in_appcontainer() {
     let root = tempfile::tempdir().unwrap();
@@ -663,7 +814,7 @@ fn native_studio_transcribe_reference_collection() {
         ]
         .map(str::to_owned);
         run_worker(
-            &tools.root.join("ffmpeg.exe"),
+            &tools.ffmpeg_path(),
             &args,
             Some(&wav),
             &cancel,

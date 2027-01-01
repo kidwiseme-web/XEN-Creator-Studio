@@ -227,7 +227,7 @@ pub(super) fn inspect(path: &Path, cancel: &AtomicBool) -> Result<AudioAsset, St
     let mut data = String::new();
     let mut oversized = false;
     run_worker(
-        &tools.root.join("ffprobe.exe"),
+        &tools.ffprobe_path(),
         &args,
         None,
         cancel,
@@ -651,7 +651,7 @@ fn waveform(asset: &AudioAsset, cancel: &AtomicBool) -> Result<Vec<f32>, String>
         "-f".into(), "null".into(), "-".into()]);
     let mut peaks = Vec::new();
     run_worker(
-        &tools.root.join("ffmpeg.exe"),
+        &tools.ffmpeg_path(),
         &args,
         None,
         cancel,
@@ -697,7 +697,7 @@ impl AudioFixture {
         {
             let path = folder.join(format!("Audio marker {index}.wav"));
             let signal = format!("sine=frequency={frequency}:duration=4:sample_rate={rate}");
-            let status = std::process::Command::new(tools.root.join("ffmpeg.exe"))
+            let status = std::process::Command::new(tools.ffmpeg_path())
                 .args([
                     "-v",
                     "error",
@@ -870,7 +870,7 @@ fn native_studio_audio_formats_and_peaks() {
         ("opus", "libopus"),
     ] {
         let path = temp.path().join(format!("Fixture.{extension}"));
-        let status = std::process::Command::new(tools.root.join("ffmpeg.exe"))
+        let status = std::process::Command::new(tools.ffmpeg_path())
             .args([
                 "-v",
                 "error",
@@ -975,7 +975,7 @@ fn native_studio_audio_project_round_trip_and_muted_original() {
         render.export(&destination, stage, &cancel, publish, |_, _| {})
     })
     .unwrap();
-    let decode = std::process::Command::new(tools.root.join("ffmpeg.exe"))
+    let decode = std::process::Command::new(tools.ffmpeg_path())
         .args([
             "-v",
             "error",

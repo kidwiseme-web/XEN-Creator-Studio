@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 
 type Cue = { id: string; startMs: number; endMs: number; text: string };
@@ -25,6 +26,8 @@ export function CaptionWorkspace({ track, time, duration, busy, edit, file, setS
   const [end, setEnd] = useState(0);
   const [text, setText] = useState("");
   const [second, setSecond] = useState("");
+  const [cleanBusy, setCleanBusy] = useState(false);
+  const [cleanNotice, setCleanNotice] = useState("");
   const active = track.cues.find(cue => cue.id === id);
   const next = active && track.cues[track.cues.indexOf(active) + 1];
 
@@ -38,6 +41,25 @@ export function CaptionWorkspace({ track, time, duration, busy, edit, file, setS
 
   function apply(value: CaptionEdit) {
     void edit(value).then(saved => { if (saved) select(); });
+  }
+
+  async function cleanText() {
+    if (!text.trim()) return;
+    setCleanBusy(true);
+    setCleanNotice("");
+    try {
+      const result = await invoke<{ text: string; model: string; engine: string; usedModel: boolean }>("caption_cleanup", { text });
+      if (result.usedModel) {
+        setText(result.text);
+        setCleanNotice("Cleaned with " + result.engine + ".");
+      } else {
+        setCleanNotice("No local Ollama model is running; caption text was not changed.");
+      }
+    } catch (reason) {
+      setCleanNotice(String(reason));
+    } finally {
+      setCleanBusy(false);
+    }
   }
 
   return <details className="panel studio-caption">
@@ -72,6 +94,10 @@ export function CaptionWorkspace({ track, time, duration, busy, edit, file, setS
           <label>End (ms) <input type="number" min={0} max={duration} step={1} value={end} onChange={event => setEnd(Number(event.target.value))} required /></label>
         </div>
         <label>Caption text <textarea rows={3} value={text} onChange={event => setText(event.target.value)} required /></label>
+        <div className="studio-caption-actions">
+          <button type="button" className="secondary" disabled={busy || cleanBusy || !text.trim()} onClick={() => void cleanText()}>{cleanBusy ? "Cleaning…" : "Clean caption text"}</button>
+        </div>
+        {cleanNotice && <p role="status" data-testid="caption-clean-notice">{cleanNotice}</p>}
         <div className="studio-caption-actions">
           <button type="submit">{active ? "Apply caption edit" : "Add caption"}</button>
           {active && <button type="button" className="secondary" onClick={() => apply({action: "duplicate", id: active.id, at: time})}>Duplicate at playhead</button>}

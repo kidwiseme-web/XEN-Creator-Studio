@@ -485,7 +485,7 @@ mod tests {
             }).unwrap();
             catalog.artifact(&path, bytes, Some(&project_path), revision(&project).unwrap(),
                 project.export_preset, verified.unwrap()).unwrap();
-            let probe = std::process::Command::new(tools.root.join("ffprobe.exe"))
+            let probe = std::process::Command::new(tools.ffprobe_path())
                 .args(["-v","error","-show_entries","format=duration","-of","csv=p=0"])
                 .arg(&path).output().unwrap();
             assert!(probe.status.success());

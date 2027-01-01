@@ -247,7 +247,7 @@ fn probe_limited(
     let mut payload = String::new();
     let mut oversized = false;
     crate::studio::run_worker(
-        &tools.root.join("ffprobe.exe"),
+        &tools.ffprobe_path(),
         &args,
         None,
         cancel,
@@ -343,7 +343,7 @@ fn read_frames(
     let mut frames = Vec::new();
     let mut invalid = false;
     crate::studio::run_worker(
-        &tools.root.join("ffprobe.exe"),
+        &tools.ffprobe_path(),
         &args,
         None,
         cancel,
@@ -687,7 +687,7 @@ pub(super) fn library_thumbnail_stream(
     ]));
     args.push(path_arg(&output));
     crate::studio::run_worker(
-        &tools.root.join("ffmpeg.exe"),
+        &tools.ffmpeg_path(),
         &args,
         Some(&output),
         cancel,
@@ -838,7 +838,7 @@ impl Render<'_> {
         args.push(path_arg(self.path));
         let mut previous = 0;
         crate::studio::run_worker(
-            &tools.root.join("ffmpeg.exe"),
+            &tools.ffmpeg_path(),
             &args,
             Some(self.path),
             cancel,
@@ -956,7 +956,7 @@ fn decode_output(tools: &Tools, path: &Path, cancel: &AtomicBool) -> Result<(), 
         "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-",
     ]));
     crate::studio::run_worker(
-        &tools.root.join("ffmpeg.exe"),
+        &tools.ffmpeg_path(),
         &args,
         None,
         cancel,
@@ -1191,7 +1191,7 @@ mod tests {
             assert!(receipt.as_ref() == FileIdentity::read(&destination).ok().as_ref());
             assert!(!staging.exists());
             assert!(plan.originals_unchanged());
-            let ffmpeg = Tools::detect().unwrap().root.join("ffmpeg.exe");
+            let ffmpeg = Tools::detect().unwrap().ffmpeg_path();
             for output in [&preview.path, &destination] {
                 let frames = std::process::Command::new(&ffmpeg)
                     .args(["-v", "error", "-i"])

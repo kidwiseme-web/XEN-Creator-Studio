@@ -134,7 +134,7 @@ fn native_studio_fades_and_publication_formats() {
     let folder = dunce::canonicalize(root.path()).unwrap();
     let _worker = super::worker::enable_in_fixture(&folder).unwrap();
     let tools = crate::engine::Tools::detect().unwrap();
-    let ffmpeg = tools.root.join("ffmpeg.exe");
+    let ffmpeg = tools.ffmpeg_path();
     let source = folder.join("red.mp4");
     assert!(Command::new(&ffmpeg)
         .args([

@@ -753,7 +753,7 @@ fn native_studio_caption_burn_frame_and_project_roundtrip() {
     let _worker = super::worker::enable_in_fixture(&folder).unwrap();
     let source = folder.join("caption-control.mp4");
     let tools = crate::engine::Tools::detect().unwrap();
-    let ffmpeg = tools.root.join("ffmpeg.exe");
+    let ffmpeg = tools.ffmpeg_path();
     assert!(Command::new(&ffmpeg)
         .args([
             "-nostdin",
@@ -887,7 +887,7 @@ fn native_studio_reference_voice_technical_audit() {
             "format=duration,bit_rate,format_name:stream=codec_name,codec_type,sample_rate,channels,bit_rate",
             "-of", "json", "-i", input.as_str()].map(str::to_owned);
         let inspected = super::run_worker(
-            &tools.root.join("ffprobe.exe"),
+            &tools.ffprobe_path(),
             &probe,
             None,
             &cancel,
@@ -932,7 +932,7 @@ fn native_studio_reference_voice_technical_audit() {
             ]
             .map(str::to_owned);
             super::run_worker(
-                &tools.root.join("ffmpeg.exe"),
+                &tools.ffmpeg_path(),
                 &args,
                 None,
                 &cancel,

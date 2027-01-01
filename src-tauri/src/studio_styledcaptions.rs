@@ -736,7 +736,7 @@ pub(crate) async fn studio_styled_caption_export(
         return Err("Keep the clip range at one hour or less.".into());
     }
     require_sequence_worker()?;
-    let (asset, source_name, trim) = {
+    let (asset, source_name, trim, effects) = {
         let session = studio.session()?;
         let clip = session
             .clip()
@@ -751,7 +751,8 @@ pub(crate) async fn studio_styled_caption_export(
         }
         let (start_us, end_us) = reframe::clamped_range_us(asset.media.duration_us, range_start_ms, range_end_ms);
         let trim = asset.snap(Trim { start_us, end_us })?;
-        (asset, clip.source_name.clone(), trim)
+        let effects = session.range_effects(trim)?;
+        (asset, clip.source_name.clone(), trim, effects)
     };
     let start_ms = (trim.start_us / 1000) as u64;
     let end_ms = (trim.end_us / 1000) as u64;
@@ -799,8 +800,9 @@ pub(crate) async fn studio_styled_caption_export(
         .collect::<Vec<_>>()
         .join(", ");
     let audit_detail = format!(
-        "Exported captioned clip for {source_name} ({start_ms} to {end_ms} ms, {cue_count} cues, preset {}, formats: {format_list}, SRT and VTT, folder: {folder_text})",
-        preset_name(style.preset)
+        "Exported captioned clip for {source_name} ({start_ms} to {end_ms} ms, {cue_count} cues, preset {}, formats: {format_list}, SRT and VTT, folder: {folder_text}, {})",
+        preset_name(style.preset),
+        effects.audit_note()
     );
     let audit_formats = formats.clone();
     let cancel = Arc::clone(&work.cancel);
@@ -851,15 +853,15 @@ pub(crate) async fn studio_styled_caption_export(
                     intro: None,
                     outro: None,
                 },
-                mix: None,
+                mix: effects.mix.clone(),
                 captions: Some(ass),
                 preset: *preset,
                 fades: Vec::new(),
-                logo: None,
+                logo: effects.logo.clone(),
                 redactions: Vec::new(),
                 crop: None,
                 reframe: if reframe_paths.is_empty() { None } else { Some(reframe_paths) },
-                overlays: Vec::new(),
+                overlays: effects.overlays.clone(),
             };
             let export = export_staged(&destination, &recovery, &cancel, |staging, receipt| {
                 let mut published = |identity: FileIdentity| {

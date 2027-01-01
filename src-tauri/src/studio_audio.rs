@@ -288,6 +288,7 @@ pub(super) fn inspect(path: &Path, cancel: &AtomicBool) -> Result<AudioAsset, St
     })
 }
 
+#[derive(Clone)]
 pub(super) struct RenderMix {
     pub mix: Mix,
     pub sources: Vec<Arc<AudioAsset>>,

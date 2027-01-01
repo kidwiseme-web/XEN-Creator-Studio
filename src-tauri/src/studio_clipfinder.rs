@@ -171,7 +171,7 @@ pub(crate) async fn studio_clip_export(
         return Err("Choose only vertical, square or wide for highlight clips.".into());
     }
     require_sequence_worker()?;
-    let (asset, source_name, highlights) = {
+    let (asset, source_name, highlights, effects) = {
         let session = studio.session()?;
         let clip = session
             .clip()
@@ -181,7 +181,11 @@ pub(crate) async fn studio_clip_export(
             .ok_or_else(|| format!("Locate {} before exporting highlights.", clip.source_name))?
             .clone();
         let highlights = prepare_ranges(&asset, &ranges)?;
-        (asset, clip.source_name.clone(), highlights)
+        let effects = highlights
+            .iter()
+            .map(|(_, trim)| session.range_effects(*trim))
+            .collect::<Result<Vec<_>, String>>()?;
+        (asset, clip.source_name.clone(), highlights, effects)
     };
     let Some(folder) = choose_folder(&window).await? else {
         return Ok(None);
@@ -213,6 +217,10 @@ pub(crate) async fn studio_clip_export(
         let mut bytes_total = 0u64;
         let mut done = 0usize;
         let mut ran_paths: Vec<reframe::ReframeView> = Vec::new();
+        let shared_note = effects
+            .first()
+            .map(|effect| effect.audit_note())
+            .unwrap_or_else(|| "shared effects: none".into());
         let audit_note = |ran: &[reframe::ReframeView]| -> String {
             reframe::audit_note(smart_reframe, &formats, ran)
         };
@@ -221,7 +229,7 @@ pub(crate) async fn studio_clip_export(
                 &audit_app,
                 &actor,
                 "studio clip export",
-                &format!("{outcome}; smart reframe: {}; folder: {audit_folder}.", audit_note(ran)),
+                &format!("{outcome}; smart reframe: {}; {shared_note}; folder: {audit_folder}.", audit_note(ran)),
             );
         };
         let tools = Tools::detect()?;
@@ -241,21 +249,22 @@ pub(crate) async fn studio_clip_export(
                     .to_string_lossy()
                     .into_owned();
                 let job_label = format!("{label} · {}", preset_label(*preset));
+                let shared = &effects[index];
                 let mut sequence = media::sequence_export::Sequence {
                     clips: vec![(asset.clone(), *trim)],
                     cards: media::composition::Composition {
                         intro: None,
                         outro: None,
                     },
-                    mix: None,
+                    mix: shared.mix.clone(),
                     captions: None,
                     preset: *preset,
                     fades: Vec::new(),
-                    logo: None,
+                    logo: shared.logo.clone(),
                     redactions: Vec::new(),
                     crop: None,
                     reframe: None,
-                    overlays: Vec::new(),
+                    overlays: shared.overlays.clone(),
                 };
                 if smart_reframe && reframe::applicable(*preset) {
                     let analysis = reframe::analyze(

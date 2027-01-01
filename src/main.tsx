@@ -718,7 +718,7 @@ function App() {
             </div>
             <ProductNotices />
           </section>
-          <MediaLibrary visible={workspace === "Media Library"} onAdd={ids => {navigate("Studio"); studioCommands.current?.addLibraryClips(ids);}} onAddAudio={id => {navigate("Studio"); studioCommands.current?.addLibraryAudio(id);}} />
+          <MediaLibrary visible={workspace === "Media Library"} />
           <ProjectsWorkspace visible={workspace === "Projects"}
             onOpen={id => {
               navigate("Studio");

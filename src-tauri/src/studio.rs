@@ -112,7 +112,7 @@ pub(crate) mod portability;
 pub(crate) mod templates;
 #[path = "studio_custom_templates.rs"]
 pub(crate) mod custom_templates;
-pub(crate) use sequence::{Overlay, OverlayRole};
+pub(crate) use sequence::{Overlay, OverlayPosition, OverlayRole};
 use sequence::{read_project, validate_project, Clip, Project, MAX_CLIPS};
 #[path = "studio_audio.rs"]
 pub(crate) mod audio;
@@ -193,6 +193,7 @@ pub(crate) struct View {
     captions: Option<captions::CaptionView>,
     transitions: Vec<transitions::Transition>,
     title: Option<captions::Title>,
+    overlays: Vec<OverlayView>,
     logo: Option<logo::LogoView>,
     redactions: Vec<redact::Region>,
     crop: Option<redact::Crop>,
@@ -231,7 +232,190 @@ struct ClipView {
     linked: bool,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OverlayView {
+    pub id: Uuid,
+    pub kind: String,
+    pub text: Option<String>,
+    pub asset: Option<String>,
+    pub start_ms: Option<u32>,
+    pub end_ms: Option<u32>,
+    pub position: OverlayPosition,
+    pub ordering: usize,
+    pub enabled: bool,
+    pub opacity: u8,
+    pub role: OverlayRole,
+}
+
+pub(crate) fn overlay_timing(project: &Project, overlay: &Overlay) -> (Option<u32>, Option<u32>) {
+    match overlay.role {
+        OverlayRole::TitleBackground
+            if overlay.start_ms.is_none() && overlay.end_ms.is_none() =>
+        {
+            project
+                .title
+                .as_ref()
+                .map(|title| (Some(title.start_ms as u32), Some(title.end_ms as u32)))
+                .unwrap_or((None, None))
+        }
+        _ => (overlay.start_ms, overlay.end_ms),
+    }
+}
+
+fn shift_time_range(
+    start: Option<u32>,
+    end: Option<u32>,
+    offset_ms: u32,
+    duration_ms: u32,
+) -> Option<Option<(u32, u32)>> {
+    if start.is_none() && end.is_none() {
+        return Some(None);
+    }
+    let range_end = offset_ms.saturating_add(duration_ms);
+    let s = start.unwrap_or(0);
+    let e = end.unwrap_or(range_end);
+    if e <= offset_ms || s >= range_end {
+        return None;
+    }
+    let ns = s.saturating_sub(offset_ms).min(duration_ms);
+    let ne = e.saturating_sub(offset_ms).min(duration_ms);
+    if ne <= ns { None } else { Some(Some((ns, ne))) }
+}
+
+pub(crate) struct RangeEffects {
+    pub logo: Option<(Arc<Image>, logo::Settings)>,
+    pub overlays: Vec<(Arc<Image>, Overlay, Option<(u32, u32)>)>,
+    pub mix: Option<audio::RenderMix>,
+    pub overlay_count: usize,
+    pub audio_count: usize,
+}
+
+impl RangeEffects {
+    pub(crate) fn audit_note(&self) -> String {
+        format!(
+            "shared effects: {} overlay layer(s), logo: {}, {} audio clip(s)",
+            self.overlay_count,
+            if self.logo.is_some() { "yes" } else { "no" },
+            self.audio_count
+        )
+    }
+}
+
 impl Session {
+    pub(crate) fn overlay_views(&self) -> Vec<OverlayView> {
+        let Some(project) = self.project.as_ref() else { return Vec::new(); };
+        project
+            .overlays
+            .iter()
+            .enumerate()
+            .map(|(ordering, overlay)| {
+                let (start_ms, end_ms) = overlay_timing(project, overlay);
+                let title_background = overlay.role == OverlayRole::TitleBackground;
+                OverlayView {
+                    id: overlay.id,
+                    kind: if title_background { "titleBackground".into() } else { "image".into() },
+                    text: if title_background {
+                        project.title.as_ref().map(|title| title.text.clone())
+                    } else { None },
+                    asset: Some(overlay.name.clone()),
+                    start_ms,
+                    end_ms,
+                    position: overlay.position,
+                    ordering,
+                    enabled: overlay.enabled,
+                    opacity: overlay.opacity,
+                    role: overlay.role,
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn range_effects(&self, trim: Trim) -> Result<RangeEffects, String> {
+        let project = self.project.as_ref().ok_or("Import a video first.")?;
+        let clip_index = self.selected.min(project.clips.len().saturating_sub(1));
+        let selected = project.clips.get(clip_index).ok_or("Import a video first.")?;
+        let mut offset_ms = project.intro.as_ref().map_or(0, |card| u64::from(card.duration_ms));
+        for clip in &project.clips[..clip_index] {
+            offset_ms += ((clip.trim.end_us - clip.trim.start_us).max(0) as u64) / 1000;
+        }
+        offset_ms += ((trim.start_us - selected.trim.start_us).max(0) as u64) / 1000;
+        let duration_ms = (((trim.end_us - trim.start_us).max(0) as u64) / 1000).max(1) as u32;
+        let offset = offset_ms.min(u64::from(u32::MAX)) as u32;
+        let frames = media::composition::video_frames(trim).max(1) as u64;
+        let offset_samples = offset_ms * (audio::RATE as u64 / 1000);
+        let duration_samples = frames * (audio::RATE as u64 / 30);
+        let range_end_samples = offset_samples.saturating_add(duration_samples);
+
+        let mut overlays = Vec::new();
+        for overlay in &project.overlays {
+            if !overlay.enabled { continue; }
+            let (base_start, base_end) = overlay_timing(project, overlay);
+            let Some(shifted) = shift_time_range(base_start, base_end, offset, duration_ms) else { continue; };
+            let image = self
+                .overlay_sources
+                .iter()
+                .find(|image| image.identity == overlay.identity)
+                .cloned()
+                .ok_or_else(|| format!("Locate {} before rendering.", overlay.name))?;
+            let mut applied = overlay.clone();
+            applied.start_ms = shifted.map(|(start, _)| start);
+            applied.end_ms = shifted.map(|(_, end)| end);
+            overlays.push((image, applied, shifted));
+        }
+
+        let logo = match self.logo_plan()? {
+            Some((image, mut settings)) => {
+                if let Some(shifted) = shift_time_range(settings.start_ms, settings.end_ms, offset, duration_ms) {
+                    let (start, end) = match shifted {
+                        Some((start, end)) => (Some(start), Some(end)),
+                        None => (None, None),
+                    };
+                    settings.start_ms = start;
+                    settings.end_ms = end;
+                    Some((image, settings))
+                } else { None }
+            }
+            None => None,
+        };
+
+        let mix = match project.audio.as_ref() {
+            Some(original) => {
+                let mut adjusted = original.clone();
+                let mut clips = Vec::new();
+                for clip in &original.clips {
+                    let p = clip.placement;
+                    let len = p.end.saturating_sub(p.start);
+                    let clip_start = p.at;
+                    let clip_end = p.at.saturating_add(len);
+                    let start = clip_start.max(offset_samples);
+                    let end = clip_end.min(range_end_samples);
+                    if end <= start { continue; }
+                    let mut next = p;
+                    let cut_start = start - clip_start;
+                    let cut_end = clip_end - end;
+                    next.start = p.start + cut_start;
+                    next.end = p.end.saturating_sub(cut_end);
+                    next.at = start - offset_samples;
+                    let new_len = next.end.saturating_sub(next.start);
+                    next.fade_in = p.fade_in.saturating_sub(cut_start).min(new_len);
+                    next.fade_out = p.fade_out.saturating_sub(cut_end).min(new_len);
+                    clips.push(audio::AudioClip {
+                        id: clip.id,
+                        source: clip.source.clone(),
+                        placement: next,
+                    });
+                }
+                adjusted.clips = clips;
+                Some(audio::sources_for(&adjusted, &self.audio_assets)?)
+            }
+            None => None,
+        };
+        let overlay_count = overlays.len();
+        let audio_count = mix.as_ref().map_or(0, |mix| mix.mix.clips.len());
+        Ok(RangeEffects { logo, overlays, mix, overlay_count, audio_count })
+    }
+
     fn clip(&self) -> Option<&Clip> {
         self.project.as_ref()?.clips.get(self.selected)
     }
@@ -322,6 +506,7 @@ impl Session {
                 .project
                 .as_ref()
                 .and_then(|project| project.title.clone()),
+            overlays: self.overlay_views(),
             logo: self.logo_view(),
             redactions: self
                 .project
@@ -1050,6 +1235,7 @@ impl Session {
         project
             .overlays
             .iter()
+            .filter(|overlay| overlay.enabled)
             .map(|overlay| {
                 let image = self
                     .overlay_sources
@@ -1057,12 +1243,10 @@ impl Session {
                     .find(|image| image.identity == overlay.identity)
                     .cloned()
                     .ok_or_else(|| format!("Locate {} before rendering.", overlay.name))?;
-                let range = match overlay.role {
-                    OverlayRole::TitleBackground => project
-                        .title
-                        .as_ref()
-                        .map(|title| (title.start_ms as u32, title.end_ms as u32)),
-                    OverlayRole::Overlay => None,
+                let (start, end) = overlay_timing(project, overlay);
+                let range = match (start, end) {
+                    (None, None) => None,
+                    _ => Some((start.unwrap_or(0), end.unwrap_or(u32::MAX))),
                 };
                 Ok((image, overlay.clone(), range))
             })
@@ -1308,6 +1492,130 @@ pub(crate) async fn studio_composition_preview(
 pub(crate) fn studio_draft_dirty(dirty: bool, studio: State<'_, Studio>) {
     studio.draft_dirty.store(dirty, Ordering::Release);
 }
+#[tauri::command]
+pub(crate) async fn studio_overlay_pick(
+    window: WebviewWindow,
+    studio: State<'_, Studio>,
+    app: State<'_, AppState>,
+    operation_id: Option<u32>,
+    role: Option<OverlayRole>,
+) -> Result<Option<View>, String> {
+    require_sequence_worker()?;
+    let work = studio.begin(&app, operation_id)?;
+    if studio.session()?.project.is_none() {
+        return Err("Open a Studio project first.".into());
+    }
+    let role = role.unwrap_or(OverlayRole::Overlay);
+    let title = match role {
+        OverlayRole::TitleBackground => "Choose a title background image",
+        OverlayRole::Overlay => "Choose an overlay image",
+    };
+    let picker = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title(title)
+        .add_filter("Still images", media::composition::IMAGE_EXTENSIONS);
+    let Some(path) = choose(picker, false).await? else {
+        return Ok(None);
+    };
+    if work.cancel.load(Ordering::Acquire) {
+        return Err(CANCELLED.into());
+    }
+    studio.action_add_overlay_asset(&path, role)?;
+    Ok(Some(studio.session()?.view()))
+}
+
+#[tauri::command]
+pub(crate) fn studio_overlay_edit(
+    studio: State<'_, Studio>,
+    id: Uuid,
+    start_ms: Option<u32>,
+    end_ms: Option<u32>,
+    position: Option<OverlayPosition>,
+    opacity: Option<u8>,
+    enabled: Option<bool>,
+) -> Result<View, String> {
+    if !redact::valid_time(start_ms, end_ms) {
+        return Err("The overlay end time must be after its start time.".into());
+    }
+    if opacity.is_some_and(|value| value > 100) {
+        return Err("Overlay opacity must be from 0 to 100 percent.".into());
+    }
+    let mut session = studio.session()?;
+    let previous = session.project.clone().ok_or("Open a Studio project first.")?;
+    let mut next = previous.clone();
+    let overlay = next
+        .overlays
+        .iter_mut()
+        .find(|overlay| overlay.id == id)
+        .ok_or("That overlay layer is no longer in the project.")?;
+    overlay.start_ms = start_ms;
+    overlay.end_ms = end_ms;
+    if let Some(position) = position { overlay.position = position; }
+    if let Some(opacity) = opacity { overlay.opacity = opacity; }
+    if let Some(enabled) = enabled { overlay.enabled = enabled; }
+    validate_project(&next)?;
+    if next != previous {
+        session.project = Some(next);
+        let selected = session.selected;
+        session.record_edit(Some(previous), selected);
+    }
+    Ok(session.view())
+}
+
+#[tauri::command]
+pub(crate) fn studio_overlay_toggle(studio: State<'_, Studio>, id: Uuid) -> Result<View, String> {
+    let mut session = studio.session()?;
+    let previous = session.project.clone().ok_or("Open a Studio project first.")?;
+    let mut next = previous.clone();
+    let overlay = next
+        .overlays
+        .iter_mut()
+        .find(|overlay| overlay.id == id)
+        .ok_or("That overlay layer is no longer in the project.")?;
+    overlay.enabled = !overlay.enabled;
+    validate_project(&next)?;
+    session.project = Some(next);
+    let selected = session.selected;
+    session.record_edit(Some(previous), selected);
+    Ok(session.view())
+}
+
+#[tauri::command]
+pub(crate) fn studio_overlay_move(
+    studio: State<'_, Studio>,
+    id: Uuid,
+    direction: String,
+) -> Result<View, String> {
+    let mut session = studio.session()?;
+    let previous = session.project.clone().ok_or("Open a Studio project first.")?;
+    let mut next = previous.clone();
+    let index = next
+        .overlays
+        .iter()
+        .position(|overlay| overlay.id == id)
+        .ok_or("That overlay layer is no longer in the project.")?;
+    let target = match direction.as_str() {
+        "up" if index > 0 => index - 1,
+        "down" if index + 1 < next.overlays.len() => index + 1,
+        "up" | "down" => return Ok(session.view()),
+        _ => return Err("Choose up or down to reorder overlay layers.".into()),
+    };
+    next.overlays.swap(index, target);
+    validate_project(&next)?;
+    session.project = Some(next);
+    let selected = session.selected;
+    session.record_edit(Some(previous), selected);
+    Ok(session.view())
+}
+
+#[tauri::command]
+pub(crate) fn studio_overlay_delete(studio: State<'_, Studio>, id: Uuid) -> Result<View, String> {
+    studio.action_remove_overlay(id)?;
+    Ok(studio.session()?.view())
+}
+
 #[tauri::command]
 pub(crate) fn studio_snapshot(studio: State<'_, Studio>) -> Result<View, String> {
     Ok(studio.session()?.view())
@@ -2467,9 +2775,7 @@ pub(crate) fn preview(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Ve
         File::open(path).ok().map(|file| (file, content_type))
     });
     let opened = opened.or_else(|| {
-        app.state::<library::Library>()
-            .open_preview(id)
-            .map(|file| (file, "video/mp4"))
+        app.state::<library::Library>().open_preview(id)
     });
     #[cfg(all(
         feature = "studio-appcontainer",
@@ -2556,6 +2862,15 @@ pub(crate) struct ActionOverlay {
     pub id: Uuid,
     pub name: String,
     pub role: OverlayRole,
+    pub kind: String,
+    pub text: Option<String>,
+    pub asset: Option<String>,
+    pub start_ms: Option<u32>,
+    pub end_ms: Option<u32>,
+    pub position: OverlayPosition,
+    pub ordering: usize,
+    pub enabled: bool,
+    pub opacity: u8,
 }
 
 #[derive(Serialize)]
@@ -2591,10 +2906,23 @@ impl Studio {
             }).collect()
         });
         let overlays = project.map_or_else(Vec::new, |project| {
-            project.overlays.iter().map(|overlay| ActionOverlay {
-                id: overlay.id,
-                name: overlay.name.clone(),
-                role: overlay.role,
+            project.overlays.iter().enumerate().map(|(ordering, overlay)| {
+                let (start_ms, end_ms) = overlay_timing(project, overlay);
+                let title_background = overlay.role == OverlayRole::TitleBackground;
+                ActionOverlay {
+                    id: overlay.id,
+                    name: overlay.name.clone(),
+                    role: overlay.role,
+                    kind: if title_background { "titleBackground".into() } else { "image".into() },
+                    text: if title_background { project.title.as_ref().map(|title| title.text.clone()) } else { None },
+                    asset: Some(overlay.name.clone()),
+                    start_ms,
+                    end_ms,
+                    position: overlay.position,
+                    ordering,
+                    enabled: overlay.enabled,
+                    opacity: overlay.opacity,
+                }
             }).collect()
         });
         Ok(ActionSnapshot {
@@ -2685,12 +3013,17 @@ impl Studio {
         }
         let mut next = previous.clone();
         let id = Uuid::new_v4();
+        let title_range = previous.title.as_ref().map(|title| (title.start_ms as u32, title.end_ms as u32));
         next.overlays.push(Overlay {
             id,
             name,
             identity: image.identity.clone(),
             role,
             opacity: match role { OverlayRole::TitleBackground => 80, OverlayRole::Overlay => 100 },
+            start_ms: if role == OverlayRole::TitleBackground { title_range.map(|(start, _)| start) } else { None },
+            end_ms: if role == OverlayRole::TitleBackground { title_range.map(|(_, end)| end) } else { None },
+            position: OverlayPosition::Full,
+            enabled: true,
         });
         validate_project(&next)?;
         session.project = Some(next);

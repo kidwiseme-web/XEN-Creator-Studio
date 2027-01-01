@@ -14,6 +14,13 @@ type Catalog = { folders: Collection[]; collections: Collection[]; rows: Row[]; 
 type Scan = { visited: number; videos: number; skipped: number; incomplete: boolean };
 type Duplicates = { compared: number; names: string[]; aliases: string[]; incomplete: boolean };
 type Preview = { url: string; details: Details; thumbnailAvailable: boolean };
+type ProjectRef = { id: string; name: string; role: string; kind?: string | null; startMs?: number | null; endMs?: number | null; opacity?: number | null; enabled?: boolean | null; ordering?: number | null };
+type ProjectState = { schemaVersion: number; name: string; clips: Array<{ id: string; name: string }>; music: Array<{ id: string; name: string }>; logo: ProjectRef | null; overlays: ProjectRef[]; captions: { count: number }; outputs: Array<{ path: string }>; updatedAt: number };
+type ActionPreview = { previewId: string; action: string; title: string; summary: string; inputs: string[]; outputFolder: string; outputs: string[]; outputCount: number; filesNote: string; estimate: string; undoable: boolean; undoNote: string; warning: string; previewUrl?: string | null; projectState: ProjectState };
+type ActionConfirmResult = { jobId: string; action: string; title: string; summary: string; outputs: string[]; undoable: boolean; projectState: ProjectState };
+const cardActions = (row: Row) => isAudio(row.name)
+  ? [["asset_preview", "Preview"], ["asset_send_music", "Use as music"], ["asset_send_sfx", "Use as SFX"], ["asset_add_to_project", "Add to project"], ["asset_save_copy", "Save a copy"], ["asset_show_in_folder", "Show in folder"]]
+  : [["asset_preview", "Preview"], ["asset_send_background", "Use as background"], ["asset_send_clip", "Add as clip"], ["asset_add_to_project", "Add to project"], ["asset_save_copy", "Save a copy"], ["asset_show_in_folder", "Show in folder"]];
 const pageSize = 80;
 const isAudio = (name: string) => /\.(wav|mp3|flac|aac|m4a|ogg|opus)$/i.test(name);
 const identityKey=(row:Row)=>[row.id,row.modified,row.bytes].join(":");
@@ -62,7 +69,7 @@ function MediaProperties({details}: {details: Details}) {
   </>;
 }
 
-export function MediaLibrary({visible, onAdd, onAddAudio}: {visible: boolean; onAdd: (ids: string[]) => void; onAddAudio: (id: string) => void}) {
+export function MediaLibrary({visible}: {visible: boolean}) {
   const [catalog, setCatalog] = useState<Catalog>({folders:[], collections:[], rows:[], more:false});
   const [search, setSearch] = useState("");
   const [collection, setCollection] = useState("");
@@ -72,6 +79,11 @@ export function MediaLibrary({visible, onAdd, onAddAudio}: {visible: boolean; on
   const [selected, setSelected] = useState<Row | null>(null);
   const [metadata, setMetadata] = useState({label:"", tags:"", favorite:false});
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [pending, setPending] = useState<ActionPreview | null>(null);
+  const [actionBusy, setActionBusy] = useState("");
+  const [lastJob, setLastJob] = useState("");
+  const [lastUndoable, setLastUndoable] = useState(false);
+  const [projectState, setProjectState] = useState<ProjectState | null>(null);
   const [busy, setBusy] = useState<"scan" | "preview" | "duplicates" | "analysis" | null>(null);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
@@ -199,17 +211,59 @@ export function MediaLibrary({visible, onAdd, onAddAudio}: {visible: boolean; on
     setAutoEpoch(n=>n+1);
   }
 
-  async function addToStudio(ids: string[]) {
+  async function runLibraryAction(row: Row, actionId: string) {
+    if (actionBusy) return;
+    setActionBusy(actionId);
+    setError("");
+    setStatus("");
+    setLastJob("");
+    setLastUndoable(false);
     try {
       await waitForBackground();
-      const audio = catalog.rows.some(row => ids.includes(row.id) && isAudio(row.name)) || (selected && ids.includes(selected.id) && isAudio(selected.name));
-      if (audio) {
-        if (ids.length !== 1) throw Error("Add audio to Studio one clip at a time.");
-        onAddAudio(ids[0]);
-      } else onAdd(ids);
-    }
-    catch(reason) {setError(String(reason));}
-    finally {foreground.current=false;}
+      const result = await invoke<ActionPreview>("action_preview", {
+        actionId, assetId: null, libraryId: row.id, platform: null, title: null, description: null, tags: null,
+      });
+      if (result.projectState) setProjectState(result.projectState);
+      if (actionId === "asset_preview" && result.previewUrl) {
+        setPreview({ url: result.previewUrl, details: row.details ?? { durationUs: 0, width: 0, height: 0, videoCodec: "", audioCodec: null }, thumbnailAvailable: false });
+        setStatus(result.summary);
+        setRevision(n => n + 1);
+      } else {
+        setPending(result);
+      }
+    } catch (reason) { setError(String(reason)); }
+    finally { setActionBusy(""); foreground.current = false; }
+  }
+
+  async function confirmLibraryAction() {
+    if (!pending || actionBusy) return;
+    setActionBusy("confirm");
+    setError("");
+    try {
+      const result = await invoke<ActionConfirmResult>("action_confirm", { previewId: pending.previewId });
+      setProjectState(result.projectState);
+      setStatus(result.summary);
+      setLastJob(result.jobId);
+      setLastUndoable(result.undoable);
+      setPending(null);
+      setRevision(n => n + 1);
+    } catch (reason) { setError(String(reason)); }
+    finally { setActionBusy(""); foreground.current = false; }
+  }
+
+  async function undoLibraryAction() {
+    if (!lastJob || actionBusy) return;
+    setActionBusy("undo");
+    setError("");
+    try {
+      await invoke("assistant_undo_job", { jobId: lastJob });
+      setStatus("Undid the last Media Library action.");
+      setLastUndoable(false);
+      const state = await invoke<ProjectState>("project_state_get");
+      setProjectState(state);
+      setRevision(n => n + 1);
+    } catch (reason) { setError(String(reason)); }
+    finally { setActionBusy(""); }
   }
 
   function select(row: Row) {
@@ -256,17 +310,7 @@ export function MediaLibrary({visible, onAdd, onAddAudio}: {visible: boolean; on
     finally { foreground.current=false; setBusy(null); }
   }
 
-  async function openPreview() {
-    if (!selected) return;
-    setBusy("preview"); setPreview(null); setError(""); setStatus("");
-    try { await waitForBackground();
-      const item = await invoke<Preview>("library_preview", {id:selected.id});
-      setPreview(item);
-      setRevision(n => n + 1);
-      setStatus("Preview ready.");
-    } catch (reason) { setError(String(reason)); }
-    finally { foreground.current=false; setBusy(null); }
-  }
+
 
 
 
@@ -429,7 +473,7 @@ export function MediaLibrary({visible, onAdd, onAddAudio}: {visible: boolean; on
     {autoAnalyze && autoNotice && !analyzing && !busy && <button className="secondary" onClick={resumeAutomatic}>Retry automatic processing</button>}
     </div>
     {checked.length > 0 && <div className="library-actions library-selection">
-      <button className="primary" disabled={busy !== null} onClick={() => void addToStudio(checked)}>Add selected to Studio ({checked.length})</button>
+      <span className="muted">Use the action buttons on one card to send it to the shared action registry.</span>
       <button className="secondary" onClick={() => setChecked([])}>Clear selection</button>
       <details className="library-selection-menu"><summary>Selection actions</summary><div className="library-actions">
       <button className="secondary" disabled={busy !== null} onClick={() => void remove(checked)}>Remove selected from Library</button>
@@ -442,6 +486,26 @@ export function MediaLibrary({visible, onAdd, onAddAudio}: {visible: boolean; on
         <button className="secondary" disabled={busy !== null || !bulkTag.trim()}>Add tag</button>
       </form>
       </div></details>
+    </div>}
+    {projectState && <div className="panel asset-project-state" role="status">
+      <strong>Shared project: {projectState.name}</strong>
+      <span>{projectState.clips.length} clip(s) · {projectState.music.length} audio · logo {projectState.logo ? projectState.logo.name : "none"} · {projectState.overlays.length} overlay(s) · {projectState.captions.count} caption(s) · {projectState.outputs.length} output(s)</span>
+    </div>}
+    {lastJob && <div className="library-actions"><span className="muted">Action logged in Assistant ({lastJob.slice(0, 8)}).</span>
+      {lastUndoable && <button type="button" className="secondary" disabled={actionBusy !== ""} onClick={() => void undoLibraryAction()}>Undo last action</button>}
+    </div>}
+    {pending && <div className="panel asset-action-preview" role="dialog" aria-label="Action preview">
+      <h2>{pending.title}</h2>
+      <p>{pending.summary}</p>
+      <p className="muted">Inputs: {pending.inputs.join(" · ")}. Files: {pending.filesNote} {pending.estimate}</p>
+      {pending.warning && <p className="message error" role="alert">{pending.warning}</p>}
+      <p className="muted">Undo: {pending.undoable ? pending.undoNote : "This action cannot be undone."}</p>
+      <div className="library-actions">
+        <button type="button" className="primary" disabled={actionBusy !== "" || Boolean(pending.warning)} onClick={() => void confirmLibraryAction()}>
+          {actionBusy === "confirm" ? "Working…" : "Continue"}
+        </button>
+        <button type="button" className="secondary" disabled={actionBusy === "confirm"} onClick={() => setPending(null)}>Cancel</button>
+      </div>
     </div>}
     <div className={"library-grid"+(selected?" has-inspector":"")}>
       <div className="panel library-results">
@@ -461,6 +525,12 @@ export function MediaLibrary({visible, onAdd, onAddAudio}: {visible: boolean; on
               {row.label && <span>{row.name}</span>}
               <span>{!row.present ? "Unavailable" : row.details ? describe(row.details) : "Details pending"}</span></span>
             </button>
+            <div className="library-card-actions library-actions" role="group" aria-label={"Actions for " + row.name}>
+              {cardActions(row).map(([id, label]) => <button key={id} type="button"
+                className={id === "asset_send_music" || id === "asset_send_background" ? "primary" : "secondary"}
+                disabled={!row.present || busy !== null || actionBusy !== ""}
+                onClick={() => void runLibraryAction(row, id)}>{label}</button>)}
+            </div>
           </li>)}</ul> : <p>{catalog.folders.length ? "No videos match these filters." : "Add a folder to index videos from this device."}</p>}
         {(page > 0 || catalog.more) && <div className="library-actions">
           <button className="secondary" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous page</button>
@@ -481,8 +551,10 @@ export function MediaLibrary({visible, onAdd, onAddAudio}: {visible: boolean; on
         {preview && visible && <LibraryPreview key={preview.url} url={preview.url} name={selected.name} />}
         {(preview?.details || selected.details) && <p>{describe((preview?.details || selected.details)!)}</p>}
         <div className="library-actions">
-          {!isAudio(selected.name) && <button className="secondary" disabled={!selected.present || busy !== null} onClick={() => void openPreview()}>Preview</button>}
-          <button className="primary" disabled={!selected.present || busy !== null} onClick={() => void addToStudio([selected.id])}>Add to Studio</button>
+          {cardActions(selected).map(([id, label]) => <button key={id} type="button"
+            className={id === "asset_send_music" || id === "asset_send_background" ? "primary" : "secondary"}
+            disabled={!selected.present || busy !== null || actionBusy !== ""}
+            onClick={() => void runLibraryAction(selected, id)}>{label}</button>)}
           <button className="secondary" disabled={busy !== null} onClick={() => void relink()}>Relink original</button>
         </div>
         <details className="library-item-actions"><summary>More video actions</summary><div className="library-actions">

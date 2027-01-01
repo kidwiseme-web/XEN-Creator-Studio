@@ -34,14 +34,90 @@ pub(crate) struct Library {
     database: PathBuf,
     active: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     preview: Mutex<Option<Arc<Asset>>>,
+    audio_preview: Mutex<Option<(Uuid, PathBuf)>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct ActionTarget {
+    pub id: Uuid,
+    pub title: String,
+    pub name: String,
+    pub kind: String,
+    pub path: PathBuf,
 }
 
 impl Library {
+    pub(crate) fn action_target(&self, id: Uuid) -> Result<ActionTarget, String> {
+        let (path, _, _hold) = self.resolve(id)?;
+        let db = database(&self.database)?;
+        let row: Option<(String, String)> = db
+            .query_row(
+                "SELECT name,label FROM assets WHERE id=?1",
+                [id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(storage)?;
+        let (name, label) = row.ok_or("This Media Library item is no longer in the library.")?;
+        let kind = if super::audio::is_audio(&path) { "audio".to_string() } else { "video".to_string() };
+        let title = if label.trim().is_empty() { name.clone() } else { label };
+        Ok(ActionTarget { id, title, name, kind, path })
+    }
+
+    pub(crate) fn save_action_copy(
+        &self,
+        id: Uuid,
+        downloads: &Path,
+    ) -> Result<(PathBuf, u64), String> {
+        let target = self.action_target(id)?;
+        let folder = downloads.join("XEN Assets").join("media-library");
+        fs::create_dir_all(&folder).map_err(io_error)?;
+        let original = target
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .ok_or("This Media Library item has no valid filename.")?;
+        let stem = Path::new(original)
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("media");
+        let extension = Path::new(original)
+            .extension()
+            .and_then(|name| name.to_str())
+            .map(|ext| format!(".{ext}"))
+            .unwrap_or_default();
+        let mut destination = folder.join(original);
+        let mut number = 2;
+        while destination.exists() {
+            destination = folder.join(format!("{stem}-{number}{extension}"));
+            number += 1;
+        }
+        let bytes = fs::copy(&target.path, &destination).map_err(io_error)?;
+        let digest = |path: &Path| -> Result<[u8; 32], String> {
+            let mut file = File::open(path).map_err(io_error)?;
+            let mut hash = Sha256::new();
+            let mut buffer = [0u8; 64 * 1024];
+            loop {
+                let read = file.read(&mut buffer).map_err(io_error)?;
+                if read == 0 { break; }
+                hash.update(&buffer[..read]);
+            }
+            Ok(hash.finalize().into())
+        };
+        if digest(&target.path)? != digest(&destination)? {
+            let _ = fs::remove_file(&destination);
+            return Err("The saved copy did not match the original file.".into());
+        }
+        Ok((destination, bytes))
+    }
+
     pub(crate) fn new(root: &Path) -> Self {
         Self {
             database: root.join("media-library.sqlite3"),
             active: Arc::default(),
             preview: Mutex::new(None),
+            audio_preview: Mutex::new(None),
         }
     }
 
@@ -91,10 +167,27 @@ impl Library {
         Ok(id)
     }
 
-    pub(super) fn open_preview(&self, id: Uuid) -> Option<File> {
-        let preview = self.preview.lock().ok()?;
-        let asset = preview.as_ref().filter(|asset| asset.id == id)?;
-        File::open(&asset.preview).ok()
+    pub(super) fn open_preview(&self, id: Uuid) -> Option<(File, &'static str)> {
+        if let Ok(preview) = self.preview.lock() {
+            if let Some(asset) = preview.as_ref().filter(|asset| asset.id == id) {
+                if let Ok(file) = File::open(&asset.preview) {
+                    return Some((file, "video/mp4"));
+                }
+            }
+        }
+        let audio = self.audio_preview.lock().ok()?;
+        let (stored_id, path) = audio.as_ref().filter(|(stored, _)| *stored == id)?;
+        let _ = stored_id;
+        let file = File::open(path).ok()?;
+        let mime = match path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase).as_deref() {
+            Some("wav") => "audio/wav",
+            Some("mp3") => "audio/mpeg",
+            Some("flac") => "audio/flac",
+            Some("m4a") | Some("aac") => "audio/mp4",
+            Some("ogg") | Some("opus") => "audio/ogg",
+            _ => "application/octet-stream",
+        };
+        Some((file, mime))
     }
 
     pub(super) fn resolve(&self, id: Uuid) -> Result<(PathBuf, FileIdentity, File), String> {
@@ -1378,6 +1471,7 @@ pub(crate) async fn library_analyze(
             database: path,
             active: operation.active.clone(),
             preview: Mutex::new(None),
+            audio_preview: Mutex::new(None),
         };
         let db = database(&catalog.database)?;
         let mut result = AnalysisProgress {
@@ -1527,9 +1621,9 @@ fn valid_thumbnail(data: &[u8]) -> bool {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Preview {
-    url: String,
-    details: media::Media,
-    thumbnail_available: bool,
+    pub(crate) url: String,
+    pub(crate) details: media::Media,
+    pub(crate) thumbnail_available: bool,
 }
 
 #[tauri::command]
@@ -1539,6 +1633,15 @@ pub(crate) async fn library_preview(
     library: State<'_, Library>,
     studio: State<'_, Studio>,
 ) -> Result<Preview, String> {
+    prepare_preview(id, &app, &library, &studio).await
+}
+
+pub(crate) async fn prepare_preview(
+    id: Uuid,
+    app: &AppState,
+    library: &Library,
+    studio: &Studio,
+) -> Result<Preview, String> {
     require_sequence_worker()?;
     let worker = app.begin_work()?;
     let operation = library.begin()?;
@@ -1547,6 +1650,28 @@ pub(crate) async fn library_preview(
     let cancel = operation.cancel.clone();
     let identity_stamp = stamp(&identity)?;
     let database_path = library.database.clone();
+    if super::audio::is_audio(&path) {
+        let bytes = std::fs::metadata(&path).map_err(|_| "Could not measure the audio file.")?.len();
+        let metadata = super::audio::library_metadata(&path, bytes, &cancel)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("Preview cancelled.".into());
+        }
+        {
+            let db = database(&database_path)?;
+            let key = id.to_string();
+            let details = serde_json::to_string(&metadata).map_err(|_| "Could not record preview details.")?;
+            db.execute("UPDATE assets SET details=?2 WHERE id=?1 AND stamp=?3", params![key, details, identity_stamp]).map_err(storage)?;
+        }
+        drop(hold);
+        let thumbnail_available = {
+            let db = database(&database_path)?;
+            has_thumbnail(&db, &id.to_string(), &identity_stamp)?
+        };
+        *library.preview.lock().map_err(|_| "Library preview state is unavailable.")? = None;
+        *library.audio_preview.lock().map_err(|_| "Library preview state is unavailable.")? = Some((id, path));
+        let _ = worker;
+        return Ok(Preview { url: format!("http://xen-preview.localhost/{id}"), details: metadata, thumbnail_available });
+    }
     let (asset, thumbnail_available) = tauri::async_runtime::spawn_blocking(move || {
         let _worker = worker;
         let _hold = hold;
@@ -1580,12 +1705,18 @@ pub(crate) async fn library_preview(
         .preview
         .lock()
         .map_err(|_| "Library preview state is unavailable.")? = Some(Arc::new(asset));
+    if let Ok(mut audio) = library.audio_preview.lock() {
+        *audio = None;
+    }
     Ok(response)
 }
 
 #[tauri::command]
 pub(crate) fn library_clear_preview(library: State<'_, Library>) {
     if let Ok(mut preview) = library.preview.lock() {
+        *preview = None;
+    }
+    if let Ok(mut preview) = library.audio_preview.lock() {
         *preview = None;
     }
 }
@@ -1669,7 +1800,7 @@ pub(crate) async fn library_duplicates(
     let path = library.database.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _worker = worker;
-        let catalog = Library { database: path, active: operation.active.clone(), preview: Mutex::new(None) };
+        let catalog = Library { database: path, active: operation.active.clone(), preview: Mutex::new(None), audio_preview: Mutex::new(None) };
         let (_, reference_identity, file) = catalog.resolve(id)?;
         let size = file.metadata().map_err(io_error)?.len();
         if size == 0 || size > MAX_FILE_BYTES { return Err("Exact comparison supports files up to 64 MiB.".into()); }
@@ -2675,6 +2806,7 @@ fn mission024_register_audio_desktop_fixture() {
         database: path,
         active: Arc::new(Mutex::new(None)),
         preview: Mutex::new(None),
+        audio_preview: Mutex::new(None),
     };
     assert_eq!(name, "Narration Tone.wav");
     assert_eq!(

@@ -41,6 +41,23 @@ pub(crate) enum OverlayRole {
     TitleBackground,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum OverlayPosition {
+    Full,
+    Center,
+    TopLeft,
+    Top,
+    TopRight,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+impl Default for OverlayPosition {
+    fn default() -> Self { Self::Full }
+}
+
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Overlay {
@@ -51,10 +68,19 @@ pub(crate) struct Overlay {
     pub role: OverlayRole,
     #[serde(default = "default_overlay_opacity")]
     pub opacity: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_ms: Option<u32>,
+    #[serde(default)]
+    pub position: OverlayPosition,
+    #[serde(default = "default_overlay_enabled")]
+    pub enabled: bool,
 }
 
 fn default_overlay_role() -> OverlayRole { OverlayRole::Overlay }
 fn default_overlay_opacity() -> u8 { 100 }
+fn default_overlay_enabled() -> bool { true }
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -287,6 +313,7 @@ pub(super) fn validate_project(project: &Project) -> Result<(), String> {
                 || !overlay_ids.insert(overlay.id)
                 || !safe_name(&overlay.name)
                 || overlay.opacity > 100
+                || !redact::valid_time(overlay.start_ms, overlay.end_ms)
         })
     {
         return Err("The project contains an invalid overlay image.".into());

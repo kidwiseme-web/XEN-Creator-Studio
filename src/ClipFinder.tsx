@@ -352,7 +352,7 @@ export function ClipFinder({ busy, hasEditor, projectName, sourceName, durationM
 
   return <details ref={panelRef} className="panel studio-caption clip-finder">
     <summary>Clip finder</summary>
-    <p>Mark highlight ranges in this video. Each range exports as its own MP4 in the formats you pick. The clips use the picture and sound of the selected clip only; captions, music, text and logo overlays are not added.</p>
+    <p>Mark highlight ranges in this video. Each range exports as its own MP4 in the formats you pick. The clips use the picture and sound of the selected clip and burn in the shared Studio project overlays, logo and audio bed (music/SFX). Captions are not added.</p>
     <p className="muted">Source: <strong>{sourceName ?? "selected clip"}</strong>{sourceLimitMs > 0 ? " · length " + shortTime(sourceLimitMs) : ""}. {ranges.length} of {MAX_RANGES} ranges marked.</p>
     <div className="studio-caption-actions clip-finder-form">
       <label>Highlight name (optional)

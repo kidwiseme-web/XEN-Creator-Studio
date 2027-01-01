@@ -121,7 +121,7 @@ export function HighlightFinder({ busy, hasEditor, sourceName, clipStartMs, dura
 
   return <details className="panel studio-caption highlight-finder">
     <summary>Auto highlight finder</summary>
-    <p>XEN reads the local transcript of this clip and its audio energy, then finds the best moments that last 15 to 60 seconds. Accept a pick to add it to Clip finder. Everything runs on this PC; no cloud service is used.</p>
+    <p>XEN reads the local transcript of this clip and its audio energy, then finds the best moments that last 15 to 60 seconds. Accept a pick to add it to Clip finder, then export it with the shared Studio project overlays, logo and audio bed. Everything runs on this PC; no cloud service is used.</p>
     <p className="muted">Clip: <strong>{sourceName ?? "selected clip"}</strong>{durationMs > 0 ? " · length " + shortTime(durationMs) : ""}</p>
     <div className="studio-caption-actions clip-finder-form">
       <label>Keyword (optional)

@@ -481,7 +481,7 @@ export function StyledCaptions({ busy, hasEditor, sourceName, clipStartMs, durat
             {busy ? "Working…" : "Export captioned clip"}
           </button>
         </div>
-        <p className="muted">XEN asks for an output folder, burns the captions into one MP4 per chosen format and saves SRT and VTT subtitle files from the same cues. Existing files are never replaced; XEN adds a number to the name instead. The cues count: {cues.length}.</p>
+        <p className="muted">XEN asks for an output folder, burns the captions into one MP4 per chosen format with the shared Studio project overlays, logo and audio bed, and saves SRT and VTT subtitle files from the same cues. Existing files are never replaced; XEN adds a number to the name instead. The cues count: {cues.length}.</p>
       </>}
     {error && <p className="message error" role="alert">{error}</p>}
     {status && <p role="status">{status}</p>}

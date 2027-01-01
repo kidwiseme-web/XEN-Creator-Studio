@@ -20,6 +20,7 @@ import type { ProductionTemplate, TemplateId } from "./ProjectsWorkspace";
 import { AudioWorkspace, type AudioView, type AudioEdit, type Track } from "./AudioWorkspace";
 import { ImageCardEditor, type Card, type Slot, type CardSettings, type Composition } from "./ImageCardEditor";
 import { ThumbnailComposer, ThumbnailOutput, type Thumbnail } from "./ThumbnailTool";
+import { OverlayWorkspace, type OverlayLayer, type OverlayPatch } from "./OverlayWorkspace";
 
 
 type ReframePoint = { tMs: number; x: number; y: number };
@@ -70,6 +71,7 @@ type View = {
   captions: CaptionTrack | null;
   transitions: Transition[];
   title: Title | null;
+  overlays?: OverlayLayer[];
   logo: Logo | null;
   redactions: CleanupRegion[];
   crop: CleanupCrop | null;
@@ -90,7 +92,7 @@ export type StudioCommands = { newFromTemplate: (id: TemplateId) => void; newFro
 
 const empty: View = {
   clips: [], selectedClipId: null, sequenceDurationUs: 0, sequenceImportAvailable: false, clipLimit: 0, canExport: false, canUndo: false, canRedo: false, audio: null,
-  exportPreset: "h264Mp4", smartReframe: false, reframe: null, captions: null, transitions: [], title: null, logo: null, redactions: [], crop: null, projectName: "Untitled project", sourceName: null, hasLocation: false, dirty: false,
+  exportPreset: "h264Mp4", smartReframe: false, reframe: null, captions: null, transitions: [], title: null, overlays: [], logo: null, redactions: [], crop: null, projectName: "Untitled project", sourceName: null, hasLocation: false, dirty: false,
   media: null, trim: null, previewUrl: null, intro: null, outro: null, composition: null, recoveryNotice: null,
 };
 
@@ -123,7 +125,7 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
     name: string; clips: Array<{ id: string; name: string; durationUs: number }>;
     music: Array<{ id: string; name: string; track: string }>;
     logo: { id: string; name: string; role: string } | null;
-    overlays: Array<{ id: string; name: string; role: string }>;
+    overlays: Array<{ id: string; name: string; role: string; kind?: string | null; text?: string | null; asset?: string | null; startMs?: number | null; endMs?: number | null; position?: string | null; ordering?: number | null; enabled?: boolean | null; opacity?: number | null }>;
     captions: { count: number; title?: string | null };
     transcript: { segments: number; text: string };
     outputs: Array<{ action: string; title: string; path: string; at: number }>;
@@ -137,6 +139,7 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
     view.logo?.name ?? "",
     view.captions?.cues.length ?? 0,
     JSON.stringify(view.title ?? null),
+    JSON.stringify(view.overlays ?? []),
   ].join("|");
 
   useEffect(() => {
@@ -940,6 +943,34 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
     });
   }
 
+  async function overlayPick(role: "overlay" | "titleBackground") {
+    if (job !== null) return;
+    try {
+      const next = await invoke<View | null>("studio_overlay_pick", { role, operationId: null });
+      if (next) adopt(next, true);
+    } catch (reason) { setError(String(reason)); }
+  }
+  async function overlayEdit(id: string, patch: OverlayPatch) {
+    if (job !== null) return;
+    try {
+      adopt(await invoke<View>("studio_overlay_edit", { id, startMs: patch.startMs, endMs: patch.endMs, position: patch.position, opacity: patch.opacity, enabled: patch.enabled ?? null }), true);
+    } catch (reason) { setError(String(reason)); }
+  }
+  async function overlayToggle(id: string) {
+    if (job !== null) return;
+    try { adopt(await invoke<View>("studio_overlay_toggle", { id }), true); }
+    catch (reason) { setError(String(reason)); }
+  }
+  async function overlayMove(id: string, direction: "up" | "down") {
+    if (job !== null) return;
+    try { adopt(await invoke<View>("studio_overlay_move", { id, direction }), true); }
+    catch (reason) { setError(String(reason)); }
+  }
+  async function overlayRemove(id: string) {
+    if (job !== null) return;
+    try { adopt(await invoke<View>("studio_overlay_delete", { id }), true); }
+    catch (reason) { setError(String(reason)); }
+  }
   function editTitle(title: Title | null) {
     void changeTrim(async () => {
       await verifyDraft();
@@ -1106,7 +1137,7 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
           onChange={event => setSharedName(event.target.value)} /></label>
         <button type="button" className="secondary" disabled={sharedBusy || job !== null || !sharedName.trim()} onClick={() => void renameSharedProject()}>Rename project</button>
       </div>
-      <p>{sharedProject.clips.length} clip(s){sharedProject.clips.length > 0 ? " (" + sharedProject.clips.map(clip => clip.name).join(", ") + ")" : ""} · music/SFX: {sharedProject.music.length > 0 ? sharedProject.music.map(item => item.name + " [" + item.track + "]").join(", ") : "none"} · logo: {sharedProject.logo?.name ?? "none"} · overlays: {sharedProject.overlays.length > 0 ? sharedProject.overlays.map(item => item.name + " [" + item.role + "]").join(", ") : "none"} · captions: {sharedProject.captions.count} · transcript: {sharedProject.transcript.segments} segment(s) · outputs: {sharedProject.outputs.length}</p>
+      <p>{sharedProject.clips.length} clip(s){sharedProject.clips.length > 0 ? " (" + sharedProject.clips.map(clip => clip.name).join(", ") + ")" : ""} · music/SFX: {sharedProject.music.length > 0 ? sharedProject.music.map(item => item.name + " [" + item.track + "]").join(", ") : "none"} · logo: {sharedProject.logo?.name ?? "none"} · overlays: {sharedProject.overlays.length > 0 ? sharedProject.overlays.map(item => item.name + " [" + (item.kind ?? item.role) + (item.startMs != null || item.endMs != null ? " " + (item.startMs ?? 0) + "-" + (item.endMs ?? 0) + "ms" : "") + " " + (item.opacity ?? 100) + "%]").join(", ") : "none"} · captions: {sharedProject.captions.count} · transcript: {sharedProject.transcript.segments} segment(s) · outputs: {sharedProject.outputs.length}</p>
       {sharedProject.outputs.length > 0 && <p className="muted">Latest output: {sharedProject.outputs[sharedProject.outputs.length - 1].path}</p>}
     </div>}
     {hasClips && <details className="panel production-catalog">
@@ -1276,6 +1307,9 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
     {hasProject && view.sequenceImportAvailable &&
       <TitleWorkspace key={"title:" + JSON.stringify(view.title)} title={view.title} time={captionTime}
         duration={Math.floor((view.audio?.programSamples ?? 0) / 48)} busy={job !== null} edit={editTitle} />}
+    {hasProject && view.sequenceImportAvailable &&
+      <OverlayWorkspace overlays={view.overlays ?? []} busy={job !== null}
+        pick={overlayPick} edit={overlayEdit} toggle={overlayToggle} move={overlayMove} remove={overlayRemove} />}
     {hasProject && view.sequenceImportAvailable &&
       <LogoWorkspace key={"logo:" + JSON.stringify(view.logo)} logo={view.logo} busy={job !== null} pick={chooseLogo} edit={editLogo} />}
     {hasProject && view.sequenceImportAvailable &&

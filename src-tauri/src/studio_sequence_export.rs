@@ -446,6 +446,7 @@ impl Sequence {
             video_input = "[branded]".to_string();
         }
         for (index, (image, overlay, range)) in self.overlays.iter().enumerate() {
+            if !overlay.enabled { continue; }
             let input = count;
             count += 1;
             composition::append_card_input(&mut args, image);
@@ -453,12 +454,36 @@ impl Sequence {
             let enable = range.map_or_else(String::new, |(start, end)| {
                 crate::studio::redact::enable_expression(Some(start), Some(end))
             });
+            let margin_x = (dimensions.0 / 20).max(2);
+            let margin_y = (dimensions.1 / 20).max(2);
+            let (bound, x, y) = match overlay.position {
+                crate::studio::OverlayPosition::Full => (
+                    format!("{}:{}", dimensions.0, dimensions.1),
+                    "(W-w)/2".to_string(), "(H-h)/2".to_string(),
+                ),
+                crate::studio::OverlayPosition::Center => {
+                    let bound = (dimensions.0.min(dimensions.1) * 40 / 100).max(2);
+                    (format!("{bound}:{bound}"), "(W-w)/2".to_string(), "(H-h)/2".to_string())
+                }
+                position => {
+                    let bound = (dimensions.0.min(dimensions.1) * 25 / 100).max(2);
+                    let (x, y) = match position {
+                        crate::studio::OverlayPosition::TopLeft => (margin_x.to_string(), margin_y.to_string()),
+                        crate::studio::OverlayPosition::Top => ("(W-w)/2".to_string(), margin_y.to_string()),
+                        crate::studio::OverlayPosition::TopRight => (format!("W-w-{margin_x}"), margin_y.to_string()),
+                        crate::studio::OverlayPosition::BottomLeft => (margin_x.to_string(), format!("H-h-{margin_y}")),
+                        crate::studio::OverlayPosition::Bottom => ("(W-w)/2".to_string(), format!("H-h-{margin_y}")),
+                        crate::studio::OverlayPosition::BottomRight => (format!("W-w-{margin_x}"), format!("H-h-{margin_y}")),
+                        _ => unreachable!(),
+                    };
+                    (format!("{bound}:{bound}"), x, y)
+                }
+            };
             graph.push(format!(
-                "[{input}:v]scale={}:{}:force_original_aspect_ratio=decrease,format=rgba,colorchannelmixer=aa={opacity:.2}[ov{index}]",
-                dimensions.0, dimensions.1
+                "[{input}:v]scale={bound}:force_original_aspect_ratio=decrease,format=rgba,colorchannelmixer=aa={opacity:.2}[ov{index}]"
             ));
             graph.push(format!(
-                "{video_input}[ov{index}]overlay=x=(W-w)/2:y=(H-h)/2:eof_action=repeat{enable}[overlaid{index}]"
+                "{video_input}[ov{index}]overlay=x={x}:y={y}:eof_action=repeat{enable}[overlaid{index}]"
             ));
             video_input = format!("[overlaid{index}]");
         }

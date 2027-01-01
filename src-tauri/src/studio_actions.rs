@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
 pub(crate) const ASSET_PREVIEW: &str = "asset_preview";
@@ -18,6 +19,8 @@ pub(crate) const ASSET_SEND_TITLE_BACKGROUND: &str = "asset_send_title_backgroun
 pub(crate) const ASSET_SEND_BACKGROUND: &str = "asset_send_background";
 pub(crate) const ASSET_SEND_CLIP: &str = "asset_send_clip";
 pub(crate) const ASSET_SAVE_COPY: &str = "asset_save_copy";
+pub(crate) const ASSET_SHOW_IN_FOLDER: &str = "asset_show_in_folder";
+pub(crate) const POST_PUBLISH: &str = "post_publish";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,7 +71,18 @@ pub(crate) fn action_catalog() -> Vec<ActionSpec> {
         asset_spec(ASSET_SEND_TITLE_BACKGROUND, "Use asset as title background", "Add an image asset as a Studio title background image.", true, true),
         asset_spec(ASSET_SEND_BACKGROUND, "Use asset as background clip", "Insert a video asset as the first Studio clip.", true, true),
         asset_spec(ASSET_SEND_CLIP, "Add asset as clip", "Append a video asset as a Studio clip.", true, true),
-        asset_spec(ASSET_SAVE_COPY, "Save a copy of asset", "Copy an asset to Downloads/XEN Assets and verify its SHA-256.", true, true),
+        asset_spec(ASSET_SAVE_COPY, "Save a copy of asset", "Copy an asset or Media Library item to Downloads/XEN Assets and verify its SHA-256.", true, true),
+        asset_spec(ASSET_SHOW_IN_FOLDER, "Show in folder", "Reveal a Media Library file in File Explorer.", true, false),
+        ActionSpec {
+            id: POST_PUBLISH.into(),
+            title: "Publish post".into(),
+            description: "Publish a Post draft through a platform connector. If the connector is not built, the action says so and sends nothing.".into(),
+            group: "Post".into(),
+            inputs: vec![input("platform", "platform"), input("title", "title"), input("description", "description"), input("tags", "tags")],
+            outputs: vec!["publish job".into()],
+            can_preview: true,
+            can_undo: true,
+        },
         ActionSpec {
             id: "download".into(),
             title: "Download a link".into(),
@@ -161,6 +175,25 @@ pub(crate) struct ProjectRef {
     pub id: String,
     pub name: String,
     pub role: String,
+    pub kind: Option<String>,
+    pub text: Option<String>,
+    pub asset: Option<String>,
+    pub start_ms: Option<u32>,
+    pub end_ms: Option<u32>,
+    pub position: Option<String>,
+    pub ordering: Option<usize>,
+    pub enabled: Option<bool>,
+    pub opacity: Option<u8>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct ProjectPostDraft {
+    pub platform: String,
+    pub title: String,
+    pub description: String,
+    pub tags: String,
+    pub updated_at: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -198,13 +231,14 @@ pub(crate) struct ProjectState {
     pub captions: ProjectCaptions,
     pub transcript: ProjectTranscript,
     pub outputs: Vec<ProjectOutput>,
+    pub post_drafts: Vec<ProjectPostDraft>,
     pub updated_at: u64,
 }
 
 impl Default for ProjectState {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             name: String::new(),
             clips: Vec::new(),
             music: Vec::new(),
@@ -213,6 +247,7 @@ impl Default for ProjectState {
             captions: ProjectCaptions::default(),
             transcript: ProjectTranscript::default(),
             outputs: Vec::new(),
+            post_drafts: Vec::new(),
             updated_at: 0,
         }
     }
@@ -259,7 +294,7 @@ pub(crate) fn project_state(app: &AppHandle, studio: &Studio) -> Result<ProjectS
     let stored = load_stored(app);
     let name = if stored.name.trim().is_empty() { snapshot.project_name.clone() } else { stored.name.clone() };
     let state = ProjectState {
-        schema_version: 1,
+        schema_version: 2,
         name,
         clips: snapshot.clips.iter().map(|clip| ProjectClip {
             id: clip.id.to_string(), name: clip.name.clone(), duration_us: clip.duration_us,
@@ -268,14 +303,37 @@ pub(crate) fn project_state(app: &AppHandle, studio: &Studio) -> Result<ProjectS
             id: audio.id.to_string(), name: audio.name.clone(), track: track_name(audio.track).into(),
             at: audio.at, end: audio.end,
         }).collect(),
-        logo: snapshot.logo.as_ref().map(|name| ProjectRef { id: "studio-logo".into(), name: name.clone(), role: "logo".into() }),
+        logo: snapshot.logo.as_ref().map(|name| ProjectRef {
+            id: "studio-logo".into(), name: name.clone(), role: "logo".into(),
+            kind: Some("logo".into()), text: None, asset: Some(name.clone()),
+            start_ms: None, end_ms: None, position: None, ordering: None, enabled: Some(true), opacity: None,
+        }),
         overlays: snapshot.overlays.iter().map(|overlay| ProjectRef {
             id: overlay.id.to_string(), name: overlay.name.clone(),
             role: match overlay.role { OverlayRole::TitleBackground => "titleBackground".into(), OverlayRole::Overlay => "overlay".into() },
+            kind: Some(overlay.kind.clone()),
+            text: overlay.text.clone(),
+            asset: overlay.asset.clone(),
+            start_ms: overlay.start_ms,
+            end_ms: overlay.end_ms,
+            position: Some(match overlay.position {
+                crate::studio::OverlayPosition::Full => "full",
+                crate::studio::OverlayPosition::Center => "center",
+                crate::studio::OverlayPosition::TopLeft => "topLeft",
+                crate::studio::OverlayPosition::Top => "top",
+                crate::studio::OverlayPosition::TopRight => "topRight",
+                crate::studio::OverlayPosition::BottomLeft => "bottomLeft",
+                crate::studio::OverlayPosition::Bottom => "bottom",
+                crate::studio::OverlayPosition::BottomRight => "bottomRight",
+            }.into()),
+            ordering: Some(overlay.ordering),
+            enabled: Some(overlay.enabled),
+            opacity: Some(overlay.opacity),
         }).collect(),
         captions: ProjectCaptions { count: snapshot.captions, title: snapshot.title.clone() },
         transcript: stored.transcript,
         outputs: stored.outputs,
+        post_drafts: stored.post_drafts,
         updated_at: now_ms(),
     };
     if let Ok(path) = state_path(app) {
@@ -288,6 +346,63 @@ pub(crate) fn project_state(app: &AppHandle, studio: &Studio) -> Result<ProjectS
 
 #[tauri::command]
 pub(crate) fn project_state_get(app: AppHandle, studio: State<'_, Studio>) -> Result<ProjectState, String> {
+    project_state(&app, &studio)
+}
+
+pub(crate) const POST_PLATFORMS: [&str; 8] = ["youtube", "tiktok", "instagram", "facebook", "threads", "x", "snapchat", "linkedin"];
+
+fn platform_name(platform: &str) -> Option<&'static str> {
+    match platform {
+        "youtube" => Some("YouTube"),
+        "tiktok" => Some("TikTok"),
+        "instagram" => Some("Instagram"),
+        "facebook" => Some("Facebook"),
+        "threads" => Some("Threads"),
+        "x" => Some("X"),
+        "snapchat" => Some("Snapchat"),
+        "linkedin" => Some("LinkedIn"),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+pub(crate) fn post_drafts_get(app: AppHandle, studio: State<'_, Studio>) -> Result<ProjectState, String> {
+    project_state(&app, &studio)
+}
+
+#[tauri::command]
+pub(crate) fn post_draft_save(
+    platform: String,
+    title: String,
+    description: String,
+    tags: String,
+    app: AppHandle,
+    studio: State<'_, Studio>,
+) -> Result<ProjectState, String> {
+    let Some(name) = platform_name(&platform) else {
+        return Err("Post drafts support YouTube, TikTok, Instagram and Facebook.".into());
+    };
+    let _ = name;
+    let title: String = title.trim().chars().take(100).collect();
+    let description: String = description.chars().take(63206).collect();
+    let tags: String = tags.chars().take(2000).collect();
+    let mut stored = load_stored(&app);
+    if let Some(draft) = stored.post_drafts.iter_mut().find(|draft| draft.platform == platform) {
+        draft.title = title;
+        draft.description = description;
+        draft.tags = tags;
+        draft.updated_at = now_ms();
+    } else {
+        stored.post_drafts.push(ProjectPostDraft {
+            platform,
+            title,
+            description,
+            tags,
+            updated_at: now_ms(),
+        });
+    }
+    stored.updated_at = now_ms();
+    save_stored(&app, &stored)?;
     project_state(&app, &studio)
 }
 
@@ -347,6 +462,7 @@ pub(crate) struct ActionPreview {
     pub undoable: bool,
     pub undo_note: String,
     pub warning: String,
+    pub preview_url: Option<String>,
     pub project_state: ProjectState,
 }
 
@@ -355,7 +471,18 @@ pub(crate) struct ActionPreview {
 struct PendingAction {
     id: String,
     action: String,
+    #[serde(default)]
     asset_id: String,
+    #[serde(default)]
+    library_id: Option<String>,
+    #[serde(default)]
+    platform: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    tags: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -382,6 +509,8 @@ fn action_title(action: &str) -> Result<&'static str, String> {
         ASSET_SEND_BACKGROUND => Ok("Use asset as background clip"),
         ASSET_SEND_CLIP => Ok("Add asset as clip"),
         ASSET_SAVE_COPY => Ok("Save a copy of asset"),
+        ASSET_SHOW_IN_FOLDER => Ok("Show in folder"),
+        POST_PUBLISH => Ok("Publish post"),
         _ => Err(format!("Unknown action \"{action}\".")),
     }
 }
@@ -455,6 +584,196 @@ pub(crate) fn describe_asset_action(asset: &Asset, action: &str, studio: &Studio
         undoable,
         undo_note,
         warning,
+        preview_url: None,
+        project_state: ProjectState::default(),
+    })
+}
+
+fn library_target(app: &AppHandle, id: &str) -> Result<crate::studio::library::ActionTarget, String> {
+    let uuid = Uuid::parse_str(id).map_err(|_| "The Media Library item id is invalid.")?;
+    let library = app.state::<crate::studio::library::Library>();
+    library.action_target(uuid)
+}
+
+fn describe_library_action(
+    app: &AppHandle,
+    target: &crate::studio::library::ActionTarget,
+    action: &str,
+    studio: &Studio,
+) -> Result<ActionPreview, String> {
+    let title = action_title(action)?;
+    let kind = target.kind.as_str();
+    let (summary, outputs, output_folder, undoable, undo_note) = match action {
+        ASSET_PREVIEW => (
+            format!("Play or show {} from the Media Library.", target.title),
+            Vec::new(), String::new(), false,
+            "Previewing does not change any files or the project.".into(),
+        ),
+        ASSET_ADD_TO_PROJECT => match kind {
+            "audio" => (format!("Add {} to the shared Studio project on the Music track.", target.title), Vec::new(), "Studio project".into(), true, "Undo removes the audio clip this action adds.".into()),
+            "video" => (format!("Add {} to the shared Studio project as a clip.", target.title), Vec::new(), "Studio project".into(), true, "Undo removes the clip this action adds.".into()),
+            _ => return Err("This Media Library item cannot be added to a Studio project.".into()),
+        },
+        ASSET_SEND_MUSIC => {
+            if kind != "audio" { return Err("This Media Library item is not audio. Choose an audio item to use as music.".into()); }
+            (format!("Add {} to the Studio project on the Music track at the start of the timeline.", target.title), Vec::new(), "Studio project".into(), true, "Undo removes the music clip this action adds.".into())
+        }
+        ASSET_SEND_SFX => {
+            if kind != "audio" { return Err("This Media Library item is not audio. Choose an audio item to use as SFX.".into()); }
+            (format!("Add {} to the Studio project on the Effects track at the start of the timeline.", target.title), Vec::new(), "Studio project".into(), true, "Undo removes the SFX clip this action adds.".into())
+        }
+        ASSET_SEND_LOGO => {
+            if kind != "image" { return Err("This Media Library item is not an image. Choose an image to use as a logo.".into()); }
+            (format!("Set {} as the Studio watermark/logo overlay.", target.title), Vec::new(), "Studio project".into(), true, "Undo restores the previous logo setting.".into())
+        }
+        ASSET_SEND_OVERLAY => {
+            if kind != "image" { return Err("This Media Library item is not an image. Choose an image to use as an overlay.".into()); }
+            (format!("Add {} as an overlay over the Studio video.", target.title), Vec::new(), "Studio project".into(), true, "Undo removes the overlay image this action adds.".into())
+        }
+        ASSET_SEND_BACKGROUND => {
+            if kind != "video" { return Err("This Media Library item is not a video. Choose a video to use as a background clip.".into()); }
+            (format!("Insert {} as the first clip in the Studio project.", target.title), Vec::new(), "Studio project".into(), true, "Undo removes the background clip this action adds.".into())
+        }
+        ASSET_SEND_CLIP => {
+            if kind != "video" { return Err("This Media Library item is not a video. Choose a video to add as a clip.".into()); }
+            (format!("Append {} as a new clip in the Studio project.", target.title), Vec::new(), "Studio project".into(), true, "Undo removes the clip this action adds.".into())
+        }
+        ASSET_SAVE_COPY => {
+            let file = target.path.file_name().and_then(|name| name.to_str()).unwrap_or("media");
+            (format!("Copy {} to Downloads/XEN Assets/media-library/{} and verify its SHA-256.", target.title, file), vec![format!("Downloads/XEN Assets/media-library/{file}")], "Downloads/XEN Assets/media-library".into(), true, "Undo removes the saved copy this job creates. Other files in the folder stay.".into())
+        }
+        ASSET_SHOW_IN_FOLDER => (
+            format!("Show {} in File Explorer.", target.title),
+            Vec::new(), String::new(), false,
+            "Showing a file does not change it or the project.".into(),
+        ),
+        _ => return Err(format!("Unknown Media Library action \"{action}\".")),
+    };
+    let _ = (app, studio);
+    let is_copy = action == ASSET_SAVE_COPY;
+    Ok(ActionPreview {
+        preview_id: String::new(),
+        action: action.into(),
+        title: title.into(),
+        summary,
+        inputs: vec![target.title.clone(), target.id.to_string()],
+        output_folder,
+        outputs,
+        output_count: if is_copy { 1 } else { 0 },
+        files_note: if is_copy { "1 file. Copies the item to Downloads/XEN Assets and verifies SHA-256.".into() } else { "0 files. This changes the Studio project only.".into() },
+        estimate: if is_copy { "Copies 1 file. Existing files are kept; a numbered name is used if needed.".into() } else { "No files are written.".into() },
+        undoable,
+        undo_note,
+        warning: String::new(),
+        preview_url: None,
+        project_state: ProjectState::default(),
+    })
+}
+
+fn dispatch_library_action(
+    app: &AppHandle,
+    studio: &Studio,
+    action: &str,
+    target: &crate::studio::library::ActionTarget,
+) -> Result<ActionOutcome, String> {
+    let kind = target.kind.as_str();
+    match action {
+        ASSET_PREVIEW => Ok(outcome(format!("Preview ready for {}.", target.title), Vec::new(), None, false, "Preview only.")),
+        ASSET_SAVE_COPY => {
+            let downloads = app.path().download_dir().map_err(|_| "The Downloads folder is unavailable.")?;
+            let library = app.state::<crate::studio::library::Library>();
+            let (path, bytes) = library.save_action_copy(target.id, &downloads)?;
+            let note = "Undo removes the saved copy this job creates. Other files in the folder stay.";
+            let token = save_undo(app, vec![UndoOp::RemoveFile { path: path.to_string_lossy().into_owned() }], note)?;
+            Ok(outcome(format!("Saved a verified copy of {} to {} ({} bytes).", target.title, path.display(), bytes), vec![path.to_string_lossy().into_owned()], Some(token), true, note))
+        }
+        ASSET_SHOW_IN_FOLDER => {
+            let canonical = dunce::canonicalize(&target.path).map_err(|_| "This Media Library file was moved or removed.")?;
+            app.opener().reveal_item_in_dir(dunce::simplified(&canonical))
+                .map_err(|error| format!("Windows could not show the file. {error}"))?;
+            Ok(outcome(format!("Showed {} in File Explorer.", target.title), Vec::new(), None, false, "Showing a file does not change it or the project."))
+        }
+        ASSET_ADD_TO_PROJECT | ASSET_SEND_MUSIC | ASSET_SEND_SFX | ASSET_SEND_LOGO | ASSET_SEND_OVERLAY | ASSET_SEND_BACKGROUND | ASSET_SEND_CLIP => {
+            let resolved = if action == ASSET_ADD_TO_PROJECT {
+                match kind {
+                    "audio" => ASSET_SEND_MUSIC,
+                    "image" => ASSET_SEND_OVERLAY,
+                    "video" => ASSET_SEND_CLIP,
+                    _ => return Err("This Media Library item cannot be added to a Studio project.".into()),
+                }
+            } else { route_asset_action(action, kind)? };
+            let path = target.path.as_path();
+            match resolved {
+                ASSET_SEND_MUSIC | ASSET_SEND_SFX => {
+                    if kind != "audio" { return Err("This Media Library item is not audio.".into()); }
+                    let is_music = resolved == ASSET_SEND_MUSIC;
+                    let id = studio.action_add_audio_asset(path, if is_music { audio::Track::Music } else { audio::Track::Effects })?;
+                    let note = if is_music { "Undo removes the music clip this action adds." } else { "Undo removes the SFX clip this action adds." };
+                    let token = save_undo(app, vec![UndoOp::RemoveAudio { id }], note)?;
+                    Ok(outcome(format!("Added {} to Studio as {}.", target.title, if is_music { "music" } else { "SFX" }), Vec::new(), Some(token), true, note))
+                }
+                ASSET_SEND_LOGO => {
+                    if kind != "image" { return Err("This Media Library item is not an image.".into()); }
+                    let previous = studio.action_add_logo_asset(path)?;
+                    let note = "Undo restores the previous Studio logo setting.";
+                    let token = save_undo(app, vec![UndoOp::RestoreLogo { logo: previous }], note)?;
+                    Ok(outcome(format!("Set {} as the Studio logo.", target.title), Vec::new(), Some(token), true, note))
+                }
+                ASSET_SEND_OVERLAY => {
+                    if kind != "image" { return Err("This Media Library item is not an image.".into()); }
+                    let id = studio.action_add_overlay_asset(path, OverlayRole::Overlay)?;
+                    let note = "Undo removes the overlay image this action adds.";
+                    let token = save_undo(app, vec![UndoOp::RemoveOverlay { id }], note)?;
+                    Ok(outcome(format!("Added {} to Studio as an overlay image.", target.title), Vec::new(), Some(token), true, note))
+                }
+                ASSET_SEND_BACKGROUND | ASSET_SEND_CLIP => {
+                    if kind != "video" { return Err("This Media Library item is not a video.".into()); }
+                    let at_start = resolved == ASSET_SEND_BACKGROUND;
+                    let id = studio.action_add_video_asset(path, at_start)?;
+                    let note = if at_start { "Undo removes the background clip this action adds." } else { "Undo removes the clip this action adds." };
+                    let token = save_undo(app, vec![UndoOp::RemoveClip { id }], note)?;
+                    Ok(outcome(format!("{} {} in Studio.", if at_start { "Inserted" } else { "Appended" }, target.title), Vec::new(), Some(token), true, note))
+                }
+                _ => Err(format!("Unknown Media Library action \"{action}\".")),
+            }
+        }
+        _ => Err(format!("Unknown Media Library action \"{action}\".")),
+    }
+}
+
+fn describe_post_publish(
+    platform: &str,
+    title: Option<&str>,
+    description: Option<&str>,
+    tags: Option<&str>,
+) -> Result<ActionPreview, String> {
+    let Some(name) = platform_name(platform) else {
+        return Err("Publishing supports YouTube, TikTok, Instagram and Facebook.".into());
+    };
+    let title_text = title.unwrap_or("").trim();
+    let description_text = description.unwrap_or("").trim();
+    let tags_text = tags.unwrap_or("").trim();
+    if title_text.is_empty() && description_text.is_empty() && tags_text.is_empty() {
+        return Err(format!("Write a title, description or tags in the {name} draft before publishing."));
+    }
+    let warning = format!(
+        "The {name} connector is not built in XEN yet. XEN cannot publish to {name} and will send no request. Use the draft text with the {name} upload page."
+    );
+    Ok(ActionPreview {
+        preview_id: String::new(),
+        action: POST_PUBLISH.into(),
+        title: "Publish post".into(),
+        summary: format!("Publish the {name} draft: {} | {} | {}", if title_text.is_empty() { "(no title)" } else { title_text }, description_text, tags_text),
+        inputs: vec![name.into(), title_text.into(), description_text.into(), tags_text.into()],
+        output_folder: String::new(),
+        outputs: Vec::new(),
+        output_count: 0,
+        files_note: "0 files. Nothing is sent while the platform connector is not built.".into(),
+        estimate: "No network request will be sent.".into(),
+        undoable: false,
+        undo_note: "No publish job runs, so there is nothing to undo.".into(),
+        warning,
+        preview_url: None,
         project_state: ProjectState::default(),
     })
 }
@@ -475,6 +794,7 @@ enum UndoOp {
     RemoveOverlay { id: Uuid },
     RemoveClip { id: Uuid },
     RestoreLogo { logo: Option<logo::Logo> },
+    RemoveFile { path: String },
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -513,6 +833,16 @@ pub(crate) fn undo_action(app: &AppHandle, token: &str) -> Result<String, String
             UndoOp::RemoveOverlay { id } => { studio.action_remove_overlay(*id)?; removed += 1; }
             UndoOp::RemoveClip { id } => { studio.action_remove_clip(*id)?; removed += 1; }
             UndoOp::RestoreLogo { logo } => { studio.action_restore_logo(logo.clone())?; removed += 1; }
+            UndoOp::RemoveFile { path } => {
+                let downloads = app.path().download_dir().map_err(|_| "The Downloads folder is unavailable.")?;
+                let allowed = downloads.join("XEN Assets");
+                let canonical = dunce::canonicalize(path).map_err(|_| "The saved copy was moved or removed.")?;
+                if !canonical.starts_with(dunce::canonicalize(&allowed).unwrap_or(allowed)) || !canonical.is_file() {
+                    return Err("For safety, undo only removes files saved to Downloads/XEN Assets.".into());
+                }
+                fs::remove_file(&canonical).map_err(|_| "XEN could not remove the saved copy.")?;
+                removed += 1;
+            }
         }
     }
     let _ = fs::remove_file(path);
@@ -606,9 +936,62 @@ fn pending_dir(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-pub(crate) fn action_preview(action_id: String, asset_id: String, app: AppHandle, studio: State<'_, Studio>) -> Result<ActionPreview, String> {
-    let asset = asset_library::resolve_asset(&app, &asset_id)?;
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn action_preview(
+    action_id: String,
+    asset_id: Option<String>,
+    library_id: Option<String>,
+    platform: Option<String>,
+    title: Option<String>,
+    description: Option<String>,
+    tags: Option<String>,
+    app: AppHandle,
+    studio: State<'_, Studio>,
+) -> Result<ActionPreview, String> {
+    if action_id == POST_PUBLISH {
+        let platform = platform.unwrap_or_default();
+        let mut preview = describe_post_publish(&platform, title.as_deref(), description.as_deref(), tags.as_deref())?;
+        preview.project_state = project_state(&app, &studio)?;
+        let id = Uuid::new_v4().to_string();
+        let pending = PendingAction {
+            id: id.clone(), action: action_id.clone(), asset_id: String::new(), library_id: None,
+            platform: Some(platform), title, description, tags,
+        };
+        let bytes = serde_json::to_vec_pretty(&pending).map_err(|_| "XEN could not save the action preview.")?;
+        fs::write(pending_dir(&app)?.join(format!("{id}.json")), bytes).map_err(|_| "XEN could not save the action preview.".to_string())?;
+        preview.preview_id = id;
+        return Ok(preview);
+    }
+    if let Some(target_id) = library_id.filter(|value| !value.is_empty()) {
+        let target = library_target(&app, &target_id)?;
+        let mut preview = describe_library_action(&app, &target, &action_id, &studio)?;
+        if action_id == ASSET_PREVIEW {
+            let uuid = Uuid::parse_str(&target_id).map_err(|_| "The Media Library item id is invalid.")?;
+            let state_app = app.state::<crate::AppState>();
+            let library = app.state::<crate::studio::library::Library>();
+            let studio_state = app.state::<Studio>();
+            let ready = crate::studio::library::prepare_preview(uuid, state_app.inner(), library.inner(), studio_state.inner()).await?;
+            preview.preview_url = Some(ready.url);
+            preview.summary = format!("Preview ready for {}.", target.title);
+        } else if !matches!(action_id.as_str(), ASSET_SAVE_COPY | ASSET_SHOW_IN_FOLDER) {
+            let snapshot = studio.action_snapshot()?;
+            if snapshot.clips.is_empty() {
+                preview.warning = "Import a video in Studio first. This action needs an open Studio project.".into();
+            }
+        }
+        preview.project_state = project_state(&app, &studio)?;
+        let id = Uuid::new_v4().to_string();
+        let pending = PendingAction { id: id.clone(), action: action_id, asset_id: String::new(), library_id: Some(target_id), platform: None, title: None, description: None, tags: None };
+        let bytes = serde_json::to_vec_pretty(&pending).map_err(|_| "XEN could not save the action preview.")?;
+        fs::write(pending_dir(&app)?.join(format!("{id}.json")), bytes).map_err(|_| "XEN could not save the action preview.".to_string())?;
+        preview.preview_id = id;
+        return Ok(preview);
+    }
+    let asset = asset_library::resolve_asset(&app, &asset_id.unwrap_or_default())?;
     let mut preview = describe_asset_action(&asset, &action_id, &studio)?;
+    if action_id == ASSET_PREVIEW {
+        preview.preview_url = Some(format!("http://xen-preview.localhost/assets/{}", asset.id));
+    }
     if action_id != ASSET_PREVIEW && action_id != ASSET_SAVE_COPY {
         let snapshot = studio.action_snapshot()?;
         if snapshot.clips.is_empty() {
@@ -617,7 +1000,7 @@ pub(crate) fn action_preview(action_id: String, asset_id: String, app: AppHandle
     }
     preview.project_state = project_state(&app, &studio)?;
     let id = Uuid::new_v4().to_string();
-    let pending = PendingAction { id: id.clone(), action: action_id, asset_id: asset.id };
+    let pending = PendingAction { id: id.clone(), action: action_id, asset_id: asset.id, library_id: None, platform: None, title: None, description: None, tags: None };
     let bytes = serde_json::to_vec_pretty(&pending).map_err(|_| "XEN could not save the action preview.")?;
     fs::write(pending_dir(&app)?.join(format!("{id}.json")), bytes).map_err(|_| "XEN could not save the action preview.".to_string())?;
     preview.preview_id = id;
@@ -634,15 +1017,37 @@ pub(crate) fn action_confirm(preview_id: String, app: AppHandle) -> Result<Actio
     let _ = fs::remove_file(&path);
     let pending: PendingAction = serde_json::from_slice(&bytes).map_err(|_| "The action preview could not be read.")?;
     let studio = app.state::<Studio>();
-    let asset = asset_library::resolve_asset(&app, &pending.asset_id)?;
-    let preview = describe_asset_action(&asset, &pending.action, &studio)?;
-    if !preview.warning.is_empty() && pending.action != ASSET_PREVIEW && pending.action != ASSET_SAVE_COPY {
-        let snapshot = studio.action_snapshot()?;
-        if snapshot.clips.is_empty() {
+    if pending.action == POST_PUBLISH {
+        let platform = pending.platform.as_deref().unwrap_or_default();
+        let preview = describe_post_publish(platform, pending.title.as_deref(), pending.description.as_deref(), pending.tags.as_deref())?;
+        if !preview.warning.is_empty() {
             return Err(preview.warning);
         }
+        return Err("The platform connector is not built. XEN sent no request.".into());
     }
-    let result = dispatch_asset(&app, &studio, &pending.action, &pending.asset_id)?;
+    let (preview, result) = if let Some(target_id) = pending.library_id.as_deref().filter(|value| !value.is_empty()) {
+        let target = library_target(&app, target_id)?;
+        let preview = describe_library_action(&app, &target, &pending.action, &studio)?;
+        if !preview.warning.is_empty() {
+            let snapshot = studio.action_snapshot()?;
+            if snapshot.clips.is_empty() {
+                return Err(preview.warning);
+            }
+        }
+        let result = dispatch_library_action(&app, &studio, &pending.action, &target)?;
+        (preview, result)
+    } else {
+        let asset = asset_library::resolve_asset(&app, &pending.asset_id)?;
+        let preview = describe_asset_action(&asset, &pending.action, &studio)?;
+        if !preview.warning.is_empty() && pending.action != ASSET_PREVIEW && pending.action != ASSET_SAVE_COPY {
+            let snapshot = studio.action_snapshot()?;
+            if snapshot.clips.is_empty() {
+                return Err(preview.warning);
+            }
+        }
+        let result = dispatch_asset(&app, &studio, &pending.action, &pending.asset_id)?;
+        (preview, result)
+    };
     let outputs = result.outputs;
     record_outputs(&app, &pending.action, &preview.title, &outputs);
     let job_id = assistant::log_action_job(
@@ -709,7 +1114,7 @@ mod tests {
     #[test]
     fn registry_lists_asset_and_assistant_actions_with_metadata() {
         let catalog = action_catalog();
-        assert_eq!(catalog.len(), 16);
+        assert_eq!(catalog.len(), 18);
         let mut ids = std::collections::HashSet::new();
         for spec in &catalog {
             assert!(ids.insert(spec.id.clone()), "duplicate action id {}", spec.id);
@@ -719,6 +1124,7 @@ mod tests {
         }
         for id in [ASSET_PREVIEW, ASSET_ADD_TO_PROJECT, ASSET_SEND_MUSIC, ASSET_SEND_SFX, ASSET_SEND_LOGO,
                    ASSET_SEND_OVERLAY, ASSET_SEND_TITLE_BACKGROUND, ASSET_SEND_BACKGROUND, ASSET_SEND_CLIP, ASSET_SAVE_COPY,
+                   ASSET_SHOW_IN_FOLDER, POST_PUBLISH,
                    "download", "create_reels", "open_browser", "open_folder", "mcp_call", "publish_facebook"] {
             assert!(ids.contains(id), "missing registry action {id}");
         }
@@ -747,9 +1153,10 @@ mod tests {
     fn project_state_defaults_are_stable_for_serde() {
         let state = ProjectState::default();
         let value = serde_json::to_value(&state).unwrap();
-        assert_eq!(value["schemaVersion"], 1);
+        assert_eq!(value["schemaVersion"], 2);
         assert!(value["clips"].as_array().unwrap().is_empty());
         assert!(value["outputs"].as_array().unwrap().is_empty());
+        assert!(value["postDrafts"].as_array().unwrap().is_empty());
     }
 }
 

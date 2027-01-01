@@ -33,7 +33,11 @@ const MAX_DESTINATIONS = 30;
 const MAX_CAPTION = 63206;
 const MAX_HASHTAGS = 2000;
 const MAX_PATH = 2048;
-type DraftContent = { caption: string; hashtags: string; thumbnail: string };
+const MAX_TITLE = 100;
+type DraftContent = { title: string; caption: string; hashtags: string; thumbnail: string };
+type SharedPostDraft = { platform: string; title: string; description: string; tags: string; updatedAt: number };
+type SharedProjectState = { name: string; postDrafts?: SharedPostDraft[] };
+type PostPublishPreview = { title: string; summary: string; warning: string; previewId: string };
 type DraftState = { platform: PlatformId; drafts: Record<PlatformId, DraftContent> };
 type Destination = { id: string; name: string; url: string };
 type DestinationState = { accounts: Partial<Record<PlatformId, Destination[]>>; selected: Partial<Record<PlatformId, string>> };
@@ -83,12 +87,13 @@ function store(key: string, value: unknown) {
 }
 
 function emptyContent(): DraftContent {
-  return { caption: "", hashtags: "", thumbnail: "" };
+  return { title: "", caption: "", hashtags: "", thumbnail: "" };
 }
 
 function cleanContent(value: unknown): DraftContent {
   const row = isRecord(value) ? value : {};
   return {
+    title: text(row.title, MAX_TITLE),
     caption: text(row.caption, MAX_CAPTION),
     hashtags: text(row.hashtags, MAX_HASHTAGS),
     thumbnail: text(row.thumbnail, MAX_PATH),
@@ -233,6 +238,10 @@ export function PostWorkspace({ visible }: { visible: boolean }) {
   const [thumbError, setThumbError] = useState("");
   const [thumbNotice, setThumbNotice] = useState("");
   const [videoCheck, setVideoCheck] = useState<VideoCheck | null>(null);
+  const [hydrated, setHydrated] = useState(false);
+  const [draftStatus, setDraftStatus] = useState("");
+  const [publishPreview, setPublishPreview] = useState<PostPublishPreview | null>(null);
+  const [publishBusy, setPublishBusy] = useState(false);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -246,7 +255,44 @@ export function PostWorkspace({ visible }: { visible: boolean }) {
     window.addEventListener("xen-post-draft", reload);
     return () => window.removeEventListener("xen-post-draft", reload);
   }, []);
-  useEffect(() => { if (visible) setDraftState(loadDraft()); }, [visible]);
+  useEffect(() => {
+    if (!visible) return;
+    let live = true;
+    void invoke<SharedProjectState>("post_drafts_get").then(state => {
+      if (!live) return;
+      const shared = state.postDrafts ?? [];
+      if (shared.length) {
+        setDraftState(current => {
+          const drafts = { ...current.drafts };
+          for (const item of shared) {
+            if (!isPlatform(item.platform)) continue;
+            drafts[item.platform] = {
+              ...(drafts[item.platform] ?? emptyContent()),
+              title: text(item.title, MAX_TITLE),
+              caption: text(item.description, MAX_CAPTION),
+              hashtags: text(item.tags, MAX_HASHTAGS),
+            };
+          }
+          return { ...current, drafts };
+        });
+      }
+      setHydrated(true);
+    }).catch(() => { if (live) setHydrated(true); });
+    return () => { live = false; };
+  }, [visible]);
+
+  useEffect(() => {
+    if (!hydrated || !visible) return;
+    const current = draftState.drafts[draftState.platform] ?? emptyContent();
+    const timer = window.setTimeout(() => {
+      void invoke("post_draft_save", {
+        platform: draftState.platform, title: current.title,
+        description: current.caption, tags: current.hashtags,
+      }).then(() => { if (mounted.current) setDraftStatus("Saved the " + (platforms.find(item => item.id === draftState.platform)?.name ?? draftState.platform) + " draft to the shared project."); })
+        .catch(reason => { if (mounted.current) setError(String(reason)); });
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [draftState, hydrated, visible]);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30000);
     return () => window.clearInterval(timer);
@@ -276,6 +322,30 @@ export function PostWorkspace({ visible }: { visible: boolean }) {
 
   function queueFullText(item: Pick<QueueItem, "caption" | "hashtags">) {
     return postText(item.caption.trim(), cleanHashtags(item.hashtags));
+  }
+
+  async function saveDraftNow() {
+    setError("");
+    try {
+      await invoke("post_draft_save", {
+        platform: platform.id, title: draft.title, description: draft.caption, tags: draft.hashtags,
+      });
+      setDraftStatus("Saved the " + platform.name + " draft to the shared project.");
+    } catch (reason) { setError(String(reason)); }
+  }
+
+  async function previewPublish() {
+    if (publishBusy) return;
+    setPublishBusy(true);
+    setError("");
+    try {
+      const result = await invoke<PostPublishPreview>("action_preview", {
+        actionId: "post_publish", assetId: null, libraryId: null,
+        platform: platform.id, title: draft.title, description: draft.caption, tags: draft.hashtags,
+      });
+      setPublishPreview(result);
+    } catch (reason) { setError(String(reason)); }
+    finally { setPublishBusy(false); }
   }
 
   async function checkFacebookCookies() {
@@ -347,7 +417,7 @@ export function PostWorkspace({ visible }: { visible: boolean }) {
       platform: item.platform,
       drafts: {
         ...current.drafts,
-        [item.platform]: { caption: item.caption, hashtags: item.hashtags, thumbnail: item.thumbnail },
+        [item.platform]: { ...(current.drafts[item.platform] ?? emptyContent()), caption: item.caption, hashtags: item.hashtags, thumbnail: item.thumbnail },
       },
     }));
     setDestinations(current => {
@@ -565,7 +635,7 @@ export function PostWorkspace({ visible }: { visible: boolean }) {
     <div className="page-heading">
       <h1 id="post-heading" tabIndex={-1}>Post</h1>
     </div>
-    <p className="post-intro muted">Pick the platform and the page or channel, write a caption and hashtags, copy them, then open the upload page in your browser. You choose the video file and upload it there. Each platform keeps its own draft, and you can save posts to the local post queue with a reminder time.</p>
+    <p className="post-intro muted">Pick the platform and the page or channel, write a title, description and tags, copy them, then open the upload page in your browser. You choose the video file and upload it there. Each platform keeps its own draft in the shared project state, and you can save posts to the local post queue with a reminder time.</p>
     {error && <p className="message error" role="alert">{error}</p>}
     {message && <p className="message notice" role="status">{message}</p>}
     <div className="post-layout">
@@ -667,13 +737,17 @@ export function PostWorkspace({ visible }: { visible: boolean }) {
           </ul>}
           <p className="export-check-note">{videoVerdict.note}</p>
         </div>}
-        <label className="post-field">Caption
-          <textarea rows={5} value={draft.caption} placeholder="Write the caption for your video…"
-            onChange={event => { setContent({ caption: event.target.value }); setMessage(""); }} />
+        <label className="post-field">Title
+          <input type="text" value={draft.title} maxLength={MAX_TITLE} placeholder={"Write the title for " + platform.name + "..."}
+            onChange={event => { setContent({ title: event.target.value }); setMessage(""); setDraftStatus(""); }} />
         </label>
-        <label className="post-field">Hashtags
+        <label className="post-field">Description
+          <textarea rows={5} value={draft.caption} placeholder={"Write the description for " + platform.name + "..."}
+            onChange={event => { setContent({ caption: event.target.value }); setMessage(""); setDraftStatus(""); }} />
+        </label>
+        <label className="post-field">Tags
           <input type="text" value={draft.hashtags} placeholder="#shorts #travel #howto"
-            onChange={event => { setContent({ hashtags: event.target.value }); setMessage(""); }} />
+            onChange={event => { setContent({ hashtags: event.target.value }); setMessage(""); setDraftStatus(""); }} />
         </label>
         <p className="post-tags">{tags.length ? "Hashtags used: " + tags.join(" ") : "Add hashtags with or without the # sign. Duplicates are removed."}</p>
         <p className={over ? "post-counter over" : "post-counter"} role="status">
@@ -688,6 +762,20 @@ export function PostWorkspace({ visible }: { visible: boolean }) {
           <button type="button" className="primary" disabled={busy || !fullText} onClick={() => void copyText()}>Copy caption + hashtags</button>
           <button type="button" className="secondary" disabled={busy} onClick={() => void openPage()}>{platform.action}{destination ? " for " + destination.name : ""}</button>
         </div>
+        <div className="post-actions">
+          <button type="button" className="secondary" onClick={() => void saveDraftNow()}>Save {platform.name} draft to shared project</button>
+          <button type="button" className="secondary" disabled={publishBusy || (!draft.title.trim() && !draft.caption.trim() && !draft.hashtags.trim())} onClick={() => void previewPublish()}>
+            {publishBusy ? "Checking connector..." : "Preview publish with XEN"}
+          </button>
+        </div>
+        {draftStatus && <p role="status">{draftStatus}</p>}
+        {publishPreview && <div className="panel asset-action-preview" role="dialog" aria-label="Publish preview">
+          <h3>{publishPreview.title}</h3>
+          <p>{publishPreview.summary}</p>
+          {publishPreview.warning && <p className="message error" role="alert">{publishPreview.warning}</p>}
+          <p className="muted">No job runs and no request is sent while the platform connector is not built.</p>
+          <button type="button" className="secondary" onClick={() => setPublishPreview(null)}>Close</button>
+        </div>}
         <label className="post-field">Remind me to post (optional)
           <input type="datetime-local" value={schedule} onChange={event => { setSchedule(event.target.value); setMessage(""); }} />
         </label>

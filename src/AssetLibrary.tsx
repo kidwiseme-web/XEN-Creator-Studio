@@ -114,7 +114,7 @@ export function AssetLibrary({ visible, onOpenTool }: Props) {
     setNotice("");
     setLastJob("");
     try {
-      const result = await invoke<ActionPreview>("action_preview", { actionId, assetId: asset.id });
+      const result = await invoke<ActionPreview>("action_preview", { actionId, assetId: asset.id, libraryId: null, platform: null, title: null, description: null, tags: null });
       setPending(result);
       if (result.projectState) setProjectState(result.projectState);
     } catch (reason) {

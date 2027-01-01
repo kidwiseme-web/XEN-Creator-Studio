@@ -54,6 +54,12 @@ export function AccountSettings() {
   const [dataConfirm, setDataConfirm] = useState(false);
   const [dataBusy, setDataBusy] = useState(false);
   const [dataMessage, setDataMessage] = useState("");
+  const [adminStatus, setAdminStatus] = useState<{ signedIn: boolean; email: string | null; isAdmin: boolean } | null>(null);
+  const [adminResetPassword, setAdminResetPassword] = useState("");
+  const [adminResetConfirm, setAdminResetConfirm] = useState(false);
+  const [adminResetBusy, setAdminResetBusy] = useState(false);
+  const [adminResetError, setAdminResetError] = useState("");
+  const [adminResetMessage, setAdminResetMessage] = useState("");
   const pending = useRef(false);
 
   useEffect(() => {
@@ -63,6 +69,25 @@ export function AccountSettings() {
       .catch(reason => { if (live) setError(String(reason)); });
     return () => { live = false; };
   }, []);
+
+  useEffect(() => {
+    if (!view || view.state !== "signedIn" || view.device !== true) {
+      setAdminStatus(null);
+      return;
+    }
+    let live = true;
+    const refresh = () => {
+      void invoke<{ signedIn: boolean; email: string | null; isAdmin: boolean }>("admin_status")
+        .then(next => { if (live) setAdminStatus(next); })
+        .catch(() => { if (live) setAdminStatus(null); });
+    };
+    refresh();
+    window.addEventListener("xen-identity", refresh);
+    return () => {
+      live = false;
+      window.removeEventListener("xen-identity", refresh);
+    };
+  }, [view?.state, view?.device, view?.email]);
 
   useEffect(() => {
     if (!view?.expiresInSeconds || view.state === "expired") return;
@@ -104,6 +129,26 @@ export function AccountSettings() {
     } finally {
       pending.current = false;
       setBusy(false);
+    }
+  }
+
+  async function resetAdminAccess(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (adminResetBusy || !adminResetConfirm || !adminResetPassword) return;
+    setAdminResetBusy(true);
+    setAdminResetError("");
+    setAdminResetMessage("");
+    try {
+      const next = await invoke<{ email: string }>("admin_reset_access", { password: adminResetPassword });
+      setAdminResetPassword("");
+      setAdminResetConfirm(false);
+      setAdminResetMessage("Admin access reset. " + next.email + " can open the Admin console.");
+      setAdminStatus({ signedIn: true, email: next.email, isAdmin: true });
+      window.dispatchEvent(new Event("xen-identity"));
+    } catch (reason) {
+      setAdminResetError(String(reason));
+    } finally {
+      setAdminResetBusy(false);
     }
   }
 
@@ -300,6 +345,22 @@ export function AccountSettings() {
           onClick={() => { setConfirmOthers(false); void run({ kind: "signOutOtherDevices" }); }}>Confirm sign out on other devices</button>}
       </div>}
     </>}
+    {signedIn && device && <div className="account-admin" aria-labelledby="account-admin-heading">
+      <h3 id="account-admin-heading">Admin access on this PC</h3>
+      <p>Admin console access: <strong>{adminStatus ? (adminStatus.isAdmin ? "On" : "Off") : "Checking…"}</strong></p>
+      <p>If the admin list is lost or changed, reset it with your device account password. This restores the two owner admin emails and adds your current email. It keeps this device account, its password, recovery code, profile and local data.</p>
+      <form className="account-form" onSubmit={resetAdminAccess}>
+        <fieldset disabled={busy || adminResetBusy}>
+          <label>Current device account password<input type="password" autoComplete="current-password" value={adminResetPassword}
+            maxLength={1024} required onChange={event => setAdminResetPassword(event.target.value)} /></label>
+          <label className="settings-checkbox"><input type="checkbox" checked={adminResetConfirm}
+            onChange={event => setAdminResetConfirm(event.target.checked)} /> I understand this restores the owner admin emails</label>
+          <button type="submit" className="secondary" disabled={!adminResetConfirm || !adminResetPassword}>Reset admin access</button>
+        </fieldset>
+      </form>
+      {adminResetError && <p className="message error" role="alert">{adminResetError}</p>}
+      {adminResetMessage && <p role="status">{adminResetMessage}</p>}
+    </div>}
     {(signedIn || view?.state === "mfaRequired") &&
       <button type="button" className="secondary" disabled={busy} onClick={() => void run({ kind: "signOut" })}>Sign out on this device</button>}
 

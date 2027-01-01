@@ -1188,6 +1188,8 @@ fn main() {
             admin::admin_status,
             admin::admin_snapshot,
             admin::admin_action,
+            admin::admin_transfer_access,
+            admin::admin_reset_access,
             asset_library::asset_library_catalog,
             asset_library::asset_library_copy,
             asset_library::asset_library_reveal,

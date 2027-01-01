@@ -54,6 +54,11 @@ export function AdminWorkspace({ visible }: { visible: boolean }) {
   const [newAdmin, setNewAdmin] = useState("");
   const [notice, setNotice] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
+  const [transferEmail, setTransferEmail] = useState("");
+  const [transferPassword, setTransferPassword] = useState("");
+  const [transferConfirm, setTransferConfirm] = useState(false);
+  const [resetPassword, setResetPassword] = useState("");
+  const [resetConfirm, setResetConfirm] = useState(false);
 
   async function load() {
     try {
@@ -100,6 +105,47 @@ export function AdminWorkspace({ visible }: { visible: boolean }) {
     const email = newAdmin.trim();
     if (!email) return;
     void act({ kind: "addAdmin", email }, "Admin added: " + email).then(() => setNewAdmin(""));
+  }
+
+  async function transferAccess(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !transferEmail.trim() || !transferPassword || !transferConfirm) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await invoke<Snapshot>("admin_transfer_access", { email: transferEmail.trim(), password: transferPassword });
+      setSnapshot(next);
+      setNotice("Device account email changed to " + next.email + ". The password, recovery code, profile and local data stay the same.");
+      setTransferEmail("");
+      setTransferPassword("");
+      setTransferConfirm(false);
+      window.dispatchEvent(new Event("xen-identity"));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resetAccess(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !resetPassword || !resetConfirm) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await invoke<Snapshot>("admin_reset_access", { password: resetPassword });
+      setSnapshot(next);
+      setNotice("Admin access reset. Owner admin emails are restored and " + next.email + " can open the Admin console.");
+      setResetPassword("");
+      setResetConfirm(false);
+      window.dispatchEvent(new Event("xen-identity"));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
   }
 
   return <section className="shell-page admin-page" aria-labelledby="admin-heading" hidden={!visible}>
@@ -156,6 +202,38 @@ export function AdminWorkspace({ visible }: { visible: boolean }) {
           </label>
           <button type="submit" className="primary" disabled={busy || !newAdmin.trim()}>Add admin</button>
         </form>
+
+        <div className="admin-transfer">
+          <h3>Transfer this device account to another admin email</h3>
+          <p>Changes the email on this PC's signed-in device account. The account keeps the same password, recovery code, profile and local data. Use the same password after the change.</p>
+          <form className="admin-form" onSubmit={transferAccess}>
+            <label>New email for this device account
+              <input type="email" value={transferEmail} maxLength={254} required placeholder="maksimumgreenelectronics@gmail.com"
+                onChange={event => setTransferEmail(event.target.value)} />
+            </label>
+            <label>Current device account password
+              <input type="password" value={transferPassword} autoComplete="current-password" maxLength={1024} required
+                onChange={event => setTransferPassword(event.target.value)} />
+            </label>
+            <label className="settings-checkbox"><input type="checkbox" checked={transferConfirm}
+              onChange={event => setTransferConfirm(event.target.checked)} /> I understand this changes the email used to sign in on this PC</label>
+            <button type="submit" className="primary" disabled={busy || !transferEmail.trim() || !transferPassword || !transferConfirm}>Transfer device account</button>
+          </form>
+        </div>
+
+        <div className="admin-transfer">
+          <h3>Reset admin access</h3>
+          <p>Restores the two owner admin emails and adds your signed-in email. It keeps the device account, its password, recovery code, profile and local data.</p>
+          <form className="admin-form" onSubmit={resetAccess}>
+            <label>Current device account password
+              <input type="password" value={resetPassword} autoComplete="current-password" maxLength={1024} required
+                onChange={event => setResetPassword(event.target.value)} />
+            </label>
+            <label className="settings-checkbox"><input type="checkbox" checked={resetConfirm}
+              onChange={event => setResetConfirm(event.target.checked)} /> I understand this restores the owner admin emails</label>
+            <button type="submit" className="secondary" disabled={busy || !resetPassword || !resetConfirm}>Reset admin access</button>
+          </form>
+        </div>
       </div>}
 
       {tab === "controls" && <div className="panel admin-panel">

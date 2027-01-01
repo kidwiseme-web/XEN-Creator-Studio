@@ -880,6 +880,42 @@ mod tests {
     }
 
     #[test]
+    fn device_email_change_keeps_password_recovery_profile_and_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("identity-v1");
+        fs::create_dir_all(&root).unwrap();
+        let mut account = Account::default();
+        let first = "a-very-long-password-123";
+        let second = "another-long-password-456";
+        let made = account.apply_device(Action::Register { email: "Creator@Example.com".into(), password: first.into() }, &root).unwrap();
+        let code = made.recovery_code.clone().unwrap();
+        account.apply_device(Action::SignIn { email: "creator@example.com".into(), password: first.into(), remember: true }, &root).unwrap();
+        account.apply_device(Action::SaveProfile { display_name: "Zoo Creator".into() }, &root).unwrap();
+        let before = load_device(&root).unwrap().unwrap();
+
+        assert!(change_local_email(&mut account, &root, "wrong-long-password-000", "owner@example.com").is_err());
+        let changed = change_local_email(&mut account, &root, first, "Owner@Example.com").unwrap();
+        assert_eq!(changed, "owner@example.com");
+        assert_eq!(account.view(None, None).email.as_deref(), Some("owner@example.com"));
+        let after = load_device(&root).unwrap().unwrap();
+        assert_eq!(after.email, "owner@example.com");
+        assert_eq!(after.password_hash, before.password_hash);
+        assert_eq!(after.recovery_hash, before.recovery_hash);
+        assert_eq!(after.session_hash, before.session_hash);
+        assert_eq!(after.display_name, "Zoo Creator");
+
+        account.apply_device(Action::SignOut, &root).unwrap();
+        assert!(change_local_email(&mut account, &root, first, "third@example.com").is_err());
+        assert!(account.apply_device(Action::SignIn { email: "creator@example.com".into(), password: first.into(), remember: false }, &root).is_err());
+        let signed = account.apply_device(Action::SignIn { email: "owner@example.com".into(), password: first.into(), remember: false }, &root).unwrap();
+        assert_eq!(signed.email.as_deref(), Some("owner@example.com"));
+        let reset = account.apply_device(Action::ResetPassword { email: "owner@example.com".into(), code, password: second.into() }, &root).unwrap();
+        assert_eq!(reset.state, "signedOut");
+        let signed = account.apply_device(Action::SignIn { email: "owner@example.com".into(), password: second.into(), remember: false }, &root).unwrap();
+        assert_eq!(signed.state, "signedIn");
+    }
+
+    #[test]
     fn identity_claims_require_exact_provider_and_current_session() {
         let issuer = "https://abcdefghijklmnopqrst.supabase.co/auth/v1";
         let subject = Uuid::from_u128(1);
@@ -910,6 +946,68 @@ fn persist(vault: &Vault, session: &Session) -> Result<(), Error> {
     } else {
         vault.clear()
     }
+}
+
+fn verify_device_secret(account: &Account, password: &str) -> Result<String, Error> {
+    if password.is_empty() || password.len() > 1024 {
+        return Err(Error::InvalidInput);
+    }
+    if !account.local_signed_in {
+        return Err(Error::Expired);
+    }
+    let local = account.local.as_ref().ok_or(Error::Rejected)?;
+    if !verify_secret(password, &local.salt, &local.password_hash) {
+        return Err(Error::Rejected);
+    }
+    Ok(local.email.clone())
+}
+
+fn change_local_email(account: &mut Account, root: &Path, password: &str, new_email: &str) -> Result<String, Error> {
+    let current = verify_device_secret(account, password)?;
+    let new_email = email_address(new_email)?.to_ascii_lowercase();
+    if new_email == current.to_ascii_lowercase() {
+        return Err(Error::InvalidInput);
+    }
+    let mut local = account.local.clone().ok_or(Error::Rejected)?;
+    local.email = new_email.clone();
+    save_device(root, Some(&local))?;
+    account.local = Some(local);
+    Ok(new_email)
+}
+
+/// Re-check the signed-in device account password before a local admin transfer or reset.
+pub(crate) fn verify_device_password(state: &Identity, password: &str) -> Result<String, String> {
+    if password.is_empty() || password.len() > 1024 {
+        return Err("Enter your current device account password.".into());
+    }
+    let mut account = state.account.try_lock().map_err(|_| Error::Busy.message())?;
+    if state.bound(&mut account).map_err(Error::message)? {
+        return Err("Admin access on this PC uses a device account only.".into());
+    }
+    state.device(&mut account).map_err(Error::message)?;
+    verify_device_secret(&account, password).map_err(|error| match error {
+        Error::Expired => "Sign in with your device account first.".into(),
+        Error::Rejected => "The device account password is not correct.".into(),
+        other => other.message().into(),
+    })
+}
+
+/// Change the email on the signed-in device account. Password, recovery code, profile and data stay intact.
+pub(crate) fn change_device_email(state: &Identity, password: &str, new_email: &str) -> Result<String, String> {
+    if password.is_empty() || password.len() > 1024 {
+        return Err("Enter your current device account password.".into());
+    }
+    let mut account = state.account.try_lock().map_err(|_| Error::Busy.message())?;
+    if state.bound(&mut account).map_err(Error::message)? {
+        return Err("Changing the account email on this PC works only for a device account.".into());
+    }
+    state.device(&mut account).map_err(Error::message)?;
+    change_local_email(&mut account, &state.root, password, new_email).map_err(|error| match error {
+        Error::Expired => "Sign in with your device account first.".into(),
+        Error::Rejected => "The device account password is not correct.".into(),
+        Error::InvalidInput => "Enter a complete, different email address.".into(),
+        other => other.message().into(),
+    })
 }
 
 /// Email of the currently signed-in account, if any. Used by admin-only commands.

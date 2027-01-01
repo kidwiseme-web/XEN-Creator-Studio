@@ -151,12 +151,40 @@ fn load_file(root: &Path) -> AdminFile {
         .into_iter()
         .filter_map(|email| valid_email(&email).ok())
         .collect();
-    for default_admin in DEFAULT_ADMINS {
-        if !file.admins.iter().any(|email| email == default_admin) {
-            file.admins.push(default_admin.to_string());
-        }
-    }
     file
+}
+
+/// Restore both owner emails and keep the signed-in device account usable.
+fn reset_admins(file: &mut AdminFile, current: &str) -> Result<(), String> {
+    let current = valid_email(current)?;
+    let mut admins: Vec<String> = DEFAULT_ADMINS.iter().map(|email| email.to_string()).collect();
+    if !admins.iter().any(|email| email == &current) {
+        admins.push(current);
+    }
+    file.admins = admins;
+    Ok(())
+}
+
+/// Move the signed-in admin to a new email without dropping the owner list.
+fn transfer_admins(file: &mut AdminFile, current: &str, new_email: &str) -> Result<(), String> {
+    let current = valid_email(current)?;
+    let new_email = valid_email(new_email)?;
+    if current == new_email {
+        return Err("This is already the signed-in admin email.".into());
+    }
+    if !file.admins.iter().any(|email| email == &new_email) {
+        if file.admins.len() >= MAX_ADMINS {
+            return Err("This admin list is full. Remove an admin first.".into());
+        }
+        file.admins.push(new_email.clone());
+    }
+    if !DEFAULT_ADMINS.contains(&current.as_str()) {
+        file.admins.retain(|email| email != &current);
+    }
+    if file.admins.is_empty() {
+        file.admins.push(new_email);
+    }
+    Ok(())
 }
 
 fn save_file(root: &Path, file: &AdminFile) -> Result<(), String> {
@@ -361,6 +389,77 @@ pub(crate) fn admin_action(
     snapshot_for(&app, &state, email, &root)
 }
 
+/// Change the email on this PC's signed-in device account. Only an admin can transfer it.
+#[tauri::command]
+pub(crate) fn admin_transfer_access(
+    app: AppHandle,
+    identity: State<'_, Identity>,
+    state: State<'_, AppState>,
+    email: String,
+    password: String,
+) -> Result<AdminSnapshot, String> {
+    let root = admin_root(&app)?;
+    let current = identity::signed_in_email(&identity)?
+        .ok_or("Sign in with an admin account to open the admin console.")?;
+    if !is_admin_email(&root, &current) {
+        return Err("Admin access only. This account is not an admin.".into());
+    }
+    let new_email = valid_email(&email)?;
+    if new_email == valid_email(&current)? {
+        return Err("This is already the signed-in admin email.".into());
+    }
+    let verified = identity::verify_device_password(&identity, &password)?;
+    if !verified.eq_ignore_ascii_case(&current) {
+        return Err("The signed-in account does not match this device account.".into());
+    }
+    let mut file = load_file(&root);
+    let original = file.clone();
+    transfer_admins(&mut file, &current, &new_email)?;
+    save_file(&root, &file)?;
+    let changed = match identity::change_device_email(&identity, &password, &new_email) {
+        Ok(changed) => changed,
+        Err(error) => {
+            let _ = save_file(&root, &original);
+            return Err(error);
+        }
+    };
+    audit(
+        &app,
+        &changed,
+        "admin",
+        &format!("Transferred device account email from {current} to {changed}"),
+    );
+    snapshot_for(&app, &state, changed, &root)
+}
+
+/// Local recovery for the device account owner: re-check the password and restore the admin list.
+/// This command is separate from admin commands because it must work when the account is locked out.
+#[tauri::command]
+pub(crate) fn admin_reset_access(
+    app: AppHandle,
+    identity: State<'_, Identity>,
+    state: State<'_, AppState>,
+    password: String,
+) -> Result<AdminSnapshot, String> {
+    let root = admin_root(&app)?;
+    let current = identity::signed_in_email(&identity)?
+        .ok_or("Sign in with your device account first.")?;
+    let verified = identity::verify_device_password(&identity, &password)?;
+    if !verified.eq_ignore_ascii_case(&current) {
+        return Err("Sign in with your device account first.".into());
+    }
+    let mut file = load_file(&root);
+    reset_admins(&mut file, &verified)?;
+    save_file(&root, &file)?;
+    audit(
+        &app,
+        &verified,
+        "admin",
+        &format!("Reset admin access for {verified}"),
+    );
+    snapshot_for(&app, &state, verified, &root)
+}
+
 fn action_name(detail: &str) -> &str {
     detail
 }
@@ -382,16 +481,52 @@ mod tests {
     }
 
     #[test]
-    fn admin_file_keeps_owner_emails_even_if_missing() {
+    fn admin_file_respects_saved_list_and_preserves_controls() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path()).unwrap();
         let partial = serde_json::json!({ "admins": ["extra@example.com"], "controls": { "assistantEnabled": false } });
         fs::write(dir.path().join("admins.json"), serde_json::to_vec(&partial).unwrap()).unwrap();
         let file = load_file(dir.path());
-        assert_eq!(file.admins.len(), 3);
-        assert!(file.admins.contains(&"extra@example.com".to_string()));
-        assert!(file.admins.contains(&"kidwise.me@gmail.com".to_string()));
+        assert_eq!(file.admins, vec!["extra@example.com"]);
         assert!(!file.controls.assistant_enabled);
         assert!(file.controls.allow_downloads);
+    }
+
+    #[test]
+    fn reset_restores_owners_and_keeps_the_current_email() {
+        let mut file = AdminFile {
+            admins: vec!["other@example.com".to_string()],
+            controls: Controls { allow_connectors: false, ..Controls::default() },
+        };
+        reset_admins(&mut file, "New.Owner@Example.com").unwrap();
+        assert_eq!(
+            file.admins,
+            vec![
+                "kidwise.me@gmail.com",
+                "maksimumgreenelectronics@gmail.com",
+                "new.owner@example.com",
+            ]
+        );
+        assert!(!file.controls.allow_connectors);
+        assert!(file.controls.allow_exports);
+    }
+
+    #[test]
+    fn transfer_adds_target_keeps_owner_defaults_and_drops_non_owner_old_email() {
+        let mut file = AdminFile::default();
+        transfer_admins(&mut file, "kidwise.me@gmail.com", "new.admin@example.com").unwrap();
+        assert!(file.admins.contains(&"kidwise.me@gmail.com".to_string()));
+        assert!(file.admins.contains(&"maksimumgreenelectronics@gmail.com".to_string()));
+        assert!(file.admins.contains(&"new.admin@example.com".to_string()));
+
+        let mut custom = AdminFile {
+            admins: vec!["old.admin@example.com".to_string(), "extra@example.com".to_string()],
+            controls: Controls::default(),
+        };
+        transfer_admins(&mut custom, "old.admin@example.com", "new.admin@example.com").unwrap();
+        assert!(!custom.admins.contains(&"old.admin@example.com".to_string()));
+        assert!(custom.admins.contains(&"extra@example.com".to_string()));
+        assert!(custom.admins.contains(&"new.admin@example.com".to_string()));
+        assert!(transfer_admins(&mut custom, "new.admin@example.com", "NEW.ADMIN@example.com").is_err());
     }
 }

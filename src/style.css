@@ -913,6 +913,12 @@ a:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); ou
 .admin-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
 .admin-form label { display: grid; gap: 4px; font-size: 13px; min-width: 220px; flex: 1; }
 .admin-form input { width: 100%; }
+.admin-transfer { border-top: 1px solid var(--line); padding-top: 12px; display: grid; gap: 8px; }
+.admin-transfer h3 { margin: 0; font-size: 14px; }
+.admin-transfer p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.account-admin { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+.account-admin h3 { margin: 0; font-size: 15px; }
+.account-admin p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .admin-controls { display: grid; gap: 8px; }
 .admin-control { display: flex; gap: 10px; align-items: flex-start; background: var(--inset-surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
 .admin-control span { display: grid; gap: 2px; }

@@ -133,3 +133,11 @@ Apply the [permanent Guardian policy](docs/engineering/GUARDIAN_POLICY.md) to ne
 ## Infrastructure continuity
 
 Before implementing or qualifying an external connection, consult the [infrastructure and connection registry](docs/engineering/INFRASTRUCTURE_REGISTRY.md). Verify the specific authorized target and cost boundary first. Keep credentials and private receipts local. Mission 027 retains its [checkpoint](docs/engineering/XEN_MISSION_027_CHECKPOINT.md) and [controlling amendment](docs/missions/MISSION_027_AMENDMENT.md).
+
+## Release 0.2.0 continuity
+
+XEN Creator Studio 0.2.0 is public on `kidwiseme-web/XEN-Creator-Studio` at tag `v0.2.0` with a GitHub Release. 0.2.0 adds assistant Facebook Page Reels posting through Chromium with one confirmation per reel, admin console guards (native admin checks for signed-in admin accounts, device account transfer and password-confirmed local reset), and the second admin email.
+
+Known limits: live Facebook publishing was not tested with a real account, and Facebook page selectors may need work. A Netscape `cookies.txt` file is needed in Settings. The built-in planner is rule-based. There is no undo or dry run for Facebook posting. One device account per PC. Windows only. Legal pages are drafts not reviewed by an attorney.
+
+Keep these release assets and test numbers accurate: `XEN-Creator-Studio-0.2.0-windows-arm64.zip` (246,453,003 bytes, SHA-256 `E4712E168959CC7E6BE98182E889819D8232500186852F6B4CD89855FCC09DD1`), exe SHA-256 `8BFA664E596B7A0B98071D0C279885CAC39AD5E80BDBDC760566825B72E6DF39`, native ARM64 tests 101 passed, 0 failed, 49 ignored. The x64 0.2.0 assets came from the earlier 0.2.0 build and do not include the admin guards or Facebook posting commits.

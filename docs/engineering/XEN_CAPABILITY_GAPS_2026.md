@@ -80,3 +80,11 @@ Recommendation: keep browser-assisted upload with prepared text and files as the
 - LinkedIn video requirements: https://www.linkedin.com/help/linkedin/answer/a7174587
 - Social video specs 2026: https://hellorecast.com/resources/social-media-video-specs
 - Social video length limits 2026: https://postmovo.com/blog/social-media-video-length-limits
+
+## Release 0.2.0 (January 1, 2027)
+
+Version 0.2.0 is public at tag `v0.2.0` on `kidwiseme-web/XEN-Creator-Studio`. It adds assistant Facebook Page Reels posting through Chromium with one confirmation per reel, admin console guards (native admin checks for signed-in admin accounts, device account transfer and password-confirmed local reset), and the second admin email. It also includes the 330-item bundled asset library and the Attorney Review Checklist and local privacy tracker.
+
+Known limits in 0.2.0: live Facebook publishing was not tested with a real account, and Facebook's page selectors may need work. A Netscape `cookies.txt` file is needed in Settings. The built-in planner is rule-based. There is no undo or dry run for Facebook posting. One device account per PC. Windows only. Legal pages are drafts not reviewed by an attorney.
+
+Still open for Facebook posting: a live test with a real Facebook account and Page, selector upkeep, and a dry-run or undo option if users ask for it.

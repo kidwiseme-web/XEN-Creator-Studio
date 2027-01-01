@@ -17,16 +17,17 @@ import { PostWorkspace } from "./PostWorkspace";
 import { HomePage, type HomeRoute } from "./HomePage";
 import { AdminWorkspace } from "./AdminWorkspace";
 import { AssistantWorkspace } from "./AssistantWorkspace";
+import { Tube, TubeSettings } from "./Tube";
 import { AssetLibrary } from "./AssetLibrary";
 import "./style.css";
 import "./asset-legal.css";
 
-type Workspace = "Home" | "Download" | "Post" | "Projects" | "Studio" | "Media Library" | "Asset Library" | "Assistant" | "Admin" | "Settings" | "Help";
+type Workspace = "Home" | "Download" | "Tube" | "Post" | "Projects" | "Studio" | "Media Library" | "Asset Library" | "Assistant" | "Admin" | "Settings" | "Help";
 const baseDestinations: [Workspace, string][] = [
-  ["Home", "⌂"], ["Download", "↓"], ["Post", "↗"], ["Projects", "▤"], ["Studio", "▣"], ["Media Library", "▦"], ["Asset Library", "◈"], ["Assistant", "✦"], ["Settings", "⚙"], ["Help", "?"],
+  ["Home", "⌂"], ["Download", "↓"], ["Tube", "▶"], ["Post", "↗"], ["Projects", "▤"], ["Studio", "▣"], ["Media Library", "▦"], ["Asset Library", "◈"], ["Assistant", "✦"], ["Settings", "⚙"], ["Help", "?"],
 ];
 const headings: Record<Workspace, string> = {
-  Home: "home-heading", Download: "download-heading", Post: "post-heading", Projects: "projects-heading", Studio: "studio-heading", "Media Library": "library-heading",
+  Home: "home-heading", Download: "download-heading", Tube: "tube-heading", Post: "post-heading", Projects: "projects-heading", Studio: "studio-heading", "Media Library": "library-heading",
   "Asset Library": "asset-library-heading", Assistant: "assistant-heading", Admin: "admin-heading", Settings: "settings-heading", Help: "help-heading",
 };
 
@@ -692,6 +693,7 @@ function App() {
             <div className="panel shell-info"><h2>Clipboard</h2><p>Show the Paste link(s) button in Download.</p>
               <label className="settings-checkbox"><input type="checkbox" checked={clipboard} onChange={event => updateClipboard(event.target.checked)} /> Enable clipboard shortcut</label>
             </div>
+            <TubeSettings />
             {workspace === "Settings" && <AccountSettings />}
             <WorkerDiagnostics />
             <UpdatesSettings status={updateStatus} onStatus={setUpdateStatus} checkRequest={updateCheckRequest} />
@@ -734,6 +736,7 @@ function App() {
             const known = Object.prototype.hasOwnProperty.call(headings, target) && target !== "Admin" && target !== "Home" ? target as Workspace : "Studio";
             navigate(known);
           }} />
+          <Tube visible={workspace === "Tube"} onNavigate={destination => navigate(destination)} />
           <AssistantWorkspace visible={workspace === "Assistant"} onNavigate={destination => navigate(destination)} />
           <AdminWorkspace visible={workspace === "Admin"} />
           <StudioWorkspace ref={studioCommands} visible={workspace === "Studio"} onStatus={setStudioStatus} />

@@ -1393,6 +1393,30 @@ fn write_secret_map(root: &Path, map: &HashMap<String, String>) -> Result<(), St
     fs::write(secret_path(root), sealed).map_err(|_| "XEN could not save the assistant secret.".into())
 }
 
+/// Read a saved secret from the assistant DPAPI secret map (same store as AI keys).
+pub(crate) fn app_secret_get(app: &AppHandle, name: &str) -> Option<String> {
+    let root = assistant_root(app).ok()?;
+    read_secret_map(&root)
+        .get(name)
+        .filter(|value| !value.is_empty())
+        .cloned()
+}
+
+/// Save or remove a secret in the assistant DPAPI secret map (same store as AI keys).
+pub(crate) fn app_secret_set(app: &AppHandle, name: &str, value: Option<&str>) -> Result<(), String> {
+    let root = assistant_root(app)?;
+    let mut secrets = read_secret_map(&root);
+    match value {
+        Some(secret) if !secret.is_empty() => {
+            secrets.insert(name.to_string(), secret.to_string());
+        }
+        _ => {
+            secrets.remove(name);
+        }
+    }
+    write_secret_map(&root, &secrets)
+}
+
 fn provider_key_name(provider: &str) -> String {
     format!("ai-key-{provider}")
 }
@@ -1886,6 +1910,65 @@ fn build_view(app: &AppHandle, root: &Path) -> Result<AssistantView, String> {
         pending: load_pending(root).map(|pending| pending_view(&pending)),
         jobs: load_jobs(root),
     })
+}
+
+/// Build the normal download preview for a link sent from the Tube panel.
+/// It stores the same pending plan the Assistant uses, so Continue logs the
+/// normal Job log entry and downloads into the normal Assistant output folder.
+pub(crate) fn preview_tube_download(app: &AppHandle, url: &str, title: Option<&str>) -> Result<AssistantView, String> {
+    let root = assistant_root(app)?;
+    let assistant = app.state::<Assistant>();
+    let _guard = assistant.lock.lock().map_err(|_| "The assistant is busy.".to_string())?;
+    let controls = admin::controls(app);
+    if !controls.assistant_enabled {
+        return Err("The assistant is disabled by the admin.".into());
+    }
+    let url = url.trim();
+    engine::validate_url(url)?;
+    let label = title.unwrap_or("").trim();
+    let prompt = if label.is_empty() {
+        format!("Tube: download {url}")
+    } else {
+        format!("Tube: download \"{}\"", label.chars().take(140).collect::<String>())
+    };
+    let plan = Plan {
+        say: "Review the download preview below. Nothing downloads until you click Continue.".into(),
+        actions: vec![PlanAction::Download { url: url.to_string(), mode: None, folder: None }],
+        post: None,
+    };
+    let conversation: Conversation = read_json(&root.join("conversation.json"));
+    let downloads_dir = downloads_root(app)?.join("XEN Assistant");
+    let env = PreviewEnv {
+        downloads_dir,
+        last_video: None,
+        recent_videos: recent_videos_from(&conversation),
+        allow_downloads: controls.allow_downloads,
+        allow_exports: controls.allow_exports,
+        allow_browser_open: controls.allow_browser_open,
+        allow_connectors: controls.allow_connectors,
+    };
+    let tools = engine::Tools::detect();
+    let probe = |path: &Path| -> Result<f64, String> {
+        match &tools {
+            Ok(tools) => probe_duration(tools, path),
+            Err(error) => Err(error.clone()),
+        }
+    };
+    let prepared = build_preview(&plan, &env, &probe);
+    let pending = PendingFile {
+        id: Uuid::new_v4().to_string(),
+        created_at: now_ms(),
+        prompt,
+        say: plan.say.clone(),
+        post: None,
+        attachments: Vec::new(),
+        used_model: None,
+        planning_runs: Vec::new(),
+        preview: prepared.preview,
+        actions: prepared.actions,
+    };
+    save_pending(&root, &pending)?;
+    build_view(app, &root)
 }
 
 #[tauri::command]

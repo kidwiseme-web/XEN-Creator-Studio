@@ -12,6 +12,7 @@ mod legal;
 mod process;
 mod queue_store;
 mod studio;
+mod tube;
 mod capabilities;
 mod studio_menu;
 
@@ -1224,6 +1225,13 @@ fn main() {
             assistant::assistant_facebook_start,
             assistant::assistant_facebook_confirm,
             assistant::assistant_facebook_cancel,
+            tube::tube_view,
+            tube::tube_search,
+            tube::tube_category,
+            tube::tube_resolve_link,
+            tube::tube_send_to_download,
+            tube::tube_save_key,
+            tube::tube_clear_key,
             updates::update_status,
             updates::update_check,
             updates::update_download,

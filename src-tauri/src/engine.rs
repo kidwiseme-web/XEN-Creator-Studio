@@ -138,10 +138,10 @@ impl Tools {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Media {
-    title: String,
-    duration: Option<f64>,
-    thumbnail: Option<String>,
-    platform: String,
+    pub(crate) title: String,
+    pub(crate) duration: Option<f64>,
+    pub(crate) thumbnail: Option<String>,
+    pub(crate) platform: String,
     resolutions: Vec<u64>,
     formats: Vec<AvailableFormat>,
 }

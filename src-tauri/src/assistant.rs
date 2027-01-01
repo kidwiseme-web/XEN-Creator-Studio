@@ -4,6 +4,7 @@
 
 use crate::admin::{self, Controls};
 use crate::{engine, process, queue_store, AppState, Entry};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -12,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     ptr,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::AtomicBool,
         Mutex,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -31,6 +32,14 @@ use windows_sys::Win32::{
 const MAX_MESSAGES: usize = 60;
 const MAX_TEXT: usize = 8000;
 const MAX_ACTIONS: usize = 8;
+const MAX_ATTACHMENTS: usize = 6;
+const MAX_ATTACHMENT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+const OLLAMA_TAGS_URL: &str = "http://127.0.0.1:11434/api/tags";
+const OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434/v1";
+const FREEBUFF_BASE_URL: &str = "https://api.freebuff.page/v1";
+const CLAUDE_BASE_URL: &str = "https://api.anthropic.com/v1";
+const CHATGPT_BASE_URL: &str = "https://api.openai.com/v1";
 
 pub(crate) struct Assistant {
     pub(crate) lock: Mutex<()>,
@@ -42,18 +51,162 @@ impl Assistant {
     }
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Profile {
+    base_url: String,
+    model: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Config {
+    provider: String,
     base_url: String,
     model: String,
     ai_enabled: bool,
+    profiles: HashMap<String, Profile>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { base_url: String::new(), model: String::new(), ai_enabled: false }
+        Self {
+            provider: "auto".into(),
+            base_url: String::new(),
+            model: String::new(),
+            ai_enabled: false,
+            profiles: HashMap::new(),
+        }
     }
+}
+
+struct ProviderPreset {
+    id: &'static str,
+    name: &'static str,
+    subtitle: &'static str,
+    description: &'static str,
+    kind: &'static str,
+    base_url: &'static str,
+    requires_key: bool,
+    key_url: Option<&'static str>,
+}
+
+fn provider_presets() -> Vec<ProviderPreset> {
+    vec![
+        ProviderPreset {
+            id: "builtin",
+            name: "Built-in local planner",
+            subtitle: "No key, no model",
+            description: "Rule-based planner for downloads, reel splits, labels, captions, folder and browser actions. Works offline.",
+            kind: "builtin",
+            base_url: "",
+            requires_key: false,
+            key_url: None,
+        },
+        ProviderPreset {
+            id: "freebuff",
+            name: "FreeBuff API",
+            subtitle: "OpenAI-compatible gateway",
+            description: "Use a FreeBuff Developer API key with the OpenAI-compatible model gateway.",
+            kind: "openai",
+            base_url: FREEBUFF_BASE_URL,
+            requires_key: true,
+            key_url: Some("https://freebuff.com/account/api"),
+        },
+        ProviderPreset {
+            id: "claude",
+            name: "Cloud (Claude API)",
+            subtitle: "Anthropic cloud",
+            description: "Use an Anthropic API key with Claude models.",
+            kind: "anthropic",
+            base_url: CLAUDE_BASE_URL,
+            requires_key: true,
+            key_url: Some("https://console.anthropic.com/settings/keys"),
+        },
+        ProviderPreset {
+            id: "chatgpt",
+            name: "ChatGPT (OpenAI API)",
+            subtitle: "OpenAI cloud",
+            description: "Use an OpenAI API key with ChatGPT models.",
+            kind: "openai",
+            base_url: CHATGPT_BASE_URL,
+            requires_key: true,
+            key_url: Some("https://platform.openai.com/api-keys"),
+        },
+        ProviderPreset {
+            id: "ollama",
+            name: "Ollama (local models)",
+            subtitle: "Detected on this PC",
+            description: "Use models already installed in Ollama on this computer. No API key is needed.",
+            kind: "ollama",
+            base_url: OLLAMA_BASE_URL,
+            requires_key: false,
+            key_url: None,
+        },
+        ProviderPreset {
+            id: "custom",
+            name: "Custom endpoint",
+            subtitle: "Any OpenAI-compatible API",
+            description: "Connect any OpenAI-compatible chat endpoint. HTTPS is required except for localhost.",
+            kind: "openai",
+            base_url: "",
+            requires_key: false,
+            key_url: None,
+        },
+    ]
+}
+
+fn preset_for(id: &str) -> Option<ProviderPreset> {
+    provider_presets().into_iter().find(|preset| preset.id == id)
+}
+
+#[derive(Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OllamaStatus {
+    pub running: bool,
+    pub installed: bool,
+    pub models: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProviderView {
+    pub id: String,
+    pub name: String,
+    pub subtitle: String,
+    pub description: String,
+    pub kind: String,
+    pub base_url: String,
+    pub model: String,
+    pub models: Vec<String>,
+    pub has_key: bool,
+    pub requires_key: bool,
+    pub key_url: Option<String>,
+    pub available: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Attachment {
+    pub path: String,
+    pub name: String,
+    pub kind: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AttachmentView {
+    pub path: String,
+    pub name: String,
+    pub kind: String,
+    pub size: u64,
+    pub preview: Option<String>,
+}
+
+fn empty_attachment() -> Vec<Attachment> {
+    Vec::new()
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -173,6 +326,8 @@ pub(crate) struct ChatMessage {
     pub artifacts: Vec<Artifact>,
     #[serde(default)]
     pub post: Option<PostDraft>,
+    #[serde(default = "empty_attachment")]
+    pub attachments: Vec<Attachment>,
     pub created_at: u64,
 }
 
@@ -194,8 +349,13 @@ pub(crate) struct AssistantView {
     pub allow_connectors: bool,
     pub has_key: bool,
     pub ai_enabled: bool,
+    pub selected_provider: String,
+    pub provider: String,
+    pub provider_name: String,
     pub base_url: String,
     pub model: String,
+    pub providers: Vec<ProviderView>,
+    pub ollama: OllamaStatus,
     pub connectors: Vec<ConnectorView>,
     pub catalog: Vec<CatalogItem>,
     pub messages: Vec<ChatMessage>,
@@ -336,8 +496,444 @@ fn write_secret_map(root: &Path, map: &HashMap<String, String>) -> Result<(), St
     fs::write(secret_path(root), sealed).map_err(|_| "XEN could not save the assistant secret.".into())
 }
 
-fn get_key(root: &Path) -> Option<String> {
-    read_secret_map(root).remove("ai-key").filter(|key| !key.is_empty())
+fn provider_key_name(provider: &str) -> String {
+    format!("ai-key-{provider}")
+}
+
+fn get_provider_key(root: &Path, provider: &str) -> Option<String> {
+    let secrets = read_secret_map(root);
+    secrets
+        .get(&provider_key_name(provider))
+        .filter(|key| !key.is_empty())
+        .cloned()
+}
+
+fn migrate_legacy_secrets(root: &Path, config: &Config) {
+    if !matches!(config.provider.as_str(), "freebuff" | "claude" | "chatgpt" | "custom") {
+        return;
+    }
+    if get_provider_key(root, &config.provider).is_some() {
+        return;
+    }
+    let mut secrets = read_secret_map(root);
+    if let Some(legacy) = secrets.remove("ai-key").filter(|key| !key.is_empty()) {
+        secrets.insert(provider_key_name(&config.provider), legacy);
+        let _ = write_secret_map(root, &secrets);
+    }
+}
+
+fn infer_provider(base_url: &str) -> &'static str {
+    let lower = base_url.to_lowercase();
+    if lower.contains("freebuff.page") {
+        "freebuff"
+    } else if lower.contains("anthropic.com") {
+        "claude"
+    } else if lower.contains("openai.com") {
+        "chatgpt"
+    } else if lower.contains("localhost:11434") || lower.contains("127.0.0.1:11434") {
+        "ollama"
+    } else {
+        "custom"
+    }
+}
+
+fn normalize_config(mut config: Config) -> Config {
+    config.provider = config.provider.trim().to_lowercase();
+    if config.provider.is_empty() {
+        config.provider = "auto".into();
+    }
+    if config.provider == "auto" && config.ai_enabled && !config.base_url.trim().is_empty() {
+        let inferred = infer_provider(&config.base_url);
+        if inferred != "custom" || !config.model.trim().is_empty() {
+            config.provider = inferred.to_string();
+            config.profiles.entry(config.provider.clone()).or_insert_with(|| Profile {
+                base_url: config.base_url.clone(),
+                model: config.model.clone(),
+            });
+        }
+    }
+    if !matches!(config.provider.as_str(), "auto" | "builtin") {
+        if config.profiles.get(&config.provider).map(|profile| profile.base_url.is_empty() && profile.model.is_empty()).unwrap_or(true) {
+            config.profiles.insert(
+                config.provider.clone(),
+                Profile { base_url: config.base_url.clone(), model: config.model.clone() },
+            );
+        }
+    }
+    config
+}
+
+fn validate_ai_base_url(provider: &str, raw: &str) -> Result<String, String> {
+    if matches!(provider, "builtin" | "auto") {
+        return Err("The built-in planner and automatic mode have no API endpoint.".into());
+    }
+    let preset = preset_for(provider).ok_or("Unknown AI provider.")?;
+    let mut value = raw.trim().trim_end_matches('/').to_string();
+    if value.is_empty() {
+        value = preset.base_url.to_string();
+    }
+    if value.len() > 300 {
+        return Err("The AI endpoint address is too long.".into());
+    }
+    if value.is_empty() {
+        return Ok(value);
+    }
+    let parsed = Url::parse(&value).map_err(|_| "Enter a complete endpoint address.")?;
+    let host = parsed.host_str().ok_or("The endpoint address has no host.")?;
+    let loopback = matches!(host, "localhost" | "127.0.0.1" | "::1");
+    if !(parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback))
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err("Use an https endpoint (localhost http is allowed for local models). Do not add a query or login in the URL.".into());
+    }
+    if provider == "ollama" && !loopback {
+        return Err("Ollama must use a localhost address on this computer.".into());
+    }
+    Ok(value)
+}
+
+fn parse_ollama_tags(body: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let mut models: Vec<String> = Vec::new();
+    if let Some(items) = value.get("models").and_then(Value::as_array) {
+        for item in items {
+            let name = item
+                .get("name")
+                .or_else(|| item.get("model"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if !name.is_empty() && name.len() <= 120 && !models.iter().any(|item| item == name) {
+                models.push(name.to_string());
+            }
+            if models.len() >= 100 {
+                break;
+            }
+        }
+    }
+    models
+}
+
+fn ollama_installed() -> bool {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(&local).join("Programs").join("Ollama").join("ollama.exe"));
+    }
+    if let Some(program_files) = std::env::var_os("ProgramFiles") {
+        candidates.push(PathBuf::from(program_files).join("Ollama").join("ollama.exe"));
+    }
+    if let Some(program_files) = std::env::var_os("ProgramFiles(x86)") {
+        candidates.push(PathBuf::from(program_files).join("Ollama").join("ollama.exe"));
+    }
+    candidates.iter().any(|path| path.is_file())
+}
+
+fn detect_ollama() -> OllamaStatus {
+    let installed = ollama_installed();
+    let client = match reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(Duration::from_millis(1500))
+        .build()
+    {
+        Ok(client) => client,
+        Err(_) => {
+            return OllamaStatus {
+                running: false,
+                installed,
+                models: Vec::new(),
+                message: "Ollama could not be checked on this computer.".into(),
+            }
+        }
+    };
+    match client.get(OLLAMA_TAGS_URL).send() {
+        Ok(response) if response.status().is_success() => {
+            let body = response.text().unwrap_or_default();
+            let models = parse_ollama_tags(&body);
+            let message = if models.is_empty() {
+                "Ollama is running, but no models are installed yet. Run: ollama pull llama3.2".to_string()
+            } else {
+                format!("Ollama is running with {} installed model(s).", models.len())
+            };
+            OllamaStatus { running: true, installed: true, models, message }
+        }
+        _ => {
+            let message = if installed {
+                "Ollama is installed on this PC, but its local server is not running. Open Ollama, then Refresh.".to_string()
+            } else {
+                "No Ollama server was found on this PC. Install Ollama or choose another provider.".to_string()
+            };
+            OllamaStatus { running: false, installed, models: Vec::new(), message }
+        }
+    }
+}
+
+fn model_cache_path(root: &Path) -> PathBuf {
+    root.join("models.json")
+}
+
+fn load_model_cache(root: &Path) -> HashMap<String, Vec<String>> {
+    read_json::<HashMap<String, Vec<String>>>(&model_cache_path(root))
+}
+
+fn save_model_cache_entry(root: &Path, provider: &str, mut models: Vec<String>) -> Result<(), String> {
+    models.retain(|model| !model.trim().is_empty() && model.len() <= 160 && !model.contains(['\r', '\n']));
+    models.sort();
+    models.dedup();
+    models.truncate(200);
+    let mut cache = load_model_cache(root);
+    cache.insert(provider.to_string(), models);
+    write_json(&model_cache_path(root), &cache)
+}
+
+fn parse_openai_models(body: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let mut models: Vec<String> = Vec::new();
+    let items = value.get("data").and_then(Value::as_array).or_else(|| value.get("models").and_then(Value::as_array));
+    if let Some(items) = items {
+        for item in items {
+            let id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .or_else(|| item.get("name").and_then(Value::as_str))
+                .or_else(|| item.as_str())
+                .unwrap_or("")
+                .trim();
+            if !id.is_empty() && id.len() <= 160 && !id.contains(['\r', '\n']) && !models.iter().any(|item| item == id) {
+                models.push(id.to_string());
+            }
+            if models.len() >= 200 {
+                break;
+            }
+        }
+    }
+    models
+}
+
+fn read_limited_response(response: reqwest::blocking::Response, label: &str) -> Result<String, String> {
+    use std::io::Read;
+    let mut limited = response.take(512 * 1024 + 1);
+    let mut bytes = Vec::new();
+    limited.read_to_end(&mut bytes).map_err(|_| format!("The {label} reply could not be read."))?;
+    if bytes.len() > 512 * 1024 {
+        return Err(format!("The {label} reply was too large."));
+    }
+    String::from_utf8(bytes).map_err(|_| format!("The {label} reply could not be read."))
+}
+
+fn fetch_provider_models(provider: &str, base_url: &str, key: Option<&str>, ollama: &OllamaStatus) -> Result<Vec<String>, String> {
+    let preset = preset_for(provider).ok_or("Unknown AI provider.")?;
+    if provider == "ollama" {
+        if ollama.models.is_empty() {
+            return Err(ollama.message.clone());
+        }
+        return Ok(ollama.models.clone());
+    }
+    if base_url.is_empty() {
+        return Err("Enter the API base URL first.".into());
+    }
+    if preset.requires_key && key.map(|value| value.trim().is_empty()).unwrap_or(true) {
+        return Err(format!("Add an API key for {} first.", preset.name));
+    }
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|_| "The network client could not start.".to_string())?;
+    let url = if preset.kind == "anthropic" {
+        format!("{}/models?limit=100", base_url.trim_end_matches('/'))
+    } else {
+        format!("{}/models", base_url.trim_end_matches('/'))
+    };
+    let mut request = client.get(&url).header(reqwest::header::ACCEPT, "application/json");
+    if preset.kind == "anthropic" {
+        if let Some(key) = key {
+            request = request.header("x-api-key", key.trim());
+        }
+        request = request.header("anthropic-version", "2023-06-01");
+    } else if let Some(key) = key {
+        if !key.trim().is_empty() {
+            request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {}", key.trim()));
+        }
+    }
+    let response = request.send().map_err(|error| format!("The model list could not be loaded. {error}"))?;
+    let status = response.status();
+    let body = read_limited_response(response, "model list")?;
+    if !status.is_success() {
+        return Err(format!("The provider returned HTTP {}. Check the API key and base URL.", status.as_u16()));
+    }
+    let models = parse_openai_models(&body);
+    if models.is_empty() {
+        return Err("The provider returned no models. You can still type a model name by hand.".into());
+    }
+    Ok(models)
+}
+
+struct ResolvedModel {
+    provider: String,
+    provider_name: String,
+    kind: String,
+    base_url: String,
+    model: String,
+    key: Option<String>,
+}
+
+fn profile_base(config: &Config, provider: &str) -> (String, String) {
+    let preset = preset_for(provider);
+    let default_base = preset.as_ref().map(|item| item.base_url.to_string()).unwrap_or_default();
+    let profile = config.profiles.get(provider);
+    let base = profile
+        .map(|item| item.base_url.trim().trim_end_matches('/').to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            if config.provider == provider && !config.base_url.trim().is_empty() {
+                config.base_url.trim().trim_end_matches('/').to_string()
+            } else {
+                default_base
+            }
+        });
+    let model = profile
+        .map(|item| item.model.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| if config.provider == provider { config.model.trim().to_string() } else { String::new() });
+    (base, model)
+}
+
+fn resolve_active_model(root: &Path, config: &Config, ollama: &OllamaStatus) -> Option<ResolvedModel> {
+    let provider = config.provider.as_str();
+    if provider == "builtin" {
+        return None;
+    }
+    if provider == "auto" {
+        let model = ollama.models.first()?.clone();
+        return Some(ResolvedModel {
+            provider: "ollama".into(),
+            provider_name: "Ollama (auto)".into(),
+            kind: "ollama".into(),
+            base_url: OLLAMA_BASE_URL.into(),
+            model,
+            key: None,
+        });
+    }
+    let preset = preset_for(provider)?;
+    if !config.ai_enabled {
+        return None;
+    }
+    if provider == "ollama" {
+        let (base, saved_model) = profile_base(config, provider);
+        let model = if !saved_model.is_empty() { saved_model } else { ollama.models.first().cloned().unwrap_or_default() };
+        if !ollama.running || !ollama.models.iter().any(|item| item == &model) {
+            return None;
+        }
+        return Some(ResolvedModel {
+            provider: "ollama".into(),
+            provider_name: preset.name.into(),
+            kind: preset.kind.into(),
+            base_url: if base.is_empty() { OLLAMA_BASE_URL.into() } else { base },
+            model,
+            key: None,
+        });
+    }
+    let (base, model) = profile_base(config, provider);
+    if base.is_empty() || model.is_empty() {
+        return None;
+    }
+    let key = get_provider_key(root, provider);
+    if preset.requires_key && key.is_none() {
+        return None;
+    }
+    Some(ResolvedModel {
+        provider: provider.to_string(),
+        provider_name: preset.name.into(),
+        kind: preset.kind.into(),
+        base_url: base,
+        model,
+        key,
+    })
+}
+
+fn provider_views(root: &Path, config: &Config, ollama: &OllamaStatus, cache: &HashMap<String, Vec<String>>) -> Vec<ProviderView> {
+    provider_presets()
+        .into_iter()
+        .filter(|preset| preset.id != "builtin")
+        .map(|preset| {
+            let (base, model) = profile_base(config, preset.id);
+            let key = get_provider_key(root, preset.id);
+            let models = if preset.id == "ollama" {
+                ollama.models.clone()
+            } else {
+                cache.get(preset.id).cloned().unwrap_or_default()
+            };
+            let has_key = key.is_some();
+            let base_ok = if preset.id == "ollama" { true } else { !base.is_empty() };
+            let key_ok = !preset.requires_key || has_key;
+            let available = if preset.id == "ollama" { !ollama.models.is_empty() } else { base_ok && key_ok && !model.is_empty() };
+            ProviderView {
+                id: preset.id.into(),
+                name: preset.name.into(),
+                subtitle: preset.subtitle.into(),
+                description: preset.description.into(),
+                kind: preset.kind.into(),
+                base_url: base,
+                model,
+                models,
+                has_key,
+                requires_key: preset.requires_key,
+                key_url: preset.key_url.map(str::to_string),
+                available,
+            }
+        })
+        .collect()
+}
+
+fn inspect_attachment(path: &str, with_preview: bool) -> Result<AttachmentView, String> {
+    let input = PathBuf::from(path.trim().trim_matches('"'));
+    if !crate::is_normal_windows_path(&input) || !input.is_file() {
+        return Err("An attached file was not found. Choose a local file.".into());
+    }
+    let canonical = dunce::canonicalize(&input).map_err(|_| "An attached file could not be opened.".to_string())?;
+    let meta = fs::metadata(&canonical).map_err(|_| "An attached file could not be read.".to_string())?;
+    if !meta.is_file() || meta.len() > MAX_ATTACHMENT_BYTES {
+        return Err("Attachments must be files no larger than 4 GB.".into());
+    }
+    let name = canonical.file_name().and_then(|value| value.to_str()).unwrap_or("file").chars().take(160).collect::<String>();
+    let ext = canonical.extension().and_then(|value| value.to_str()).unwrap_or("").to_lowercase();
+    let kind = match ext.as_str() {
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "flv" | "wmv" | "ts" => "video",
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" => "image",
+        "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus" => "audio",
+        "txt" | "md" | "json" | "csv" | "srt" | "vtt" | "pdf" | "doc" | "docx" => "document",
+        _ => "file",
+    };
+    let preview = if with_preview && kind == "image" && meta.len() <= MAX_IMAGE_BYTES {
+        fs::read(&canonical).ok().map(|bytes| {
+            let mime = match ext.as_str() {
+                "png" => "image/png",
+                "jpg" | "jpeg" => "image/jpeg",
+                "webp" => "image/webp",
+                "gif" => "image/gif",
+                "bmp" => "image/bmp",
+                _ => "image/png",
+            };
+            format!("data:{mime};base64,{}", BASE64.encode(bytes))
+        })
+    } else {
+        None
+    };
+    Ok(AttachmentView {
+        path: canonical.to_string_lossy().into_owned(),
+        name,
+        kind: kind.into(),
+        size: meta.len(),
+        preview,
+    })
 }
 
 fn connector_view(root: &Path) -> Vec<ConnectorView> {
@@ -356,10 +952,19 @@ fn connector_view(root: &Path) -> Vec<ConnectorView> {
 
 fn build_view(app: &AppHandle, root: &Path) -> Result<AssistantView, String> {
     let controls = admin::controls(app);
-    let config = load_config(root);
-    let has_key = get_key(root).is_some();
+    let config = normalize_config(load_config(root));
+    migrate_legacy_secrets(root, &config);
+    let cache = load_model_cache(root);
+    let ollama = detect_ollama();
+    let active = if controls.allow_remote_ai { resolve_active_model(root, &config, &ollama) } else { None };
+    let has_key = matches!(config.provider.as_str(), "freebuff" | "claude" | "chatgpt" | "custom")
+        && get_provider_key(root, &config.provider).is_some();
     let downloads = downloads_root(app)?.join("XEN Assistant");
     let conversation: Conversation = read_json(&root.join("conversation.json"));
+    let provider_name = active
+        .as_ref()
+        .map(|model| model.provider_name.clone())
+        .unwrap_or_else(|| "Built-in local planner".into());
     Ok(AssistantView {
         enabled: controls.assistant_enabled,
         allow_downloads: controls.allow_downloads,
@@ -368,9 +973,14 @@ fn build_view(app: &AppHandle, root: &Path) -> Result<AssistantView, String> {
         allow_remote_ai: controls.allow_remote_ai,
         allow_connectors: controls.allow_connectors,
         has_key,
-        ai_enabled: config.ai_enabled && has_key,
-        base_url: config.base_url,
-        model: config.model,
+        ai_enabled: active.is_some(),
+        selected_provider: config.provider.clone(),
+        provider: active.as_ref().map(|model| model.provider.clone()).unwrap_or_else(|| "builtin".into()),
+        provider_name,
+        base_url: active.as_ref().map(|model| model.base_url.clone()).unwrap_or_else(|| config.base_url.clone()),
+        model: active.as_ref().map(|model| model.model.clone()).unwrap_or_else(|| config.model.clone()),
+        providers: provider_views(root, &config, &ollama, &cache),
+        ollama,
         connectors: connector_view(root),
         catalog: catalog(),
         messages: conversation.messages,
@@ -391,49 +1001,203 @@ pub(crate) fn assistant_reset(app: AppHandle) -> Result<AssistantView, String> {
     build_view(&app, &root)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ModelList {
+    pub models: Vec<String>,
+    pub message: String,
+}
+
 #[tauri::command]
 pub(crate) fn assistant_save_config(
     app: AppHandle,
+    provider: String,
     base_url: String,
     model: String,
     api_key: Option<String>,
     ai_enabled: bool,
 ) -> Result<AssistantView, String> {
     let root = assistant_root(&app)?;
-    let base_url = base_url.trim().trim_end_matches('/').to_string();
-    let model = model.trim().to_string();
-    if base_url.len() > 300 || model.len() > 120 || model.contains(['\r', '\n']) {
-        return Err("Check the AI endpoint and model name.".into());
+    let provider = provider.trim().to_lowercase();
+    let controls = admin::controls(&app);
+    let mut config = normalize_config(load_config(&root));
+    migrate_legacy_secrets(&root, &config);
+    if provider == "auto" || provider == "builtin" {
+        config.provider = provider.clone();
+        config.ai_enabled = false;
+        write_json(&root.join("config.json"), &config)?;
+        audit_actor(&app, "assistant", if provider == "builtin" { "Selected the built-in local planner" } else { "Selected automatic model detection" });
+        return build_view(&app, &root);
     }
-    if !base_url.is_empty() {
-        let parsed = Url::parse(&base_url).map_err(|_| "Enter a complete https API address.")?;
-        let host = parsed.host_str().unwrap_or("");
-        let loopback = matches!(host, "localhost" | "127.0.0.1" | "::1");
-        if !(parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback)) || !parsed.username().is_empty() {
-            return Err("The AI API address must use https (localhost http is allowed for local models).".into());
-        }
+    if !controls.allow_remote_ai {
+        return Err("AI model endpoints are disabled by the admin.".into());
+    }
+    let preset = preset_for(&provider).ok_or("Unknown AI provider.")?;
+    let base_url = validate_ai_base_url(&provider, &base_url)?;
+    if provider == "custom" && base_url.is_empty() {
+        return Err("Enter the API base URL for the custom endpoint.".into());
+    }
+    let model = model.trim().to_string();
+    if model.chars().count() > 160 || model.contains(['\r', '\n', '\t']) {
+        return Err("Check the model name.".into());
     }
     let mut secrets = read_secret_map(&root);
+    let key_name = provider_key_name(&provider);
     match api_key {
         Some(key) if key.trim().is_empty() => {
-            secrets.remove("ai-key");
+            secrets.remove(&key_name);
         }
         Some(key) => {
             if key.len() > 512 || key.contains(['\r', '\n']) {
                 return Err("The API key is not valid.".into());
             }
-            secrets.insert("ai-key".into(), key.trim().to_string());
+            secrets.insert(key_name.clone(), key.trim().to_string());
         }
         None => {}
     }
     write_secret_map(&root, &secrets)?;
-    let has_key = secrets.get("ai-key").is_some_and(|key| !key.is_empty());
-    if ai_enabled && (!has_key || base_url.is_empty() || model.is_empty()) {
-        return Err("Add an API key, a base URL and a model name before enabling remote AI.".into());
+    let has_key = secrets.get(&key_name).is_some_and(|key| !key.is_empty());
+    if ai_enabled && model.is_empty() {
+        return Err(if provider == "ollama" { "Choose an installed Ollama model.".into() } else { "Choose a model or type its name.".into() });
     }
-    write_json(&root.join("config.json"), &Config { base_url, model, ai_enabled: ai_enabled && has_key })?;
-    audit_actor(&app, "assistant", "Saved assistant AI settings");
+    if ai_enabled && preset.requires_key && !has_key {
+        return Err(format!("Add an API key for {} before enabling this provider.", preset.name));
+    }
+    if ai_enabled && base_url.is_empty() {
+        return Err("Enter the API base URL.".into());
+    }
+    config.provider = provider.clone();
+    config.base_url = base_url.clone();
+    config.model = model.clone();
+    config.ai_enabled = ai_enabled;
+    config.profiles.insert(provider.clone(), Profile { base_url, model });
+    write_json(&root.join("config.json"), &config)?;
+    audit_actor(&app, "assistant", &format!("Saved assistant AI settings: {}", preset.name));
     build_view(&app, &root)
+}
+
+#[tauri::command]
+pub(crate) fn assistant_list_models(
+    app: AppHandle,
+    provider: String,
+    base_url: Option<String>,
+    api_key: Option<String>,
+) -> Result<ModelList, String> {
+    let root = assistant_root(&app)?;
+    let controls = admin::controls(&app);
+    let provider = provider.trim().to_lowercase();
+    let preset = preset_for(&provider).ok_or("Unknown AI provider.")?;
+    if matches!(provider.as_str(), "builtin" | "auto") {
+        return Err("Choose a model provider first.".into());
+    }
+    if provider != "ollama" && !controls.allow_remote_ai {
+        return Err("AI model endpoints are disabled by the admin.".into());
+    }
+    let ollama = detect_ollama();
+    if provider == "ollama" {
+        let models = ollama.models.clone();
+        if models.is_empty() {
+            return Err(ollama.message);
+        }
+        let _ = save_model_cache_entry(&root, &provider, models.clone());
+        return Ok(ModelList { message: format!("Found {} Ollama model(s).", models.len()), models });
+    }
+    let config = normalize_config(load_config(&root));
+    migrate_legacy_secrets(&root, &config);
+    let (saved_base, _) = profile_base(&config, &provider);
+    let raw_base = base_url.unwrap_or_default();
+    let base = if raw_base.trim().is_empty() { validate_ai_base_url(&provider, &saved_base)? } else { validate_ai_base_url(&provider, &raw_base)? };
+    if base.is_empty() {
+        return Err("Enter the API base URL first.".into());
+    }
+    let key = match api_key {
+        Some(value) if !value.trim().is_empty() => {
+            if value.len() > 512 || value.contains(['\r', '\n']) {
+                return Err("The API key is not valid.".into());
+            }
+            Some(value.trim().to_string())
+        }
+        _ => get_provider_key(&root, &provider),
+    };
+    let models = fetch_provider_models(&provider, &base, key.as_deref(), &ollama)?;
+    save_model_cache_entry(&root, &provider, models.clone())?;
+    audit_actor(&app, "assistant", &format!("Loaded {} model(s) from {}", models.len(), preset.name));
+    Ok(ModelList { message: format!("Found {} model(s) from {}.", models.len(), preset.name), models })
+}
+
+#[tauri::command]
+pub(crate) fn assistant_select_model(app: AppHandle, provider: String, model: String) -> Result<AssistantView, String> {
+    let root = assistant_root(&app)?;
+    let provider = provider.trim().to_lowercase();
+    let model = model.trim().to_string();
+    let controls = admin::controls(&app);
+    let mut config = normalize_config(load_config(&root));
+    migrate_legacy_secrets(&root, &config);
+    if provider == "builtin" || provider == "auto" {
+        config.provider = provider.clone();
+        config.ai_enabled = false;
+        write_json(&root.join("config.json"), &config)?;
+        audit_actor(&app, "assistant", if provider == "builtin" { "Switched chat to the built-in local planner" } else { "Switched chat to automatic model detection" });
+        return build_view(&app, &root);
+    }
+    if !controls.allow_remote_ai {
+        return Err("AI model endpoints are disabled by the admin.".into());
+    }
+    let preset = preset_for(&provider).ok_or("Unknown AI provider.")?;
+    if provider == "ollama" {
+        let ollama = detect_ollama();
+        if model.is_empty() || !ollama.models.iter().any(|item| item == &model) {
+            return Err("That Ollama model is not detected. Open Ollama and refresh models.".into());
+        }
+        let (base, _) = profile_base(&config, &provider);
+        let base = if base.is_empty() { OLLAMA_BASE_URL.to_string() } else { validate_ai_base_url(&provider, &base)? };
+        config.provider = provider.clone();
+        config.base_url = base.clone();
+        config.model = model.clone();
+        config.ai_enabled = true;
+        config.profiles.insert(provider, Profile { base_url: base, model });
+        write_json(&root.join("config.json"), &config)?;
+        audit_actor(&app, "assistant", "Switched chat to an Ollama model");
+        return build_view(&app, &root);
+    }
+    if preset.requires_key && get_provider_key(&root, &provider).is_none() {
+        return Err(format!("Add an API key for {} in AI and connectors first.", preset.name));
+    }
+    if model.is_empty() || model.chars().count() > 160 || model.contains(['\r', '\n']) {
+        return Err("Choose a model first.".into());
+    }
+    let (base, _) = profile_base(&config, &provider);
+    let base = validate_ai_base_url(&provider, &base)?;
+    if base.is_empty() {
+        return Err("Enter the API base URL in AI and connectors first.".into());
+    }
+    config.provider = provider.clone();
+    config.base_url = base.clone();
+    config.model = model.clone();
+    config.ai_enabled = true;
+    config.profiles.insert(provider.clone(), Profile { base_url: base, model });
+    write_json(&root.join("config.json"), &config)?;
+    audit_actor(&app, "assistant", &format!("Switched chat model provider to {}", preset.name));
+    build_view(&app, &root)
+}
+
+#[tauri::command]
+pub(crate) fn assistant_inspect_attachments(app: AppHandle, paths: Vec<String>) -> Result<Vec<AttachmentView>, String> {
+    let controls = admin::controls(&app);
+    if !controls.assistant_enabled {
+        return Err("The assistant is disabled by the admin.".into());
+    }
+    if paths.len() > MAX_ATTACHMENTS {
+        return Err(format!("Attach up to {MAX_ATTACHMENTS} files at a time."));
+    }
+    let mut out: Vec<AttachmentView> = Vec::new();
+    for path in paths {
+        let view = inspect_attachment(&path, true)?;
+        if !out.iter().any(|item| item.path == view.path) {
+            out.push(view);
+        }
+    }
+    Ok(out)
 }
 
 fn actor_email(app: &AppHandle) -> String {
@@ -464,10 +1228,6 @@ fn valid_mcp_url(value: &str) -> Result<String, String> {
         return Err("The connector URL must start with https:// (localhost http is allowed for local tools).".into());
     }
     Ok(url.to_string())
-}
-
-fn valid_connector(url: &str) -> bool {
-    valid_mcp_url(url).is_ok()
 }
 
 #[tauri::command]
@@ -1050,7 +1810,7 @@ fn token_number(token: &str) -> Option<u32> {
     token.trim_matches(|ch: char| !ch.is_ascii_alphanumeric()).parse::<u32>().ok().or_else(|| word_number(token))
 }
 
-fn local_plan(text: &str) -> Plan {
+fn local_plan(text: &str, attachments: &[Attachment]) -> Plan {
     let lower = text.to_lowercase();
     let words: Vec<String> = text
         .split_whitespace()
@@ -1119,7 +1879,9 @@ fn local_plan(text: &str) -> Plan {
         }
     }
 
-    let local_file = paths.first().cloned();
+    let local_file = paths.first().cloned().or_else(|| {
+        attachments.iter().find(|item| item.kind == "video").map(|item| item.path.clone())
+    });
     let title = extract_title(text).or_else(|| {
         local_file.as_ref().map(|path| {
             Path::new(path)
@@ -1212,6 +1974,7 @@ fn system_prompt(ctx: &RunCtx) -> String {
     let mut prompt = String::from(
         "You are XEN Assistant, the production assistant inside XEN Creator Studio on Windows.\n\
 You help the user download media they have rights to use, cut long videos or movies into numbered Shorts and Reels, prepare captions, and send finished clips to Post.\n\
+The user may attach images, videos, audio or documents. Use the local path of an attached video as the create_reels input when the user asks to split it. Use image attachments as visual context.\n\
 Reply ONLY with valid JSON in this shape:\n\
 {\"say\":\"short friendly message\",\"actions\":[...],\"post\":{\"platform\":\"instagram|facebook|tiktok|youtube|threads|x|snapchat|linkedin\",\"caption\":\"...\",\"hashtags\":\"#tag1 #tag2\",\"videoPath\":\"\"}}\n\
 Allowed actions:\n\
@@ -1239,47 +2002,206 @@ Rules: use max 5 actions. Use only these tools. For a download then split, use d
     prompt
 }
 
-fn call_remote_ai(ctx: &RunCtx, config: &Config, key: &str, text: &str, history: &[ChatMessage]) -> Result<Plan, String> {
-    let client = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(90))
-        .build()
-        .map_err(|_| "The AI network client could not start.".to_string())?;
+fn attachment_images(attachments: &[Attachment]) -> Vec<(String, String)> {
+    let mut images: Vec<(String, String)> = Vec::new();
+    for item in attachments.iter().filter(|item| item.kind == "image").take(4) {
+        let path = Path::new(&item.path);
+        let Ok(meta) = fs::metadata(path) else {
+            continue;
+        };
+        if meta.len() > MAX_IMAGE_BYTES {
+            continue;
+        }
+        let Ok(bytes) = fs::read(path) else {
+            continue;
+        };
+        let ext = path.extension().and_then(|value| value.to_str()).unwrap_or("").to_lowercase();
+        let mime = match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "bmp" => "image/bmp",
+            _ => "image/png",
+        };
+        images.push((mime.to_string(), BASE64.encode(bytes)));
+    }
+    images
+}
+
+fn build_user_content(ctx: &RunCtx, text: &str, history: &[ChatMessage], attachments: &[Attachment]) -> String {
     let mut transcript = String::new();
     for message in history.iter().rev().take(8).collect::<Vec<_>>().into_iter().rev() {
         transcript.push_str(&format!("{}: {}\n", message.role, message.text.chars().take(700).collect::<String>()));
     }
-    let user_content = format!("Conversation so far:\n{transcript}\nUser request: {text}");
-    let endpoint = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
-    let body = json!({
-        "model": config.model,
-        "temperature": 0.2,
-        "messages": [
-            { "role": "system", "content": system_prompt(ctx) },
-            { "role": "user", "content": user_content }
-        ]
-    });
-    let response = client
-        .post(&endpoint)
-        .header(reqwest::header::AUTHORIZATION, format!("Bearer {key}"))
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(serde_json::to_vec(&body).map_err(|_| "The AI request could not be encoded.".to_string())?)
-        .send()
-        .map_err(|error| format!("The AI endpoint could not be reached. {error}"))?;
-    let status = response.status();
-    let text_body = response.text().map_err(|_| "The AI reply could not be read.".to_string())?;
-    if text_body.len() > 512 * 1024 {
-        return Err("The AI reply was too large.".into());
+    let mut content = format!("Conversation so far:\n{transcript}\nUser request: {text}");
+    if !attachments.is_empty() {
+        content.push_str("\nAttachments:\n");
+        for item in attachments {
+            content.push_str(&format!("- {} ({}, {} bytes): {}\n", item.name, item.kind, item.size, item.path));
+        }
     }
-    if !status.is_success() {
-        return Err(format!("The AI endpoint returned HTTP {}. Check the API key, model and base URL.", status.as_u16()));
+    if let Some(last) = &ctx.last_video {
+        content.push_str(&format!("Last video artifact: {last}\n"));
     }
-    let reply: Value = serde_json::from_str(&text_body).map_err(|_| "The AI endpoint sent an unexpected reply.".to_string())?;
-    let content = reply
+    content
+}
+
+fn parse_openai_reply(body: &str) -> Result<String, String> {
+    let reply: Value = serde_json::from_str(body).map_err(|_| "The AI endpoint sent an unexpected reply.".to_string())?;
+    if let Some(message) = reply.pointer("/error/message").and_then(Value::as_str) {
+        return Err(format!("The AI provider returned an error: {}", message.chars().take(240).collect::<String>()));
+    }
+    reply
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
-        .ok_or("The AI endpoint returned no message content.")?;
-    parse_ai_plan(content)
+        .map(str::to_string)
+        .ok_or_else(|| "The AI endpoint returned no message content.".to_string())
+}
+
+fn parse_anthropic_reply(body: &str) -> Result<String, String> {
+    let reply: Value = serde_json::from_str(body).map_err(|_| "The AI endpoint sent an unexpected reply.".to_string())?;
+    if let Some(message) = reply.pointer("/error/message").and_then(Value::as_str) {
+        return Err(format!("The AI provider returned an error: {}", message.chars().take(240).collect::<String>()));
+    }
+    let parts = reply.get("content").and_then(Value::as_array).ok_or("The AI endpoint returned no message content.")?;
+    let mut text = String::new();
+    for part in parts {
+        if part.get("type").and_then(Value::as_str) == Some("text") {
+            if let Some(value) = part.get("text").and_then(Value::as_str) {
+                text.push_str(value);
+            }
+        }
+    }
+    if text.trim().is_empty() {
+        Err("The AI endpoint returned no message content.".into())
+    } else {
+        Ok(text)
+    }
+}
+
+fn parse_ollama_reply(body: &str) -> Result<String, String> {
+    let reply: Value = serde_json::from_str(body).map_err(|_| "Ollama sent an unexpected reply.".to_string())?;
+    if let Some(message) = reply.get("error").and_then(Value::as_str) {
+        return Err(format!("Ollama returned an error: {}", message.chars().take(240).collect::<String>()));
+    }
+    reply
+        .pointer("/message/content")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| "Ollama returned no message content.".to_string())
+}
+
+fn call_model(ctx: &RunCtx, active: &ResolvedModel, text: &str, history: &[ChatMessage], attachments: &[Attachment]) -> Result<Plan, String> {
+    let mut builder = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(if active.kind == "ollama" { 240 } else { 120 }));
+    if active.kind == "ollama" {
+        builder = builder.no_proxy();
+    }
+    let client = builder
+        .build()
+        .map_err(|_| "The AI network client could not start.".to_string())?;
+    let user_content = build_user_content(ctx, text, history, attachments);
+    let images = attachment_images(attachments);
+    let reply_text = if active.kind == "ollama" {
+        let base = active.base_url.trim_end_matches('/').trim_end_matches("/v1");
+        let endpoint = format!("{base}/api/chat");
+        let mut user_message = json!({ "role": "user", "content": user_content });
+        if !images.is_empty() {
+            user_message["images"] = json!(images.iter().map(|(_, data)| data.clone()).collect::<Vec<_>>());
+        }
+        let body = json!({
+            "model": active.model,
+            "stream": false,
+            "format": "json",
+            "options": { "temperature": 0.2 },
+            "messages": [
+                { "role": "system", "content": system_prompt(ctx) },
+                user_message
+            ]
+        });
+        let response = client
+            .post(&endpoint)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(serde_json::to_vec(&body).map_err(|_| "The AI request could not be encoded.".to_string())?)
+            .send()
+            .map_err(|error| format!("Ollama could not be reached. Open Ollama and try again. {error}"))?;
+        let status = response.status();
+        let text_body = read_limited_response(response, "Ollama")?;
+        if !status.is_success() {
+            return Err(format!("Ollama returned HTTP {}. Check that the model is installed and running.", status.as_u16()));
+        }
+        parse_ollama_reply(&text_body)?
+    } else if active.kind == "anthropic" {
+        let key = active.key.as_deref().ok_or("An Anthropic API key is required.")?;
+        let endpoint = format!("{}/messages", active.base_url.trim_end_matches('/'));
+        let mut parts: Vec<Value> = vec![json!({ "type": "text", "text": user_content })];
+        for (mime, data) in &images {
+            parts.push(json!({
+                "type": "image",
+                "source": { "type": "base64", "media_type": mime, "data": data }
+            }));
+        }
+        let body = json!({
+            "model": active.model,
+            "max_tokens": 2000,
+            "temperature": 0.2,
+            "system": system_prompt(ctx),
+            "messages": [{ "role": "user", "content": parts }]
+        });
+        let response = client
+            .post(&endpoint)
+            .header("x-api-key", key.trim())
+            .header("anthropic-version", "2023-06-01")
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(serde_json::to_vec(&body).map_err(|_| "The AI request could not be encoded.".to_string())?)
+            .send()
+            .map_err(|error| format!("The AI endpoint could not be reached. {error}"))?;
+        let status = response.status();
+        let text_body = read_limited_response(response, "AI")?;
+        if !status.is_success() {
+            return Err(format!("The AI endpoint returned HTTP {}. Check the API key, model and base URL.", status.as_u16()));
+        }
+        parse_anthropic_reply(&text_body)?
+    } else {
+        let endpoint = format!("{}/chat/completions", active.base_url.trim_end_matches('/'));
+        let content = if images.is_empty() {
+            json!(user_content)
+        } else {
+            let mut parts: Vec<Value> = vec![json!({ "type": "text", "text": user_content })];
+            for (mime, data) in &images {
+                parts.push(json!({
+                    "type": "image_url",
+                    "image_url": { "url": format!("data:{mime};base64,{data}") }
+                }));
+            }
+            Value::Array(parts)
+        };
+        let body = json!({
+            "model": active.model,
+            "temperature": 0.2,
+            "messages": [
+                { "role": "system", "content": system_prompt(ctx) },
+                { "role": "user", "content": content }
+            ]
+        });
+        let mut request = client
+            .post(&endpoint)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(serde_json::to_vec(&body).map_err(|_| "The AI request could not be encoded.".to_string())?);
+        if let Some(key) = &active.key {
+            request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {}", key.trim()));
+        }
+        let response = request.send().map_err(|error| format!("The AI endpoint could not be reached. {error}"))?;
+        let status = response.status();
+        let text_body = read_limited_response(response, "AI")?;
+        if !status.is_success() {
+            return Err(format!("The AI endpoint returned HTTP {}. Check the API key, model and base URL.", status.as_u16()));
+        }
+        parse_openai_reply(&text_body)?
+    };
+    parse_ai_plan(&reply_text)
 }
 
 struct RunCtx {
@@ -1614,7 +2536,7 @@ fn execute_action(ctx: &mut RunCtx, action: &PlanAction) -> ToolRun {
     }
 }
 
-fn chat_impl(app: &AppHandle, text: &str) -> Result<AssistantView, String> {
+fn chat_impl(app: &AppHandle, text: &str, attachment_paths: &[String]) -> Result<AssistantView, String> {
     let root = assistant_root(app)?;
     let assistant = app.state::<Assistant>();
     let _guard = assistant.lock.lock().map_err(|_| "The assistant is busy.".to_string())?;
@@ -1622,12 +2544,28 @@ fn chat_impl(app: &AppHandle, text: &str) -> Result<AssistantView, String> {
     if !controls.assistant_enabled {
         return Err("The assistant is disabled by the admin.".into());
     }
-    let text = text.trim();
-    if text.is_empty() || text.chars().count() > MAX_TEXT {
-        return Err("Type a request first (8000 characters or fewer).".into());
+    if attachment_paths.len() > MAX_ATTACHMENTS {
+        return Err(format!("Attach up to {MAX_ATTACHMENTS} files at a time."));
     }
-    let config = load_config(&root);
-    let key = get_key(&root);
+    let mut attachments: Vec<Attachment> = Vec::new();
+    for path in attachment_paths {
+        let inspected = inspect_attachment(path, false)?;
+        if !attachments.iter().any(|item| item.path == inspected.path) {
+            attachments.push(Attachment { path: inspected.path, name: inspected.name, kind: inspected.kind, size: inspected.size });
+        }
+    }
+    let raw_text = text.trim();
+    if raw_text.chars().count() > MAX_TEXT {
+        return Err("Keep the request to 8000 characters or fewer.".into());
+    }
+    if raw_text.is_empty() && attachments.is_empty() {
+        return Err("Type a request or attach a file first.".into());
+    }
+    let text = if raw_text.is_empty() { "Use the attached file." } else { raw_text };
+    let config = normalize_config(load_config(&root));
+    migrate_legacy_secrets(&root, &config);
+    let ollama = if matches!(config.provider.as_str(), "auto" | "ollama") { detect_ollama() } else { OllamaStatus::default() };
+    let active = resolve_active_model(&root, &config, &ollama);
     let mut conversation: Conversation = read_json(&root.join("conversation.json"));
     let user_message = ChatMessage {
         id: Uuid::new_v4().to_string(),
@@ -1636,6 +2574,7 @@ fn chat_impl(app: &AppHandle, text: &str) -> Result<AssistantView, String> {
         tool_runs: Vec::new(),
         artifacts: Vec::new(),
         post: None,
+        attachments: attachments.clone(),
         created_at: now_ms(),
     };
     conversation.messages.push(user_message);
@@ -1647,11 +2586,12 @@ fn chat_impl(app: &AppHandle, text: &str) -> Result<AssistantView, String> {
         controls,
         artifacts: Vec::new(),
         runs: Vec::new(),
-        last_video: None,
+        last_video: attachments.iter().find(|item| item.kind == "video").map(|item| item.path.clone()),
         downloads_display,
         connector_tools: Vec::new(),
     };
-    if ctx.controls.allow_connectors && ctx.controls.allow_remote_ai && config.ai_enabled && key.is_some() && !config.base_url.is_empty() && !config.model.is_empty() {
+    let use_model = ctx.controls.allow_remote_ai && active.is_some();
+    if ctx.controls.allow_connectors && use_model {
         for connector in load_connectors(&root).into_iter().filter(|row| row.enabled).take(5) {
             if let Ok(mut session) = McpSession::new(&connector.url, connector_token(&root, &connector.id)) {
                 if let Ok(tools) = session.list_tools() {
@@ -1662,28 +2602,21 @@ fn chat_impl(app: &AppHandle, text: &str) -> Result<AssistantView, String> {
             }
         }
     }
-    let mut used_remote = false;
-    let mut plan = if ctx.controls.allow_remote_ai && config.ai_enabled {
-        if let Some(key) = key.as_deref() {
-            if !config.base_url.is_empty() && !config.model.is_empty() {
-                match call_remote_ai(&ctx, &config, key, text, &conversation.messages) {
-                    Ok(plan) => {
-                        used_remote = true;
-                        plan
-                    }
-                    Err(error) => {
-                        ctx.runs.push(ToolRun { tool: "remote_ai".into(), ok: false, summary: error });
-                        local_plan(text)
-                    }
-                }
-            } else {
-                local_plan(text)
+    let mut used_model: Option<String> = None;
+    let mut plan = if use_model {
+        let model = active.as_ref().expect("active model checked");
+        match call_model(&ctx, model, text, &conversation.messages, &attachments) {
+            Ok(plan) => {
+                used_model = Some(format!("{} · {}", model.provider_name, model.model));
+                plan
             }
-        } else {
-            local_plan(text)
+            Err(error) => {
+                ctx.runs.push(ToolRun { tool: "model".into(), ok: false, summary: format!("{error} Used the built-in planner instead.") });
+                local_plan(text, &attachments)
+            }
         }
     } else {
-        local_plan(text)
+        local_plan(text, &attachments)
     };
     if plan.actions.len() > MAX_ACTIONS {
         plan.actions.truncate(MAX_ACTIONS);
@@ -1696,21 +2629,18 @@ fn chat_impl(app: &AppHandle, text: &str) -> Result<AssistantView, String> {
     }
     let mut reply = plan.say.trim().to_string();
     if reply.is_empty() {
-        reply = if summaries.is_empty() { "Done.".into() } else { "Done.".into() };
+        reply = "Done.".into();
     }
     if !summaries.is_empty() {
         reply.push_str("\n\n");
         reply.push_str(&summaries.join("\n"));
-        if used_remote {
-            reply.push_str("\n\n(Planned with your configured AI endpoint.)");
+        if let Some(model) = &used_model {
+            reply.push_str(&format!("\n\n(Planned with {model}.)"));
         }
-    } else if !used_remote && plan.actions.is_empty() {
-        reply = plan.say;
+    } else if let Some(model) = &used_model {
+        reply.push_str(&format!("\n\n(Planned with {model}.)"));
     }
     let mut post = plan.post;
-    if post.is_none() && !ctx.artifacts.iter().any(|artifact| artifact.kind == "video") {
-        // no post draft for non-media actions
-    }
     if let Some(draft) = post.as_mut() {
         if draft.platform.is_empty() {
             draft.platform = detect_platform(text).to_string();
@@ -1736,6 +2666,7 @@ fn chat_impl(app: &AppHandle, text: &str) -> Result<AssistantView, String> {
         tool_runs: ctx.runs.clone(),
         artifacts: ctx.artifacts.clone(),
         post,
+        attachments: Vec::new(),
         created_at: now_ms(),
     };
     conversation.messages.push(assistant_message);
@@ -1748,8 +2679,9 @@ fn chat_impl(app: &AppHandle, text: &str) -> Result<AssistantView, String> {
 }
 
 #[tauri::command]
-pub(crate) async fn assistant_chat(app: AppHandle, text: String) -> Result<AssistantView, String> {
-    tauri::async_runtime::spawn_blocking(move || chat_impl(&app, &text))
+pub(crate) async fn assistant_chat(app: AppHandle, text: String, attachments: Option<Vec<String>>) -> Result<AssistantView, String> {
+    let paths = attachments.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || chat_impl(&app, &text, &paths))
         .await
         .map_err(|_| "The assistant stopped unexpectedly.".to_string())?
 }
@@ -1782,7 +2714,7 @@ mod tests {
 
     #[test]
     fn local_planner_understands_numbered_reels() {
-        let plan = local_plan("Split \"C:\\no-such-file.mp4\" into 5 reels titled \"Zoo Reel\" for Facebook");
+        let plan = local_plan("Split \"C:\\no-such-file.mp4\" into 5 reels titled \"Zoo Reel\" for Facebook", &[]);
         assert_eq!(plan.actions.len(), 1);
         match &plan.actions[0] {
             PlanAction::CreateReels { count, style, title, .. } => {
@@ -1797,7 +2729,7 @@ mod tests {
 
     #[test]
     fn local_planner_understands_seconds_and_season_labels() {
-        let plan = local_plan("make 30 second episodes from \"C:\\no-such-file.mp4\" season 2 with 4 episodes per season");
+        let plan = local_plan("make 30 second episodes from \"C:\\no-such-file.mp4\" season 2 with 4 episodes per season", &[]);
         match &plan.actions[0] {
             PlanAction::CreateReels { part_seconds, style, start_season, episodes_per_season, .. } => {
                 assert_eq!(*part_seconds, Some(30.0));
@@ -1836,5 +2768,66 @@ mod tests {
         let plan = parse_ai_plan("```json\n{\"say\":\"Ready\",\"actions\":[{\"action\":\"download\",\"url\":\"https://example.com/a\",\"mode\":\"best\"}]}\n```").unwrap();
         assert_eq!(plan.say, "Ready");
         assert_eq!(plan.actions.len(), 1);
+    }
+
+    #[test]
+    fn ollama_tags_and_model_lists_parse() {
+        let tags = parse_ollama_tags(r#"{"models":[{"name":"llama3.2:latest"},{"model":"qwen2.5:7b"},{"name":"llama3.2:latest"}]}"#);
+        assert_eq!(tags, vec!["llama3.2:latest".to_string(), "qwen2.5:7b".to_string()]);
+        let openai = parse_openai_models(r#"{"data":[{"id":"gpt-4.1"},{"id":"gpt-4o-mini"}]}"#);
+        assert_eq!(openai, vec!["gpt-4.1".to_string(), "gpt-4o-mini".to_string()]);
+        let anthropic = parse_openai_models(r#"{"data":[{"id":"claude-sonnet-4-5","type":"model"}]}"#);
+        assert_eq!(anthropic, vec!["claude-sonnet-4-5".to_string()]);
+    }
+
+    #[test]
+    fn provider_url_rules_and_presets() {
+        assert_eq!(validate_ai_base_url("freebuff", "").unwrap(), FREEBUFF_BASE_URL);
+        assert_eq!(validate_ai_base_url("claude", "").unwrap(), CLAUDE_BASE_URL);
+        assert_eq!(validate_ai_base_url("chatgpt", "").unwrap(), CHATGPT_BASE_URL);
+        assert_alias();
+        assert!(validate_ai_base_url("custom", "http://example.com/v1").is_err());
+        assert!(validate_ai_base_url("custom", "http://127.0.0.1:8080/v1").is_ok());
+        assert!(validate_ai_base_url("ollama", "https://example.com/v1").is_err());
+        assert!(validate_ai_base_url("ollama", "http://127.0.0.1:11434/v1").is_ok());
+        assert!(validate_ai_base_url("chatgpt", "https://user:pass@api.openai.com/v1").is_err());
+        assert!(validate_ai_base_url("builtin", "https://example.com").is_err());
+    }
+
+    fn assert_alias() {
+        assert_eq!(preset_for("freebuff").unwrap().base_url, FREEBUFF_BASE_URL);
+        assert!(preset_for("builtin").is_some());
+        assert!(preset_for("missing").is_none());
+    }
+
+    #[test]
+    fn local_planner_uses_attached_video() {
+        let attachments = vec![Attachment {
+            path: "C:\\no-such-file.mp4".into(),
+            name: "no-such-file.mp4".into(),
+            kind: "video".into(),
+            size: 10,
+        }];
+        let plan = local_plan("Split the attached video into 3 reels titled \"Trip\" for Facebook", &attachments);
+        assert_eq!(plan.actions.len(), 1);
+        match &plan.actions[0] {
+            PlanAction::CreateReels { input, count, title, .. } => {
+                assert_eq!(input.as_deref(), Some("C:\\no-such-file.mp4"));
+                assert_eq!(*count, Some(3));
+                assert_eq!(title.as_deref(), Some("Trip"));
+            }
+            other => panic!("unexpected action {other:?}"),
+        }
+        assert_eq!(plan.post.unwrap().platform, "facebook");
+    }
+
+    #[test]
+    fn provider_replies_parse() {
+        assert_eq!(parse_openai_reply(r#"{"choices":[{"message":{"content":"ok"}}]}"#).unwrap(), "ok");
+        assert_eq!(parse_anthropic_reply(r#"{"content":[{"type":"text","text":"ok"}]}"#).unwrap(), "ok");
+        assert_eq!(parse_ollama_reply(r#"{"message":{"content":"ok"}}"#).unwrap(), "ok");
+        assert!(parse_openai_reply(r#"{"error":{"message":"bad key"}}"#).unwrap_err().contains("bad key"));
+        assert!(parse_anthropic_reply(r#"{"content":[]}"#).is_err());
+        assert!(parse_ollama_reply(r#"{"error":"model missing"}"#).unwrap_err().contains("model missing"));
     }
 }

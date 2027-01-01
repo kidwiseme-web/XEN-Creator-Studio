@@ -1185,6 +1185,9 @@ fn main() {
             assistant::assistant_chat,
             assistant::assistant_reset,
             assistant::assistant_save_config,
+            assistant::assistant_list_models,
+            assistant::assistant_select_model,
+            assistant::assistant_inspect_attachments,
             assistant::assistant_open_path,
             assistant::assistant_connector_save,
             assistant::assistant_connector_remove,
@@ -1503,7 +1506,7 @@ mod path_tests {
     fn external_links_allow_only_the_xen_project() {
         for good in [
             "https://github.com/kidwiseme-web/XEN-Creator-Studio",
-            "https://github.com/kidwiseme-web/XEN-Creator-Studio/releases/latest/download/XEN-Creator-Studio-0.1.49-windows-arm64.zip",
+            "https://github.com/kidwiseme-web/XEN-Creator-Studio/releases/latest/download/XEN-Creator-Studio-0.1.50-windows-arm64.zip",
             "https://github.com/kidwiseme-web/XEN-Creator-Studio/issues",
         ] {
             assert!(external_link_allowed(good), "{good}");

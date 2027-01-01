@@ -1,12 +1,21 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 type ToolRun = { tool: string; ok: boolean; summary: string };
 type Artifact = { path: string; label: string; kind: string };
 type PostDraft = { platform: string; caption: string; hashtags: string; videoPath: string };
-type ChatMessage = { id: string; role: string; text: string; toolRuns: ToolRun[]; artifacts: Artifact[]; post: PostDraft | null; createdAt: number };
+type Attachment = { path: string; name: string; kind: string; size: number };
+type AttachmentView = Attachment & { preview: string | null };
+type ChatMessage = { id: string; role: string; text: string; toolRuns: ToolRun[]; artifacts: Artifact[]; post: PostDraft | null; attachments: Attachment[]; createdAt: number };
 type Connector = { id: string; name: string; url: string; enabled: boolean; hasToken: boolean };
 type CatalogItem = { name: string; category: string; description: string; url: string; docsUrl: string; tokenHint: string };
+type OllamaStatus = { running: boolean; installed: boolean; models: string[]; message: string };
+type Provider = {
+  id: string; name: string; subtitle: string; description: string; kind: string;
+  baseUrl: string; model: string; models: string[]; hasKey: boolean; requiresKey: boolean;
+  keyUrl: string | null; available: boolean;
+};
 type View = {
   enabled: boolean;
   allowDownloads: boolean;
@@ -16,22 +25,34 @@ type View = {
   allowConnectors: boolean;
   hasKey: boolean;
   aiEnabled: boolean;
+  selectedProvider: string;
+  provider: string;
+  providerName: string;
   baseUrl: string;
   model: string;
+  providers: Provider[];
+  ollama: OllamaStatus;
   connectors: Connector[];
   catalog: CatalogItem[];
   messages: ChatMessage[];
   downloadsFolder: string;
 };
+type ModelList = { models: string[]; message: string };
 type McpTool = { name: string; description: string };
 type ConnectorTest = { message: string; tools: McpTool[] };
 type ConnectorCall = { message: string; result: string };
 
 const examplePrompts = [
-  "Split a local video into 5 reels titled \"My Series\" for Facebook",
+  "Split the attached video into 5 reels titled \"My Series\" for Facebook",
   "Download a link, then cut it into 30 second episodes for Instagram",
   "Make a season series with S01E01 labels from my video",
 ];
+
+const IMAGE_EXT = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+const VIDEO_EXT = ["mp4", "mov", "mkv", "webm", "avi", "m4v", "flv", "wmv"];
+const AUDIO_EXT = ["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"];
+const DOC_EXT = ["txt", "md", "json", "csv", "srt", "vtt", "pdf", "doc", "docx"];
+const MAX_ATTACHMENTS = 6;
 
 function previewUrl(path: string) {
   try {
@@ -41,6 +62,34 @@ function previewUrl(path: string) {
   }
 }
 
+function formatBytes(size: number) {
+  if (size >= 1024 * 1024 * 1024) return (size / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+  if (size >= 1024 * 1024) return (size / (1024 * 1024)).toFixed(1) + " MB";
+  if (size >= 1024) return Math.max(1, Math.round(size / 1024)) + " KB";
+  return size + " B";
+}
+
+function kindIcon(kind: string) {
+  if (kind === "video") return "🎬";
+  if (kind === "image") return "🖼";
+  if (kind === "audio") return "♪";
+  if (kind === "document") return "▤";
+  return "📎";
+}
+
+function readSetting(key: string, fallback: boolean) {
+  try {
+    const value = localStorage.getItem(key);
+    return value === null ? fallback : value === "true";
+  } catch {
+    return fallback;
+  }
+}
+
+function writeSetting(key: string, value: boolean) {
+  try { localStorage.setItem(key, value ? "true" : "false"); } catch { /* ignore */ }
+}
+
 export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; onNavigate: (destination: "Post") => void }) {
   const [view, setView] = useState<View | null>(null);
   const [tab, setTab] = useState<"chat" | "setup">("chat");
@@ -48,10 +97,18 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [model, setModel] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [aiEnabled, setAiEnabled] = useState(false);
+  const [attachments, setAttachments] = useState<AttachmentView[]>([]);
+  const [previews, setPreviews] = useState<Record<string, string>>({});
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [sendOnEnter, setSendOnEnter] = useState(() => readSetting("xen.assistant.sendOnEnter", true));
+  const [autoPost, setAutoPost] = useState(() => readSetting("xen.assistant.autoPost", false));
+  const [setupProvider, setSetupProvider] = useState("freebuff");
+  const [setupBase, setSetupBase] = useState("");
+  const [setupModel, setSetupModel] = useState("");
+  const [setupKey, setSetupKey] = useState("");
+  const [setupEnabled, setSetupEnabled] = useState(true);
+  const [modelBusy, setModelBusy] = useState("");
   const [connName, setConnName] = useState("");
   const [connUrl, setConnUrl] = useState("");
   const [connToken, setConnToken] = useState("");
@@ -61,20 +118,36 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
   const [toolArgs, setToolArgs] = useState<Record<string, string>>({});
   const [callResult, setCallResult] = useState<Record<string, string>>({});
   const [connBusy, setConnBusy] = useState("");
+  const [pickerBusy, setPickerBusy] = useState(false);
   const bottom = useRef<HTMLDivElement>(null);
+
+  function providerById(id: string) {
+    return view?.providers.find(item => item.id === id);
+  }
+
+  function hydrateSetup(next: View, id?: string) {
+    const preferred = id ?? (next.selectedProvider !== "auto" && next.selectedProvider !== "builtin" ? next.selectedProvider : "");
+    let chosen = preferred && next.providers.some(item => item.id === preferred) ? preferred : "";
+    if (!chosen) chosen = next.providers.find(item => item.id === "ollama" && item.models.length > 0)?.id ?? "freebuff";
+    const provider = next.providers.find(item => item.id === chosen);
+    setSetupProvider(chosen);
+    setSetupBase(provider?.baseUrl ?? "");
+    setSetupModel(provider?.model ?? provider?.models[0] ?? "");
+    setSetupKey("");
+    setSetupEnabled(Boolean(next.aiEnabled && next.provider === chosen));
+  }
 
   function adopt(next: View) {
     setView(next);
-    setBaseUrl(next.baseUrl);
-    setModel(next.model);
-    setAiEnabled(next.aiEnabled);
   }
 
   useEffect(() => {
     if (!visible) return;
     let live = true;
+    setError("");
+    setNotice("");
     void invoke<View>("assistant_snapshot")
-      .then(next => { if (live) adopt(next); })
+      .then(next => { if (live) { setView(next); hydrateSetup(next); } })
       .catch((reason: unknown) => { if (live) setError(String(reason)); });
     return () => { live = false; };
   }, [visible]);
@@ -83,17 +156,187 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
     bottom.current?.scrollIntoView?.({ block: "end" });
   }, [view?.messages.length, busy]);
 
-  async function send(event?: FormEvent<HTMLFormElement>) {
-    event?.preventDefault();
-    const value = text.trim();
-    if (!value || busy) return;
+  function chooseCard(id: string) {
+    const nextId = id;
+    setSetupProvider(nextId);
+    setError("");
+    setNotice("");
+    if (!view) return;
+    if (nextId === "auto" || nextId === "builtin") {
+      void pickModel(nextId, "");
+      return;
+    }
+    const provider = view.providers.find(item => item.id === nextId);
+    setSetupBase(provider?.baseUrl ?? "");
+    setSetupModel(provider?.model ?? provider?.models[0] ?? "");
+    setSetupKey("");
+    setSetupEnabled(true);
+  }
+
+  async function refreshSnapshot() {
+    const next = await invoke<View>("assistant_snapshot");
+    setView(next);
+    return next;
+  }
+
+  async function refreshModels() {
+    if (modelBusy || !view) return;
+    setModelBusy("list");
+    setError("");
+    setNotice("");
+    try {
+      const result = await invoke<ModelList>("assistant_list_models", {
+        provider: setupProvider,
+        baseUrl: setupBase,
+        apiKey: setupKey.trim() ? setupKey : null,
+      });
+      const next = await refreshSnapshot();
+      const provider = next.providers.find(item => item.id === setupProvider);
+      const models = provider?.models ?? result.models;
+      setSetupModel(current => (current && models.includes(current) ? current : (models[0] ?? current)));
+      setNotice(result.message);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setModelBusy("");
+    }
+  }
+
+  async function saveProviderConfig(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const next = await invoke<View>("assistant_chat", { text: value });
-      adopt(next);
+      const next = await invoke<View>("assistant_save_config", {
+        provider: setupProvider,
+        baseUrl: setupBase,
+        model: setupModel,
+        apiKey: setupKey.trim() ? setupKey : null,
+        aiEnabled: setupEnabled,
+      });
+      setView(next);
+      setSetupKey("");
+      const provider = next.providers.find(item => item.id === setupProvider);
+      setSetupBase(provider?.baseUrl ?? setupBase);
+      setSetupModel(provider?.model ?? setupModel);
+      setNotice(setupEnabled ? "Saved. New chats will use " + next.providerName + "." : "Saved. The built-in planner stays active until you select a model.");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeProviderKey() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await invoke<View>("assistant_save_config", {
+        provider: setupProvider, baseUrl: setupBase, model: setupModel, apiKey: "", aiEnabled: false,
+      });
+      setView(next);
+      setSetupKey("");
+      setNotice("Saved key removed for this provider.");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function pickModel(providerId: string, model: string) {
+    if (pickerBusy) return;
+    setPickerBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await invoke<View>("assistant_select_model", { provider: providerId, model });
+      setView(next);
+      if (providerId !== "auto" && providerId !== "builtin") hydrateSetup(next, providerId);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setPickerBusy(false);
+    }
+  }
+
+  function onPickModel(value: string) {
+    if (!value || pickerBusy) return;
+    if (value === "auto" || value === "builtin") {
+      void pickModel(value, "");
+      return;
+    }
+    const split = value.indexOf("::");
+    if (split < 1) return;
+    void pickModel(value.slice(0, split), value.slice(split + 2));
+  }
+
+  async function attachFiles(mode: "any" | "image" | "video") {
+    setPlusOpen(false);
+    setError("");
+    if (attachments.length >= MAX_ATTACHMENTS) {
+      setError("You can attach up to " + MAX_ATTACHMENTS + " files at a time.");
+      return;
+    }
+    try {
+      const filters = mode === "image"
+        ? [{ name: "Images", extensions: IMAGE_EXT }]
+        : mode === "video"
+          ? [{ name: "Videos", extensions: VIDEO_EXT }]
+          : [{ name: "Media and files", extensions: [...IMAGE_EXT, ...VIDEO_EXT, ...AUDIO_EXT, ...DOC_EXT] }];
+      const selected = await open({ multiple: true, title: mode === "image" ? "Attach images" : mode === "video" ? "Attach a video" : "Attach files", filters });
+      if (!selected) return;
+      const paths = Array.isArray(selected) ? selected : [selected];
+      const room = MAX_ATTACHMENTS - attachments.length;
+      const picked = paths.slice(0, room);
+      if (paths.length > room) setNotice("Only the first " + room + " file(s) were attached.");
+      if (picked.length === 0) return;
+      const inspected = await invoke<AttachmentView[]>("assistant_inspect_attachments", { paths: picked });
+      setAttachments(current => {
+        const merged = [...current];
+        for (const item of inspected) {
+          if (!merged.some(existing => existing.path === item.path)) merged.push(item);
+        }
+        return merged;
+      });
+      setPreviews(current => {
+        const next = { ...current };
+        for (const item of inspected) {
+          if (item.preview) next[item.path] = item.preview;
+        }
+        return next;
+      });
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  function removeAttachment(path: string) {
+    setAttachments(current => current.filter(item => item.path !== path));
+  }
+
+  async function send(event?: FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
+    const value = text.trim();
+    if ((!value && attachments.length === 0) || busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    setPlusOpen(false);
+    setOptionsOpen(false);
+    try {
+      const paths = attachments.map(item => item.path);
+      const next = await invoke<View>("assistant_chat", { text: value, attachments: paths });
+      setView(next);
       setText("");
+      setAttachments([]);
+      if (autoPost) {
+        const withPost = [...next.messages].reverse().find(message => message.role === "assistant" && message.post);
+        if (withPost?.post) sendToPost(withPost.post);
+      }
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -104,7 +347,8 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
   async function newChat() {
     if (busy) return;
     try {
-      adopt(await invoke<View>("assistant_reset"));
+      setView(await invoke<View>("assistant_reset"));
+      setAttachments([]);
       setNotice("Started a new chat.");
       setError("");
     } catch (reason) {
@@ -118,6 +362,15 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
       await invoke("assistant_open_path", { path });
     } catch (reason) {
       setError(String(reason));
+    }
+  }
+
+  async function copyMessage(message: ChatMessage) {
+    try {
+      await navigator.clipboard.writeText(message.text);
+      setNotice("Copied the assistant reply.");
+    } catch {
+      setError("Could not copy the reply. Select the text and copy it.");
     }
   }
 
@@ -148,39 +401,6 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
       onNavigate("Post");
     } catch {
       setError("The post draft could not be saved.");
-    }
-  }
-
-  async function saveAi(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const next = await invoke<View>("assistant_save_config", {
-        baseUrl, model, apiKey: apiKey.trim() ? apiKey : null, aiEnabled,
-      });
-      adopt(next);
-      setApiKey("");
-      setNotice(next.aiEnabled ? "AI endpoint saved. The assistant will use it for new requests." : "AI settings saved. The assistant uses the built-in local planner.");
-    } catch (reason) {
-      setError(String(reason));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function clearKey() {
-    setBusy(true);
-    setError("");
-    try {
-      const next = await invoke<View>("assistant_save_config", { baseUrl, model, apiKey: "", aiEnabled: false });
-      adopt(next);
-      setNotice("API key removed.");
-    } catch (reason) {
-      setError(String(reason));
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -261,6 +481,15 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
     setNotice(item.tokenHint);
   }
 
+  const pickerValue = (() => {
+    if (!view) return "builtin";
+    if (view.selectedProvider === "auto") return "auto";
+    if (view.selectedProvider === "builtin") return "builtin";
+    return view.selectedProvider + "::" + view.model;
+  })();
+
+  const setupInfo = setupProvider === "auto" || setupProvider === "builtin" ? null : providerById(setupProvider);
+
   return <section className="shell-page assistant-page" aria-labelledby="assistant-heading" hidden={!visible}>
     <div className="assistant-head">
       <div>
@@ -279,25 +508,50 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
 
     {tab === "chat" && view && view.enabled && <>
       <div className="assistant-statusbar">
-        <span className={"assistant-pill " + (view.aiEnabled ? "on" : "")}>{view.aiEnabled ? "Remote AI: " + view.model : "Built-in local planner"}</span>
+        <span className={"assistant-pill " + (view.aiEnabled ? "on" : "")}>
+          {view.aiEnabled ? view.providerName + ": " + view.model : "Built-in local planner"}
+        </span>
+        <label className="assistant-picker-label">Model
+          <select className="assistant-model-picker" value={pickerValue} disabled={pickerBusy || busy} onChange={event => onPickModel(event.target.value)} aria-label="Choose chat model">
+            <option value="auto">Automatic (use Ollama when installed)</option>
+            <option value="builtin">Built-in local planner (no model)</option>
+            {view.providers.map(provider => {
+              const options = [...provider.models];
+              if (provider.model && !options.includes(provider.model)) options.unshift(provider.model);
+              const blocked = provider.id === "ollama" ? options.length === 0 : (provider.requiresKey && !provider.hasKey);
+              return <optgroup key={provider.id} label={provider.name}>
+                {blocked && <option value={provider.id + "::"} disabled>{provider.id === "ollama" ? "No Ollama models detected" : "Add API key in AI and connectors"}</option>}
+                {options.map(model => <option key={model} value={provider.id + "::" + model}>{model}</option>)}
+              </optgroup>;
+            })}
+          </select>
+        </label>
         <span>Downloads: {view.allowDownloads ? "on" : "off"} · Exports: {view.allowExports ? "on" : "off"} · Browser: {view.allowBrowserOpen ? "on" : "off"}</span>
         <button type="button" className="secondary" disabled={busy || view.messages.length === 0} onClick={() => void newChat()}>New chat</button>
       </div>
       <div className="assistant-chat" aria-live="polite">
         {view.messages.length === 0 && <div className="assistant-empty">
           <h2>What should we make?</h2>
-          <p>Paste a link or a local video path and say what you want. For example:</p>
+          <p>Paste a link, attach a file, or type a local video path and say what you want. For example:</p>
           <ul>
             <li>“Download https://… then split it into 5 reels for Facebook”</li>
             <li>“Take "C:\Videos\movie.mp4" and make 30 second episodes titled "My Series"”</li>
             <li>“Split my video into a season with S01E01 labels and 4 episodes per season”</li>
             <li>“Open the Facebook upload page”</li>
           </ul>
-          <p className="muted">Default clips are vertical 9:16 MP4s saved under Downloads → XEN Assistant.</p>
+          <p className="muted">Default clips are vertical 9:16 MP4s saved under Downloads → XEN Assistant. Models are optional; the built-in planner works with no key.</p>
         </div>}
         {view.messages.map(message => <article key={message.id} className={"assistant-message " + message.role}>
-          <header>{message.role === "user" ? "You" : "XEN Assistant"}</header>
-          <p className="assistant-text">{message.text}</p>
+          <header>{message.role === "user" ? "You" : "XEN Assistant"}
+            {message.role === "assistant" && <button type="button" className="assistant-copy" onClick={() => void copyMessage(message)}>Copy</button>}
+          </header>
+          {message.attachments?.length > 0 && <div className="assistant-message-attachments">
+            {message.attachments.map((item, index) => <div key={item.path + index} className="assistant-attachment-chip">
+              {item.kind === "image" && previews[item.path] && <img src={previews[item.path]} alt={item.name} />}
+              <span>{kindIcon(item.kind)} {item.name} <small>{item.kind} · {formatBytes(item.size)}</small></span>
+            </div>)}
+          </div>}
+          {message.text && <p className="assistant-text">{message.text}</p>}
           {message.toolRuns.length > 0 && <div className="assistant-tools">
             {message.toolRuns.map((run, index) => <span key={index} className={"assistant-tool " + (run.ok ? "ok" : "fail")}>{run.tool}: {run.summary}</span>)}
           </div>}
@@ -324,43 +578,142 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
       </div>
       <form className="assistant-composer" onSubmit={event => void send(event)}>
         <label htmlFor="assistant-input">Ask XEN Assistant</label>
+        {attachments.length > 0 && <div className="assistant-composer-attachments" aria-label="Attached files">
+          {attachments.map(item => <div key={item.path} className="assistant-attachment-chip">
+            {item.preview && item.kind === "image" && <img src={item.preview} alt={item.name} />}
+            <span>{kindIcon(item.kind)} {item.name} <small>{item.kind} · {formatBytes(item.size)}</small></span>
+            <button type="button" className="assistant-chip-remove" aria-label={"Remove " + item.name} disabled={busy} onClick={() => removeAttachment(item.path)}>×</button>
+          </div>)}
+        </div>}
         <textarea id="assistant-input" value={text} maxLength={8000} disabled={busy} rows={3}
-          placeholder="Example: Download https://... then make 5 Facebook reels called Zoo Reel"
+          placeholder="Example: Download https://... then make 5 Facebook reels called Zoo Reel. Attach a file with +."
           onChange={event => setText(event.target.value)}
-          onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
+          onKeyDown={event => {
+            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+            if (sendOnEnter || event.ctrlKey || event.metaKey) {
+              event.preventDefault();
+              void send();
+            }
+          }} />
         <div className="assistant-composer-row">
-          <div className="assistant-chips">
-            {examplePrompts.map(prompt => <button key={prompt} type="button" className="secondary" disabled={busy} onClick={() => setText(prompt)}>{prompt}</button>)}
+          <div className="assistant-toolbar">
+            <div className="assistant-tool">
+              <button type="button" className="secondary assistant-plus" aria-label="Attach files" aria-expanded={plusOpen} disabled={busy}
+                onClick={() => { setPlusOpen(open => !open); setOptionsOpen(false); }}>+</button>
+              {plusOpen && <div className="assistant-popover" role="menu" aria-label="Upload tools">
+                <button type="button" role="menuitem" onClick={() => void attachFiles("any")}>📎 Upload files<span>Video, image, audio or document</span></button>
+                <button type="button" role="menuitem" onClick={() => void attachFiles("image")}>🖼 Upload image<span>PNG, JPG, WebP, GIF</span></button>
+                <button type="button" role="menuitem" onClick={() => void attachFiles("video")}>🎬 Upload video<span>MP4, MOV, MKV, WebM</span></button>
+              </div>}
+            </div>
+            <div className="assistant-tool">
+              <button type="button" className="secondary" aria-expanded={optionsOpen} onClick={() => { setOptionsOpen(open => !open); setPlusOpen(false); }}>Send options</button>
+              {optionsOpen && <div className="assistant-popover assistant-options" role="group" aria-label="Send options">
+                <label className="assistant-check"><input type="checkbox" checked={sendOnEnter} onChange={event => { setSendOnEnter(event.target.checked); writeSetting("xen.assistant.sendOnEnter", event.target.checked); }} /> Send on Enter <small>Off: press Ctrl+Enter to send. Shift+Enter always adds a new line.</small></label>
+                <label className="assistant-check"><input type="checkbox" checked={autoPost} onChange={event => { setAutoPost(event.target.checked); writeSetting("xen.assistant.autoPost", event.target.checked); }} /> Auto-send draft to Post <small>Open Post with the caption and hashtags after a reply that has a post package.</small></label>
+              </div>}
+            </div>
           </div>
-          <button type="submit" className="primary" disabled={busy || !text.trim()}>{busy ? "Working…" : "Send"}</button>
+          {view.messages.length === 0 && <div className="assistant-chips">
+            {examplePrompts.map(prompt => <button key={prompt} type="button" className="secondary" disabled={busy} onClick={() => setText(prompt)}>{prompt}</button>)}
+          </div>}
+          <button type="submit" className="primary" disabled={busy || (!text.trim() && attachments.length === 0)}>{busy ? "Working…" : "Send"}</button>
         </div>
       </form>
     </>}
 
     {tab === "setup" && view && <>
       <div className="panel admin-panel assistant-setup">
-        <h2>AI endpoint (optional)</h2>
-        <p>Without an AI endpoint the assistant uses the built-in local planner. It understands download links, local video paths, number of reels, part lengths, labels, platforms and captions. Add an OpenAI-compatible chat completions endpoint to plan freer requests.</p>
-        <form className="admin-form assistant-form" onSubmit={saveAi}>
-          <label>Base URL<input type="url" value={baseUrl} maxLength={300} placeholder="https://api.openai.com/v1"
-            onChange={event => setBaseUrl(event.target.value)} /></label>
-          <label>Model<input type="text" value={model} maxLength={120} placeholder="model name"
-            onChange={event => setModel(event.target.value)} /></label>
-          <label>API key {view.hasKey ? "(saved with Windows protection)" : ""}
-            <input type="password" value={apiKey} maxLength={512} autoComplete="off"
-              placeholder={view.hasKey ? "Leave blank to keep the saved key" : "Paste your API key"}
-              onChange={event => setApiKey(event.target.value)} /></label>
-          <label className="settings-checkbox"><input type="checkbox" checked={aiEnabled} onChange={event => setAiEnabled(event.target.checked)} /> Use remote AI for chats (sends prompts to your endpoint)</label>
-          <div className="studio-actions">
-            <button type="submit" className="primary" disabled={busy}>Save AI settings</button>
-            {view.hasKey && <button type="button" className="secondary danger-button" disabled={busy} onClick={() => void clearKey()}>Remove saved key</button>}
+        <h2>Models (optional)</h2>
+        <p>The built-in local planner works with no key and no model. Models add freer planning and image understanding. Pick one below, or leave the automatic choice. You can switch models at any time from the picker in Chat.</p>
+        <p className="muted">When a model is selected, your prompt and attachment details are sent to that provider. The built-in planner keeps everything on this PC.</p>
+        <div className="assistant-provider-grid" role="group" aria-label="Model providers">
+          <div className={"assistant-provider-card" + (view.selectedProvider === "auto" ? " active" : "")}>
+            <strong>Automatic</strong><small>Best available</small>
+            <p>Uses an installed Ollama model when no paid API is set up. Falls back to the built-in planner.</p>
+            <span className="muted">{view.provider === "ollama" && view.selectedProvider === "auto" ? "Using Ollama: " + view.model : "Built-in planner is active"}</span>
+            <button type="button" className="secondary" disabled={pickerBusy} onClick={() => void pickModel("auto", "")}>Use automatic</button>
           </div>
-        </form>
+          <div className={"assistant-provider-card" + (view.selectedProvider === "builtin" ? " active" : "")}>
+            <strong>Built-in local planner</strong><small>No key, no model</small>
+            <p>Rule-based planner for downloads, reel splits, labels, captions, folder and browser actions. Works offline.</p>
+            <span className="muted">Always available</span>
+            <button type="button" className="secondary" disabled={pickerBusy} onClick={() => void pickModel("builtin", "")}>Use built-in</button>
+          </div>
+          {view.providers.map(provider => <div key={provider.id} className={"assistant-provider-card" + (setupProvider === provider.id ? " active" : "")}>
+            <strong>{provider.name}</strong><small>{provider.subtitle}</small>
+            <p>{provider.description}</p>
+            <span className="muted">
+              {provider.id === "ollama" ? view.ollama.message : provider.hasKey ? "API key saved" : provider.requiresKey ? "API key needed" : "API key optional"}
+              {provider.id !== "ollama" && provider.models.length > 0 ? " · " + provider.models.length + " model(s)" : ""}
+            </span>
+            <button type="button" className="secondary" onClick={() => chooseCard(provider.id)}>Configure</button>
+          </div>)}
+        </div>
+      </div>
+
+      <div className="panel admin-panel assistant-setup">
+        {setupProvider === "ollama" ? <>
+          <h2>Ollama (local models)</h2>
+          <p>{view.ollama.message}</p>
+          <form className="admin-form assistant-form" onSubmit={saveProviderConfig}>
+            <label>Base URL<input type="url" value={setupBase || "http://127.0.0.1:11434/v1"} maxLength={300}
+              onChange={event => setSetupBase(event.target.value)} /></label>
+            <label>Model
+              {setupInfo && setupInfo.models.length > 0
+                ? <select value={setupModel} onChange={event => setSetupModel(event.target.value)}>
+                    {setupInfo.models.map(model => <option key={model} value={model}>{model}</option>)}
+                  </select>
+                : <input type="text" value={setupModel} maxLength={160} placeholder="Start Ollama, then Load models"
+                    onChange={event => setSetupModel(event.target.value)} />}
+            </label>
+            <p className="muted">Installed models are detected from the local Ollama server. No API key is used. Current status: {view.ollama.running ? "running" : view.ollama.installed ? "installed, not running" : "not found"}.</p>
+            <div className="studio-actions">
+              <button type="button" className="secondary" disabled={modelBusy !== ""} onClick={() => void refreshModels()}>{modelBusy ? "Checking…" : "Load models"}</button>
+              <button type="submit" className="primary" disabled={busy || !setupModel}>Use this Ollama model</button>
+            </div>
+          </form>
+        </> : setupProvider === "auto" || setupProvider === "builtin" ? <>
+          <h2>{setupProvider === "auto" ? "Automatic model choice" : "Built-in local planner"}</h2>
+          <p>{setupProvider === "auto"
+            ? "The assistant checks for Ollama on this PC. If an installed Ollama model is found, it uses that model automatically. Otherwise the built-in planner runs. You can also pick any provider card above."
+            : "The built-in planner is always available and needs no API key. It handles downloads, split reels, labels, captions, folder and browser actions."}</p>
+        </> : setupInfo && <>
+          <h2>{setupInfo.name}</h2>
+          <p>{setupInfo.description}</p>
+          {setupInfo.id === "ollama" ? null : <>
+            <form className="admin-form assistant-form" onSubmit={saveProviderConfig}>
+              <label>Base URL<input type="url" value={setupBase} maxLength={300} placeholder={setupInfo.id === "custom" ? "https://example.com/v1" : undefined}
+                onChange={event => setSetupBase(event.target.value)} required /></label>
+              <label>API key {setupInfo.hasKey ? "(saved with Windows protection)" : setupInfo.requiresKey ? "(required)" : "(optional)"}
+                <input type="password" value={setupKey} maxLength={512} autoComplete="off"
+                  placeholder={setupInfo.hasKey ? "Leave blank to keep the saved key" : "Paste your API key"}
+                  onChange={event => setSetupKey(event.target.value)} /></label>
+              {setupInfo.keyUrl && <p className="muted">Create a key at <span className="assistant-url">{setupInfo.keyUrl}</span></p>}
+              <label>Model
+                {setupInfo.models.length > 0 && <select value={setupInfo.models.includes(setupModel) ? setupModel : ""} onChange={event => { if (event.target.value) setSetupModel(event.target.value); }}>
+                  <option value="">Choose from {setupInfo.models.length} loaded model(s)…</option>
+                  {setupInfo.models.map(model => <option key={model} value={model}>{model}</option>)}
+                </select>}
+              </label>
+              <label>Or type a model name
+                <input type="text" value={setupModel} maxLength={160} placeholder="Model ID"
+                  onChange={event => setSetupModel(event.target.value)} />
+              </label>
+              <label className="assistant-check"><input type="checkbox" checked={setupEnabled} onChange={event => setSetupEnabled(event.target.checked)} /> Use this provider for chats</label>
+              <div className="studio-actions">
+                <button type="button" className="secondary" disabled={modelBusy !== ""} onClick={() => void refreshModels()}>{modelBusy ? "Loading…" : "Load models"}</button>
+                <button type="submit" className="primary" disabled={busy || (setupEnabled && !setupModel.trim())}>Save and use</button>
+                {setupInfo.hasKey && <button type="button" className="secondary danger-button" disabled={busy} onClick={() => void removeProviderKey()}>Remove saved key</button>}
+              </div>
+            </form>
+          </>}
+        </>}
       </div>
 
       <div className="panel admin-panel assistant-setup">
         <h2>Connectors and MCP tools</h2>
-        <p>Add a remote MCP server with a bearer token. Test it to list tools, then run any tool with JSON arguments. The assistant can also call enabled connectors when remote AI is on.</p>
+        <p>Add a remote MCP server with a bearer token. Test it to list tools, then run any tool with JSON arguments. The assistant can also call enabled connectors when a model is active.</p>
         {!view.allowConnectors && <p role="alert">Connectors are disabled by the admin.</p>}
         {view.allowConnectors && <>
           <div className="assistant-catalog">

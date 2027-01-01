@@ -119,6 +119,58 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
   const [captionConfig, setCaptionConfig] = useState<StyledCaptionConfig>(DEFAULT_STYLED_CAPTIONS);
   const [captionStart, setCaptionStart] = useState("");
   const [captionEnd, setCaptionEnd] = useState("");
+  const [sharedProject, setSharedProject] = useState<{
+    name: string; clips: Array<{ id: string; name: string; durationUs: number }>;
+    music: Array<{ id: string; name: string; track: string }>;
+    logo: { id: string; name: string; role: string } | null;
+    overlays: Array<{ id: string; name: string; role: string }>;
+    captions: { count: number; title?: string | null };
+    transcript: { segments: number; text: string };
+    outputs: Array<{ action: string; title: string; path: string; at: number }>;
+  } | null>(null);
+  const [sharedName, setSharedName] = useState("");
+  const [sharedBusy, setSharedBusy] = useState(false);
+  const sharedViewKey = [
+    view.projectName, view.sourceName,
+    view.clips.map(clip => clip.id + ":" + clip.name + ":" + clip.endUs).join(","),
+    JSON.stringify(view.audio?.mix.clips.map(clip => clip.id) ?? []),
+    view.logo?.name ?? "",
+    view.captions?.cues.length ?? 0,
+    JSON.stringify(view.title ?? null),
+  ].join("|");
+
+  useEffect(() => {
+    if (!visible) return;
+    let live = true;
+    let unlisten: (() => void) | undefined;
+    const load = () => {
+      void invoke<NonNullable<typeof sharedProject>>("project_state_get").then(value => {
+        if (!live) return;
+        setSharedProject(value);
+        setSharedName(value.name);
+      }).catch(() => {});
+    };
+    load();
+    void import("@tauri-apps/api/event").then(({ listen }) => listen("project-state-changed", load).then(stop => {
+      if (live) unlisten = stop; else stop();
+    })).catch(() => {});
+    return () => { live = false; unlisten?.(); };
+  }, [visible, sharedViewKey]);
+
+  async function renameSharedProject() {
+    if (sharedBusy || !sharedName.trim()) return;
+    setSharedBusy(true);
+    try {
+      const value = await invoke<NonNullable<typeof sharedProject>>("project_state_rename", { name: sharedName });
+      setSharedProject(value);
+      setSharedName(value.name);
+      announce("Renamed the shared project to " + value.name + ".");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setSharedBusy(false);
+    }
+  }
 
   useEffect(() => {
     setStudioTranscript(null);
@@ -1047,6 +1099,16 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
         </>}
       </div>
     </div>
+    {hasProject && sharedProject && <div className="panel studio-shared-project" role="status">
+      <strong>Shared project state — {sharedProject.name}</strong>
+      <div className="studio-actions">
+        <label>Project name <input value={sharedName} maxLength={120} disabled={sharedBusy || job !== null}
+          onChange={event => setSharedName(event.target.value)} /></label>
+        <button type="button" className="secondary" disabled={sharedBusy || job !== null || !sharedName.trim()} onClick={() => void renameSharedProject()}>Rename project</button>
+      </div>
+      <p>{sharedProject.clips.length} clip(s){sharedProject.clips.length > 0 ? " (" + sharedProject.clips.map(clip => clip.name).join(", ") + ")" : ""} · music/SFX: {sharedProject.music.length > 0 ? sharedProject.music.map(item => item.name + " [" + item.track + "]").join(", ") : "none"} · logo: {sharedProject.logo?.name ?? "none"} · overlays: {sharedProject.overlays.length > 0 ? sharedProject.overlays.map(item => item.name + " [" + item.role + "]").join(", ") : "none"} · captions: {sharedProject.captions.count} · transcript: {sharedProject.transcript.segments} segment(s) · outputs: {sharedProject.outputs.length}</p>
+      {sharedProject.outputs.length > 0 && <p className="muted">Latest output: {sharedProject.outputs[sharedProject.outputs.length - 1].path}</p>}
+    </div>}
     {hasClips && <details className="panel production-catalog">
       <summary>Save as template</summary>
       <p>Saves clip lengths, production format, caption style, audio levels and logo placement. The new template starts with empty media slots.</p>

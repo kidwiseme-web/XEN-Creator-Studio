@@ -121,6 +121,7 @@ pub(super) fn refresh_portable_basis(project: &mut Project) -> Result<(), String
 }
 
 impl Track {
+    pub(crate) fn cue_count(&self) -> usize { self.cues.len() }
     pub(super) fn current(&self, project: &Project) -> bool {
         self.basis == basis(project)
             && self.audio_basis.as_ref().is_none_or(|expected| {
@@ -809,6 +810,7 @@ fn native_studio_caption_burn_frame_and_project_roundtrip() {
         redactions: Vec::new(),
         crop: None,
         reframe: None,
+        overlays: Vec::new(),
     };
     let preview = seq.preview(&folder, &cancel).unwrap();
     let output = Command::new(&ffmpeg)

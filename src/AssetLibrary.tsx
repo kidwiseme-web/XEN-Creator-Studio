@@ -12,8 +12,27 @@ type Catalog = {
   name: string; version: string; license: { name: string; summary: string };
   categories: Category[]; counts: Record<string, number>; total: number; assets: Asset[];
 };
-type SavedAsset = { id: string; title: string; path: string; bytes: number; verified: boolean };
-
+type ProjectRef = { id: string; name: string; role: string };
+type ProjectState = {
+  schemaVersion: number; name: string;
+  clips: Array<{ id: string; name: string; durationUs: number }>;
+  music: Array<{ id: string; name: string; track: string; at: number; end: number }>;
+  logo: ProjectRef | null;
+  overlays: ProjectRef[];
+  captions: { count: number; title?: string | null };
+  transcript: { segments: number; text: string };
+  outputs: Array<{ action: string; title: string; path: string; at: number }>;
+  updatedAt: number;
+};
+type ActionPreview = {
+  previewId: string; action: string; title: string; summary: string; inputs: string[];
+  outputFolder: string; outputs: string[]; outputCount: number; filesNote: string; estimate: string;
+  undoable: boolean; undoNote: string; warning: string; projectState: ProjectState;
+};
+type ActionConfirmResult = {
+  jobId: string; action: string; title: string; summary: string; outputs: string[];
+  undoable: boolean; projectState: ProjectState;
+};
 type Props = { visible: boolean; onOpenTool: (target: string) => void };
 
 function sizeText(bytes: number) {
@@ -21,11 +40,26 @@ function sizeText(bytes: number) {
   if (bytes >= 1024) return Math.round(bytes / 1024) + " KB";
   return bytes + " B";
 }
-
 function durationText(ms: number | null | undefined) {
   if (!ms) return "";
   const seconds = Math.round(ms / 1000);
   return seconds >= 60 ? Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") : seconds + "s";
+}
+function kindActions(asset: Asset): Array<{ id: string; label: string; primary?: boolean }> {
+  if (asset.kind === "audio") return [
+    { id: "asset_send_music", label: "Use as music", primary: true },
+    { id: "asset_send_sfx", label: "Use as SFX" },
+  ];
+  if (asset.kind === "image") return [
+    { id: "asset_send_logo", label: "Use as logo", primary: true },
+    { id: "asset_send_overlay", label: "Use as overlay" },
+    { id: "asset_send_title_background", label: "Use as title background" },
+  ];
+  if (asset.kind === "video") return [
+    { id: "asset_send_background", label: "Use as background", primary: true },
+    { id: "asset_send_clip", label: "Add as clip" },
+  ];
+  return [];
 }
 
 export function AssetLibrary({ visible, onOpenTool }: Props) {
@@ -36,6 +70,10 @@ export function AssetLibrary({ visible, onOpenTool }: Props) {
   const [search, setSearch] = useState("");
   const [busyId, setBusyId] = useState("");
   const [saved, setSaved] = useState<Record<string, string>>({});
+  const [projectState, setProjectState] = useState<ProjectState | null>(null);
+  const [pending, setPending] = useState<ActionPreview | null>(null);
+  const [previewAsset, setPreviewAsset] = useState<Asset | null>(null);
+  const [lastJob, setLastJob] = useState("");
 
   useEffect(() => {
     if (!visible) return;
@@ -46,6 +84,9 @@ export function AssetLibrary({ visible, onOpenTool }: Props) {
     }).catch(reason => {
       if (live) setError(String(reason));
     });
+    void invoke<ProjectState>("project_state_get").then(value => {
+      if (live) setProjectState(value);
+    }).catch(() => {});
     return () => { live = false; };
   }, [visible]);
 
@@ -66,16 +107,37 @@ export function AssetLibrary({ visible, onOpenTool }: Props) {
   const activeCategory = catalog?.categories.find(item => item.id === category);
   const categoryLabel = (id: string) => catalog?.categories.find(item => item.id === id)?.label ?? id;
 
-  async function saveAsset(asset: Asset) {
+  async function startAction(asset: Asset, actionId: string) {
     if (busyId) return;
     setBusyId(asset.id);
     setError("");
     setNotice("");
+    setLastJob("");
     try {
-      const result = await invoke<SavedAsset>("asset_library_copy", { id: asset.id });
-      if (!result.verified) throw new Error("The saved copy did not pass verification.");
-      setSaved(current => ({ ...current, [asset.id]: result.path }));
-      setNotice("Saved " + result.title + " to " + result.path + ".");
+      const result = await invoke<ActionPreview>("action_preview", { actionId, assetId: asset.id });
+      setPending(result);
+      if (result.projectState) setProjectState(result.projectState);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  async function confirmAction() {
+    if (!pending || busyId) return;
+    setBusyId("confirm");
+    setError("");
+    try {
+      const result = await invoke<ActionConfirmResult>("action_confirm", { previewId: pending.previewId });
+      setProjectState(result.projectState);
+      setNotice(result.summary);
+      setLastJob(result.jobId);
+      if (result.action === "asset_save_copy" && result.outputs[0]) {
+        const assetId = pending.inputs[1];
+        if (assetId) setSaved(current => ({ ...current, [assetId]: result.outputs[0] }));
+      }
+      setPending(null);
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -94,11 +156,14 @@ export function AssetLibrary({ visible, onOpenTool }: Props) {
     }
   }
 
+  const mediaAssets = catalog ? catalog.assets.filter(asset => asset.kind !== "tool").length : 0;
+  const toolAssets = catalog ? catalog.assets.filter(asset => asset.kind === "tool").length : 0;
+
   return <section className="shell-page asset-library-page" aria-labelledby="asset-library-heading" hidden={!visible}>
     <div className="page-heading">
       <div>
         <h1 id="asset-library-heading" tabIndex={-1}>Asset Library</h1>
-        <p className="muted">Real bundled images, sounds and video clips for your edits. Preview any item, then save a verified copy to <code>Downloads/XEN Assets</code> for Studio, Post or any other editor.</p>
+        <p className="muted">Real bundled images, sounds and video clips for your edits. Preview any item, add it to the shared Studio project, send it to Studio, or save a verified copy to <code>Downloads/XEN Assets</code>.</p>
       </div>
       {catalog && <div className="asset-library-summary" role="status">
         <strong>{catalog.total}</strong>
@@ -107,7 +172,35 @@ export function AssetLibrary({ visible, onOpenTool }: Props) {
     </div>
 
     {error && <p className="message error" role="alert">{error}</p>}
-    {notice && <p className="message notice" role="status">{notice}</p>}
+    {notice && <p className="message notice" role="status">{notice} {lastJob && <span className="muted">Job logged in Assistant ({lastJob.slice(0, 8)}). Undo is available there.</span>}</p>}
+    {projectState && <div className="panel asset-project-state" role="status">
+      <strong>Shared project: {projectState.name}</strong>
+      <span>{projectState.clips.length} clip(s) · {projectState.music.length} audio · logo {projectState.logo ? projectState.logo.name : "none"} · {projectState.overlays.length} overlay(s) · {projectState.captions.count} caption(s) · transcript {projectState.transcript.segments} segment(s) · {projectState.outputs.length} output(s)</span>
+      <span className="muted">{mediaAssets} media assets with use actions · {toolAssets} tools open in Studio</span>
+    </div>}
+
+    {pending && <div className="panel asset-action-preview" role="dialog" aria-label="Action preview">
+      <h2>{pending.title}</h2>
+      <p>{pending.summary}</p>
+      <p className="muted">Inputs: {pending.inputs.join(" · ")}. Files: {pending.filesNote} {pending.estimate}</p>
+      {pending.warning && <p className="message error" role="alert">{pending.warning}</p>}
+      <p className="muted">Undo: {pending.undoable ? pending.undoNote : "This action cannot be undone."}</p>
+      <div className="asset-actions">
+        <button type="button" className="primary" disabled={busyId !== "" || Boolean(pending.warning)} onClick={() => void confirmAction()}>
+          {busyId === "confirm" ? "Working…" : "Continue"}
+        </button>
+        <button type="button" className="secondary" disabled={busyId === "confirm"} onClick={() => setPending(null)}>Cancel</button>
+      </div>
+    </div>}
+
+    {previewAsset && <div className="panel asset-action-preview" role="dialog" aria-label="Asset preview">
+      <h2>Preview: {previewAsset.title}</h2>
+      {previewAsset.kind === "image" && previewAsset.previewUrl && <img className="asset-dialog-media" src={previewAsset.previewUrl} alt={previewAsset.title} />}
+      {previewAsset.kind === "audio" && previewAsset.previewUrl && <audio controls autoPlay src={previewAsset.previewUrl} aria-label={"Play " + previewAsset.title} />}
+      {previewAsset.kind === "video" && previewAsset.previewUrl && <video className="asset-dialog-media" controls autoPlay playsInline src={previewAsset.previewUrl} aria-label={"Play " + previewAsset.title} />}
+      <p className="muted">{previewAsset.description}</p>
+      <button type="button" className="secondary" onClick={() => setPreviewAsset(null)}>Close preview</button>
+    </div>}
 
     {!catalog && !error && <p role="status">Loading the asset library…</p>}
     {catalog && <>
@@ -164,11 +257,13 @@ export function AssetLibrary({ visible, onOpenTool }: Props) {
                   <button type="button" className="primary" onClick={() => onOpenTool(asset.toolTarget ?? "Studio")}>Open tool</button>
                 </div>
                 : <div className="asset-actions">
-                  <button type="button" className="primary" disabled={busyId !== "" || !asset.previewUrl}
-                    onClick={() => void saveAsset(asset)}>
-                    {busyId === asset.id ? "Saving…" : saved[asset.id] ? "Save another copy" : "Save a copy"}
-                  </button>
-                  {saved[asset.id] && <button type="button" className="secondary" onClick={() => void revealAsset(asset)}>Show file</button>}
+                  <button type="button" className="secondary" disabled={busyId !== "" || !asset.previewUrl} onClick={() => setPreviewAsset(asset)}>Preview</button>
+                  <button type="button" className="secondary" disabled={busyId !== ""} onClick={() => void startAction(asset, "asset_add_to_project")}>Add to project</button>
+                  {kindActions(asset).map(item => <button key={item.id} type="button" className={item.primary ? "primary" : "secondary"} disabled={busyId !== ""}
+                    onClick={() => void startAction(asset, item.id)}>{item.label}</button>)}
+                  <button type="button" className="secondary" disabled={busyId !== "" || !asset.previewUrl}
+                    onClick={() => void startAction(asset, "asset_save_copy")}>Save a copy</button>
+                  {saved[asset.id] && <button type="button" className="secondary" onClick={() => void revealAsset(asset)}>Show in folder</button>}
                 </div>}
               {saved[asset.id] && <p className="asset-saved-path" title={saved[asset.id]}><code>{saved[asset.id]}</code></p>}
             </div>

@@ -430,8 +430,30 @@ enum PlanAction {
         page: Option<String>,
         create_page: Option<bool>,
     },
+    UseAsset {
+        name: String,
+        asset_id: String,
+        title: String,
+        kind: String,
+    },
 }
 
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct ActionOutcome {
+    pub summary: String,
+    pub outputs: Vec<String>,
+    pub undo_token: Option<String>,
+    pub undoable: bool,
+    pub undo_note: String,
+}
+
+impl ActionOutcome {
+    pub(crate) fn plain(summary: String, outputs: Vec<String>) -> Self {
+        Self { summary, outputs, undo_token: None, undoable: false, undo_note: String::new() }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -452,7 +474,7 @@ pub(crate) struct PreviewAction {
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
-struct PlannedClip {
+pub(crate) struct PlannedClip {
     path: String,
     label: String,
     format: String,
@@ -462,7 +484,7 @@ struct PlannedClip {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", rename_all_fields = "camelCase", deny_unknown_fields)]
-enum PreparedAction {
+pub(crate) enum PreparedAction {
     Download {
         url: String,
         mode: String,
@@ -499,6 +521,10 @@ enum PreparedAction {
     PublishFacebook {
         page: Option<String>,
         create_page: bool,
+    },
+    StudioAsset {
+        asset_action: String,
+        asset_id: String,
     },
 }
 
@@ -547,6 +573,8 @@ pub(crate) struct JobEntry {
     pub undo_note: String,
     pub undone_at: Option<u64>,
     pub undo_summary: Option<String>,
+    #[serde(default)]
+    pub undo_token: Option<String>,
 }
 
 struct PreviewEnv {
@@ -954,6 +982,38 @@ fn build_preview(plan: &Plan, env: &PreviewEnv, probe: &dyn Fn(&Path) -> Result<
                 });
                 actions.push(PreparedAction::PublishFacebook { page: page.clone(), create_page: create_page.unwrap_or(false) });
             }
+            PlanAction::UseAsset { name, asset_id, title, kind } => {
+                let mut warning = String::new();
+                if let Err(error) = crate::studio_actions::route_asset_action(name, kind) {
+                    set_fail(&mut warning, error);
+                }
+                let (label, summary, undo_note) = match name.as_str() {
+                    "asset_send_music" => ("Use as music", format!("Add {} to the Studio project on the Music track.", title), "Undo removes the music clip this action adds.".to_string()),
+                    "asset_send_sfx" => ("Use as SFX", format!("Add {} to the Studio project on the Effects track.", title), "Undo removes the SFX clip this action adds.".to_string()),
+                    "asset_send_logo" => ("Use as logo", format!("Set {} as the Studio watermark/logo overlay.", title), "Undo restores the previous Studio logo setting.".to_string()),
+                    "asset_send_overlay" => ("Use as overlay image", format!("Add {} as a full-screen overlay over the Studio video.", title), "Undo removes the overlay image this action adds.".to_string()),
+                    "asset_send_title_background" => ("Use as title background", format!("Add {} as a Studio title background image.", title), "Undo removes the title background image this action adds.".to_string()),
+                    "asset_send_background" => ("Use as background clip", format!("Insert {} as the first Studio clip.", title), "Undo removes the background clip this action adds.".to_string()),
+                    "asset_send_clip" => ("Add as clip", format!("Append {} as a Studio clip.", title), "Undo removes the clip this action adds.".to_string()),
+                    "asset_save_copy" => ("Save a copy", format!("Copy {} to Downloads/XEN Assets.", title), "Undo removes the saved copy this job creates.".to_string()),
+                    _ => ("Use asset", format!("Use {} in Studio.", title), "Undo removes the Studio change.".to_string()),
+                };
+                preview.push(PreviewAction {
+                    action: name.clone(),
+                    title: label.into(),
+                    summary,
+                    inputs: vec![title.clone()],
+                    output_folder: "Studio project".into(),
+                    outputs: Vec::new(),
+                    output_count: 0,
+                    files_note: "0 files. This changes the Studio project only.".into(),
+                    estimate: "No files are written.".into(),
+                    undoable: warning.is_empty(),
+                    undo_note,
+                    warning,
+                });
+                actions.push(PreparedAction::StudioAsset { asset_action: name.clone(), asset_id: asset_id.clone() });
+            }
         }
     }
     PreparedPlan { preview, actions }
@@ -1098,7 +1158,7 @@ fn undo_job_files(job: &mut JobEntry) -> Result<String, String> {
     Ok(summary)
 }
 
-fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) -> Result<(String, Vec<String>), String> {
+pub(crate) fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) -> Result<(String, Vec<String>), String> {
     if !ctx.controls.allow_exports {
         return Err("Exports are disabled for the assistant by the admin.".into());
     }
@@ -1265,20 +1325,8 @@ fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) -> Result<(St
     Ok((summary, saved))
 }
 
-fn execute_prepared(ctx: &mut RunCtx, prepared: &PreparedAction, post: Option<&PostDraft>) -> Result<(String, Vec<String>), String> {
-    match prepared {
-        PreparedAction::Download { url, mode, folder } => {
-            let before = ctx.artifacts.len();
-            let summary = run_download(ctx, url, Some(mode.as_str()), Some(folder.as_str()))?;
-            let outputs = ctx.artifacts[before..].iter().filter(|artifact| artifact.kind == "video" || artifact.kind == "audio").map(|artifact| artifact.path.clone()).collect();
-            Ok((summary, outputs))
-        }
-        PreparedAction::CreateReels { .. } => run_prepared_reels(ctx, prepared),
-        PreparedAction::OpenBrowser { platform, page_url } => run_open_browser(ctx, platform, page_url.as_deref()).map(|summary| (summary, Vec::new())),
-        PreparedAction::OpenFolder { path } => run_open_folder(ctx, path).map(|summary| (summary, Vec::new())),
-        PreparedAction::McpCall { connector, tool, arguments } => run_mcp_call(ctx, connector, tool, arguments.as_ref()).map(|summary| (summary, Vec::new())),
-        PreparedAction::PublishFacebook { page, create_page } => run_publish_facebook(ctx, page.as_deref(), *create_page, post).map(|summary| (summary, Vec::new())),
-    }
+fn execute_prepared(ctx: &mut RunCtx, prepared: &PreparedAction, post: Option<&PostDraft>) -> Result<ActionOutcome, String> {
+    crate::studio_actions::dispatch_prepared(ctx, prepared, post)
 }
 
 fn recent_videos_from(conversation: &Conversation) -> Vec<String> {
@@ -3390,6 +3438,66 @@ fn token_number(token: &str) -> Option<u32> {
     token.trim_matches(|ch: char| !ch.is_ascii_alphanumeric()).parse::<u32>().ok().or_else(|| word_number(token))
 }
 
+fn local_asset_plan(app: &AppHandle, text: &str) -> Option<Plan> {
+    let lower = text.to_lowercase();
+    let (action, cut) = if let Some(pos) = lower.rfind(" as music") {
+        (Some(crate::studio_actions::ASSET_SEND_MUSIC), pos)
+    } else if let Some(pos) = lower.rfind(" as sfx") {
+        (Some(crate::studio_actions::ASSET_SEND_SFX), pos)
+    } else if let Some(pos) = lower.rfind(" as logo") {
+        (Some(crate::studio_actions::ASSET_SEND_LOGO), pos)
+    } else if let Some(pos) = lower.rfind(" as overlay") {
+        (Some(crate::studio_actions::ASSET_SEND_OVERLAY), pos)
+    } else if let Some(pos) = lower.rfind(" as title background") {
+        (Some(crate::studio_actions::ASSET_SEND_TITLE_BACKGROUND), pos)
+    } else if let Some(pos) = lower.rfind(" as background") {
+        (Some(crate::studio_actions::ASSET_SEND_BACKGROUND), pos)
+    } else if let Some(pos) = lower.rfind(" on this clip") {
+        (None, pos)
+    } else {
+        return None;
+    };
+    let mut query = text[..cut].trim();
+    let mut verb_found = false;
+    for verb in ["add ", "use ", "put ", "set ", "send ", "place "] {
+        if query.to_lowercase().starts_with(verb) {
+            query = query[verb.len()..].trim();
+            verb_found = true;
+            break;
+        }
+    }
+    if !verb_found || query.is_empty() {
+        return None;
+    }
+    let asset = match crate::asset_library::resolve_asset(app, query) {
+        Ok(asset) => asset,
+        Err(error) => return Some(Plan { say: error, actions: Vec::new(), post: None }),
+    };
+    let action_id = match action {
+        Some(id) => id,
+        None => match asset.kind.as_str() {
+            "audio" => crate::studio_actions::ASSET_SEND_MUSIC,
+            "image" => crate::studio_actions::ASSET_SEND_OVERLAY,
+            "video" => crate::studio_actions::ASSET_SEND_CLIP,
+            _ => return Some(Plan { say: "That asset is a built-in tool, not a media file I can place on a clip.".into(), actions: Vec::new(), post: None }),
+        },
+    };
+    if let Err(error) = crate::studio_actions::route_asset_action(action_id, &asset.kind) {
+        return Some(Plan { say: error, actions: Vec::new(), post: None });
+    }
+    let say = format!("I found {} ({}). I will use it with the {} action after you confirm the preview.", asset.title, asset.id, action_id.replace('_', " "));
+    Some(Plan {
+        say,
+        actions: vec![PlanAction::UseAsset {
+            name: action_id.into(),
+            asset_id: asset.id.clone(),
+            title: asset.title.clone(),
+            kind: asset.kind.clone(),
+        }],
+        post: None,
+    })
+}
+
 fn local_plan(text: &str, attachments: &[Attachment]) -> Plan {
     let lower = text.to_lowercase();
     let words: Vec<String> = text
@@ -3804,16 +3912,16 @@ fn call_model(ctx: &RunCtx, active: &ResolvedModel, text: &str, history: &[ChatM
     parse_ai_plan(&reply_text)
 }
 
-struct RunCtx {
-    app: AppHandle,
-    actor: String,
-    controls: Controls,
-    artifacts: Vec<Artifact>,
-    last_video: Option<String>,
-    made_reels: Vec<String>,
-    recent_videos: Vec<String>,
-    downloads_display: String,
-    connector_tools: Vec<(String, String, String)>,
+pub(crate) struct RunCtx {
+    pub(crate) app: AppHandle,
+    pub(crate) actor: String,
+    pub(crate) controls: Controls,
+    pub(crate) artifacts: Vec<Artifact>,
+    pub(crate) last_video: Option<String>,
+    pub(crate) made_reels: Vec<String>,
+    pub(crate) recent_videos: Vec<String>,
+    pub(crate) downloads_display: String,
+    pub(crate) connector_tools: Vec<(String, String, String)>,
 }
 
 impl RunCtx {
@@ -3839,7 +3947,7 @@ fn resolve_folder(ctx: &RunCtx, requested: Option<&str>, default_sub: &str) -> R
     Ok(base)
 }
 
-fn run_download(ctx: &mut RunCtx, url: &str, mode_name: Option<&str>, folder: Option<&str>) -> Result<String, String> {
+pub(crate) fn run_download(ctx: &mut RunCtx, url: &str, mode_name: Option<&str>, folder: Option<&str>) -> Result<String, String> {
     if !ctx.controls.allow_downloads {
         return Err("Downloads are disabled for the assistant by the admin.".into());
     }
@@ -4091,7 +4199,7 @@ fn run_create_reels(ctx: &mut RunCtx, action_args: &PlanAction, smart_reframe: b
     Ok(summary)
 }
 
-fn run_open_browser(ctx: &RunCtx, platform: &str, page_url: Option<&str>) -> Result<String, String> {
+pub(crate) fn run_open_browser(ctx: &RunCtx, platform: &str, page_url: Option<&str>) -> Result<String, String> {
     if !ctx.controls.allow_browser_open {
         return Err("Opening browser pages is disabled for the assistant by the admin.".into());
     }
@@ -4103,7 +4211,7 @@ fn run_open_browser(ctx: &RunCtx, platform: &str, page_url: Option<&str>) -> Res
     Ok(format!("Opened {} in your browser.", target))
 }
 
-fn run_open_folder(ctx: &RunCtx, path: &str) -> Result<String, String> {
+pub(crate) fn run_open_folder(ctx: &RunCtx, path: &str) -> Result<String, String> {
     let folder = PathBuf::from(path.trim().trim_matches('"'));
     if !crate::is_normal_windows_path(&folder) || !folder.is_dir() {
         return Err("That folder was not found.".into());
@@ -4127,7 +4235,7 @@ fn run_open_folder(ctx: &RunCtx, path: &str) -> Result<String, String> {
     Ok(format!("Opened folder {}.", canonical.to_string_lossy()))
 }
 
-fn run_mcp_call(ctx: &RunCtx, connector_query: &str, tool: &str, arguments: Option<&Value>) -> Result<String, String> {
+pub(crate) fn run_mcp_call(ctx: &RunCtx, connector_query: &str, tool: &str, arguments: Option<&Value>) -> Result<String, String> {
     if !ctx.controls.allow_connectors {
         return Err("Connectors are disabled by the admin.".into());
     }
@@ -4408,7 +4516,7 @@ fn cancel_facebook_blocking(app: &AppHandle) -> Result<AssistantView, String> {
     build_view(app, &root)
 }
 
-fn run_publish_facebook(ctx: &RunCtx, page: Option<&str>, create_page: bool, post: Option<&PostDraft>) -> Result<String, String> {
+pub(crate) fn run_publish_facebook(ctx: &RunCtx, page: Option<&str>, create_page: bool, post: Option<&PostDraft>) -> Result<String, String> {
     if !ctx.controls.allow_browser_open {
         return Err("Opening browser pages is disabled for the assistant by the admin.".into());
     }
@@ -4472,17 +4580,19 @@ fn continue_impl(app: &AppHandle) -> Result<AssistantView, String> {
     for (index, prepared) in pending.actions.iter().enumerate() {
         let meta = pending.preview.get(index).cloned().unwrap_or_default();
         let result = execute_prepared(&mut ctx, prepared, pending.post.as_ref());
-        let (ok, summary, outputs) = match result {
-            Ok((summary, outputs)) => (true, summary, outputs),
-            Err(error) => (false, failure_summary(&meta.action, &error), Vec::new()),
-        };
-        let undoable = ok && meta.action == "create_reels" && !outputs.is_empty();
-        let undo_note = if undoable {
-            format!("Undo removes the {} clip file(s) this job made. Other files in the folder stay.", outputs.len())
-        } else if meta.action == "create_reels" && !ok {
-            "The job failed and made no files, so there is nothing to undo.".to_string()
-        } else {
-            meta.undo_note.clone()
+        let (ok, summary, outputs, undo_token, undoable, undo_note) = match result {
+            Ok(outcome) => {
+                let undoable = outcome.undoable && (!outcome.outputs.is_empty() || outcome.undo_token.is_some());
+                (true, outcome.summary, outcome.outputs, outcome.undo_token, undoable, outcome.undo_note)
+            }
+            Err(error) => (
+                false,
+                failure_summary(&meta.action, &error),
+                Vec::new(),
+                None,
+                false,
+                "The job failed and made no changes, so there is nothing to undo.".to_string(),
+            ),
         };
         let output_folder = if ok { meta.output_folder.clone() } else { String::new() };
         let job = JobEntry {
@@ -4500,9 +4610,13 @@ fn continue_impl(app: &AppHandle) -> Result<AssistantView, String> {
             undo_note,
             undone_at: None,
             undo_summary: None,
+            undo_token,
         };
         append_job(&mut jobs, job.clone());
         let _ = save_jobs(&root, &jobs);
+        if ok && !job.outputs.is_empty() {
+            crate::studio_actions::record_outputs(&ctx.app, &job.action, &job.action_title, &job.outputs);
+        }
         if ok {
             ctx.audit(&job.action, &summary);
         } else {
@@ -4604,7 +4718,9 @@ fn chat_impl(app: &AppHandle, text: &str, attachment_paths: &[String]) -> Result
     }
     let mut used_model: Option<String> = None;
     let mut planning_runs: Vec<ToolRun> = Vec::new();
-    let mut plan = if use_model {
+    let mut plan = if let Some(asset_plan) = local_asset_plan(app, text) {
+        asset_plan
+    } else if use_model {
         let model = active.as_ref().expect("active model checked");
         match call_model(&ctx, model, text, &conversation.messages, &attachments) {
             Ok(plan) => {
@@ -4746,7 +4862,14 @@ pub(crate) fn assistant_undo_job(app: AppHandle, job_id: String) -> Result<Assis
     let mut jobs = load_jobs(&root);
     let index = jobs.iter().position(|job| job.id == job_id).ok_or("That job is not in the job log. Refresh the log and try again.")?;
     let mut job = jobs[index].clone();
-    let summary = undo_job_files(&mut job)?;
+    let summary = if let Some(token) = job.undo_token.clone() {
+        let summary = crate::studio_actions::undo_action(&app, &token)?;
+        job.undone_at = Some(now_ms());
+        job.undo_summary = Some(summary.clone());
+        summary
+    } else {
+        undo_job_files(&mut job)?
+    };
     let action = job.action.clone();
     jobs[index] = job.clone();
     save_jobs(&root, &jobs)?;
@@ -4797,11 +4920,51 @@ pub(crate) fn assistant_log_ui_action(
         undo_note,
         undone_at: None,
         undo_summary: None,
+        undo_token: None,
     };
     record_job(&root, job)?;
     let actor = format!("assistant ({})", actor_email(&app));
     admin::audit(&app, &actor, "assistant ui action", &format!("{action}: {}", summary.chars().take(300).collect::<String>()));
     build_view(&app, &root)
+}
+
+pub(crate) fn log_action_job(
+    app: &AppHandle,
+    action: &str,
+    title: &str,
+    inputs: Vec<String>,
+    outputs: Vec<String>,
+    output_folder: &str,
+    summary: &str,
+    undoable: bool,
+    undo_note: &str,
+    undo_token: Option<String>,
+) -> Result<String, String> {
+    let root = assistant_root(app)?;
+    let assistant = app.state::<Assistant>();
+    let _guard = assistant.lock.lock().map_err(|_| "The assistant is busy.".to_string())?;
+    let job = JobEntry {
+        id: Uuid::new_v4().to_string(),
+        at: now_ms(),
+        prompt: format!("{title}: {summary}"),
+        action: action.into(),
+        action_title: title.into(),
+        inputs,
+        outputs,
+        output_folder: output_folder.into(),
+        ok: true,
+        summary: summary.into(),
+        undoable,
+        undo_note: undo_note.into(),
+        undone_at: None,
+        undo_summary: None,
+        undo_token,
+    };
+    let id = job.id.clone();
+    record_job(&root, job)?;
+    let actor = format!("assistant ({})", actor_email(app));
+    admin::audit(app, &actor, "assistant action", &format!("{action}: {}", summary.chars().take(300).collect::<String>()));
+    Ok(id)
 }
 
 #[tauri::command]
@@ -4842,6 +5005,7 @@ pub(crate) async fn assistant_facebook_start(
                     undo_note: "A Post send cannot be undone. XEN cannot remove a published post from Facebook.".into(),
                     undone_at: None,
                     undo_summary: None,
+                    undo_token: None,
                 };
                 let _ = record_job(&root, job);
                 build_view(&worker, &root)
@@ -4863,6 +5027,7 @@ pub(crate) async fn assistant_facebook_start(
                     undo_note: "The job failed, so it made no post to undo.".into(),
                     undone_at: None,
                     undo_summary: None,
+                    undo_token: None,
                 };
                 let _ = record_job(&root, job);
                 let actor = format!("assistant ({})", actor_email(&worker));
@@ -4913,6 +5078,7 @@ pub(crate) async fn assistant_facebook_confirm(app: AppHandle) -> Result<Assista
                         undo_note: "A Post send cannot be undone. XEN cannot remove a published post from Facebook.".into(),
                         undone_at: None,
                         undo_summary: None,
+                        undo_token: None,
                     };
                     let _ = record_job(&root, job);
                     admin::audit(&worker, &actor, "assistant tool", &format!("publish_facebook: {summary}"));
@@ -4934,6 +5100,7 @@ pub(crate) async fn assistant_facebook_confirm(app: AppHandle) -> Result<Assista
                         undo_note: "The job failed, so it made no post to undo.".into(),
                         undone_at: None,
                         undo_summary: None,
+                        undo_token: None,
                     };
                     let _ = record_job(&root, job);
                     admin::audit(&worker, &actor, "assistant tool", &format!("publish_facebook: failed: {summary}"));
@@ -5280,6 +5447,7 @@ mod tests {
             undo_note: "Undo removes only the clip files this job creates.".into(),
             undone_at: None,
             undo_summary: None,
+            undo_token: None,
         };
         let targets = job_undo_targets(&job).unwrap();
         assert_eq!(targets.len(), 2);

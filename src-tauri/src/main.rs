@@ -6,6 +6,7 @@ mod guardian;
 mod identity;
 mod admin;
 mod assistant;
+mod studio_actions;
 mod browser;
 mod asset_library;
 mod legal;
@@ -1288,6 +1289,11 @@ fn main() {
             privacy_delete_local_data,
             open_download,
             studio::studio_snapshot,
+            studio_actions::action_registry,
+            studio_actions::action_preview,
+            studio_actions::action_confirm,
+            studio_actions::project_state_get,
+            studio_actions::project_state_rename,
             studio::studio_draft_dirty,
             studio::studio_new,
             studio::templates::studio_templates,

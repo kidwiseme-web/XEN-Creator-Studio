@@ -217,6 +217,7 @@ fn native_studio_fades_and_publication_formats() {
             redactions: Vec::new(),
             crop: None,
             reframe: None,
+            overlays: Vec::new(),
         };
         let destination = folder.join(format!("{name}.mp4"));
         let journal = folder.join("voice-free-render-journal.json");

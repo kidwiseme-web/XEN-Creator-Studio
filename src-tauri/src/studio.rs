@@ -112,6 +112,7 @@ pub(crate) mod portability;
 pub(crate) mod templates;
 #[path = "studio_custom_templates.rs"]
 pub(crate) mod custom_templates;
+pub(crate) use sequence::{Overlay, OverlayRole};
 use sequence::{read_project, validate_project, Clip, Project, MAX_CLIPS};
 #[path = "studio_audio.rs"]
 pub(crate) mod audio;
@@ -168,6 +169,7 @@ struct Session {
     selected: usize,
     images: [Option<Arc<Image>>; 2],
     logo_sources: std::collections::VecDeque<Arc<Image>>,
+    overlay_sources: Vec<Arc<Image>>,
     composed: Option<Preview>,
     reframe: Option<reframe::Cached>,
     recovery_notice: Option<String>,
@@ -1034,10 +1036,37 @@ impl Session {
             preset: project.export_preset,
             fades: transitions::plan(project)?,
             logo: self.logo_plan()?,
+            overlays: self.overlay_plan()?,
             redactions: project.redactions.clone(),
             crop: project.crop,
             reframe: None,
         })
+    }
+
+    fn overlay_plan(
+        &self,
+    ) -> Result<Vec<(Arc<Image>, Overlay, Option<(u32, u32)>)>, String> {
+        let project = self.project.as_ref().ok_or("Import a video first.")?;
+        project
+            .overlays
+            .iter()
+            .map(|overlay| {
+                let image = self
+                    .overlay_sources
+                    .iter()
+                    .find(|image| image.identity == overlay.identity)
+                    .cloned()
+                    .ok_or_else(|| format!("Locate {} before rendering.", overlay.name))?;
+                let range = match overlay.role {
+                    OverlayRole::TitleBackground => project
+                        .title
+                        .as_ref()
+                        .map(|title| (title.start_ms as u32, title.end_ms as u32)),
+                    OverlayRole::Overlay => None,
+                };
+                Ok((image, overlay.clone(), range))
+            })
+            .collect()
     }
 
     fn composition(&self) -> Result<Composition, String> {
@@ -1221,6 +1250,7 @@ pub(crate) async fn studio_composition_preview(
             .filter(|project| {
                 project.audio.is_some()
                     || project.logo.is_some()
+                    || !project.overlays.is_empty()
                     || project.title.is_some()
                     || project.captions.is_some()
                     || !project.transitions.is_empty()
@@ -2207,6 +2237,7 @@ pub(crate) async fn studio_export(
         let plan = if session.is_sequence()
             || project.audio.is_some()
             || project.logo.is_some()
+            || !project.overlays.is_empty()
             || project.title.is_some()
             || project.captions.is_some()
             || !project.transitions.is_empty()
@@ -2239,6 +2270,7 @@ pub(crate) async fn studio_export(
         return Ok(None);
     };
     let path = media::target(&path, "mp4")?;
+    let output_path = path.to_string_lossy().into_owned();
     let cancel = Arc::clone(&work.cancel);
     let recovery = studio.recovery.clone();
     let catalog = Arc::clone(&studio.catalog);
@@ -2347,6 +2379,7 @@ pub(crate) async fn studio_export(
                 reframe::preset_label(reframe_preset)
             ),
         );
+        crate::studio_actions::record_outputs(&audit_app, "studio_export", "Studio MP4 export", &[output_path]);
         Ok(Some(ExportResult::Saved { filename, bytes, cataloged }))
     })
     .await
@@ -2497,6 +2530,274 @@ pub(crate) fn preview(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Ve
         .header("Content-Length", count)
         .body(content)
         .expect("valid preview payload")
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActionClip {
+    pub id: Uuid,
+    pub name: String,
+    pub duration_us: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActionAudio {
+    pub id: Uuid,
+    pub name: String,
+    pub track: audio::Track,
+    pub at: u64,
+    pub end: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActionOverlay {
+    pub id: Uuid,
+    pub name: String,
+    pub role: OverlayRole,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActionSnapshot {
+    pub project_name: String,
+    pub clips: Vec<ActionClip>,
+    pub music: Vec<ActionAudio>,
+    pub logo: Option<String>,
+    pub overlays: Vec<ActionOverlay>,
+    pub captions: usize,
+    pub title: Option<String>,
+}
+
+impl Studio {
+    pub(crate) fn action_snapshot(&self) -> Result<ActionSnapshot, String> {
+        let session = self.session()?;
+        let project = session.project.as_ref();
+        let clips = project.map_or_else(Vec::new, |project| {
+            project.clips.iter().map(|clip| ActionClip {
+                id: clip.id,
+                name: clip.source_name.clone(),
+                duration_us: clip.trim.end_us - clip.trim.start_us,
+            }).collect()
+        });
+        let music = project.and_then(|project| project.audio.as_ref()).map_or_else(Vec::new, |mix| {
+            mix.clips.iter().map(|clip| ActionAudio {
+                id: clip.id,
+                name: clip.source.name.clone(),
+                track: clip.placement.track,
+                at: clip.placement.at,
+                end: clip.placement.end,
+            }).collect()
+        });
+        let overlays = project.map_or_else(Vec::new, |project| {
+            project.overlays.iter().map(|overlay| ActionOverlay {
+                id: overlay.id,
+                name: overlay.name.clone(),
+                role: overlay.role,
+            }).collect()
+        });
+        Ok(ActionSnapshot {
+            project_name: session.location.as_ref()
+                .and_then(|location| location.path.file_stem())
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| "Untitled project".into()),
+            clips,
+            music,
+            logo: project.and_then(|project| project.logo.as_ref()).map(|logo| logo.name.clone()),
+            overlays,
+            captions: project.and_then(|project| project.captions.as_ref()).map_or(0, |captions| captions.cue_count()),
+            title: project.and_then(|project| project.title.as_ref()).map(|title| title.text.clone()),
+        })
+    }
+
+    pub(crate) fn action_add_audio_asset(&self, path: &Path, track: audio::Track) -> Result<Uuid, String> {
+        if !audio::EXTENSIONS.iter().any(|ext| {
+            path.extension().and_then(|value| value.to_str()).is_some_and(|value| value.eq_ignore_ascii_case(ext))
+        }) {
+            return Err("Choose a supported audio file.".into());
+        }
+        let cancel = AtomicBool::new(false);
+        let asset = audio::inspect(path, &cancel)?;
+        let mut session = self.session()?;
+        let previous = session.project.clone().ok_or("Open a Studio project first.")?;
+        let mut next = previous.clone();
+        let total = audio::program_samples(&next);
+        if total == 0 {
+            return Err("Import a video before adding audio.".into());
+        }
+        if next.audio.as_ref().is_some_and(|mix| mix.clips.len() >= 12) {
+            return Err("Studio supports up to 12 audio clips per project.".into());
+        }
+        let end = asset.source.duration.min(total);
+        let id = Uuid::new_v4();
+        next.schema_version = next.schema_version.max(5);
+        next.audio.get_or_insert_with(audio::Mix::default).clips.push(audio::AudioClip {
+            id,
+            source: asset.source.clone(),
+            placement: audio::Placement { track, at: 0, start: 0, end, fade_in: 0, fade_out: 0, gain: 100, mute: false },
+        });
+        validate_project(&next)?;
+        if !session.audio_assets.iter().any(|existing| existing.source == asset.source) {
+            session.audio_assets.push(Arc::new(asset));
+        }
+        session.project = Some(next);
+        let selected = session.selected;
+        session.record_edit(Some(previous), selected);
+        Ok(id)
+    }
+
+    pub(crate) fn action_add_logo_asset(&self, path: &Path) -> Result<Option<logo::Logo>, String> {
+        let cancel = AtomicBool::new(false);
+        let image = media::composition::load_image(path, None, &self.preview_cache, &cancel)?;
+        let name = image.path.file_name().and_then(|name| name.to_str()).filter(|name| safe_name(name))
+            .ok_or("Choose an image with a valid filename.")?.to_owned();
+        let mut session = self.session()?;
+        let previous = session.project.clone().ok_or("Open a Studio project first.")?;
+        let mut next = previous.clone();
+        let old_logo = previous.logo.clone();
+        next.schema_version = next.schema_version.max(6);
+        next.logo = Some(logo::Logo {
+            name,
+            identity: image.identity.clone(),
+            settings: previous.logo.as_ref().map(|logo| logo.settings).unwrap_or_default(),
+        });
+        validate_project(&next)?;
+        session.project = Some(next);
+        session.logo_sources.retain(|prior| prior.identity != image.identity);
+        session.logo_sources.push_front(Arc::new(image));
+        session.logo_sources.truncate(8);
+        let selected = session.selected;
+        session.record_edit(Some(previous), selected);
+        Ok(old_logo)
+    }
+
+    pub(crate) fn action_add_overlay_asset(&self, path: &Path, role: OverlayRole) -> Result<Uuid, String> {
+        let cancel = AtomicBool::new(false);
+        let image = media::composition::load_image(path, None, &self.preview_cache, &cancel)?;
+        let name = image.path.file_name().and_then(|name| name.to_str()).filter(|name| safe_name(name))
+            .ok_or("Choose an image with a valid filename.")?.to_owned();
+        let mut session = self.session()?;
+        let previous = session.project.clone().ok_or("Open a Studio project first.")?;
+        if previous.overlays.len() >= 8 {
+            return Err("Studio supports up to 8 overlay images per project.".into());
+        }
+        let mut next = previous.clone();
+        let id = Uuid::new_v4();
+        next.overlays.push(Overlay {
+            id,
+            name,
+            identity: image.identity.clone(),
+            role,
+            opacity: match role { OverlayRole::TitleBackground => 80, OverlayRole::Overlay => 100 },
+        });
+        validate_project(&next)?;
+        session.project = Some(next);
+        session.overlay_sources.retain(|prior| prior.identity != image.identity);
+        session.overlay_sources.push(Arc::new(image));
+        let selected = session.selected;
+        session.record_edit(Some(previous), selected);
+        Ok(id)
+    }
+
+    pub(crate) fn action_add_video_asset(&self, path: &Path, at_start: bool) -> Result<Uuid, String> {
+        let cancel = AtomicBool::new(false);
+        let asset = media::inspect_source(path, None, &self.preview_cache, &cancel)?;
+        let mut session = self.session()?;
+        let previous = session.project.clone();
+        let selected = session.selected;
+        let clip = Clip::from_asset(&asset);
+        let id = clip.id;
+        let project = match previous.clone() {
+            Some(project) => {
+                if project.clips.len() >= MAX_CLIPS {
+                    return Err(format!("Studio supports up to {MAX_CLIPS} clips per project."));
+                }
+                let mut project = project;
+                if at_start { project.clips.insert(0, clip); } else { project.clips.push(clip); }
+                project.upgrade_capacity();
+                project
+            }
+            None => Project::single(clip),
+        };
+        validate_project(&project)?;
+        if !session.assets.iter().any(|old| old.identity == asset.identity) {
+            session.assets.push(Arc::new(asset));
+        }
+        session.project = Some(project);
+        session.selected = if at_start { 0 } else { selected };
+        session.record_edit(previous, selected);
+        Ok(id)
+    }
+
+    pub(crate) fn action_remove_audio_clip(&self, id: Uuid) -> Result<(), String> {
+        let mut session = self.session()?;
+        let previous = session.project.clone().ok_or("Open a Studio project first.")?;
+        let mut next = previous.clone();
+        if let Some(mix) = next.audio.as_mut() {
+            mix.clips.retain(|clip| clip.id != id);
+            if mix.clips.is_empty() {
+                next.audio = None;
+                if next.schema_version == 5 {
+                    next.schema_version = 4;
+                }
+            }
+        }
+        validate_project(&next)?;
+        session.project = Some(next);
+        let selected = session.selected;
+        session.record_edit(Some(previous), selected);
+        Ok(())
+    }
+
+    pub(crate) fn action_remove_overlay(&self, id: Uuid) -> Result<(), String> {
+        let mut session = self.session()?;
+        let previous = session.project.clone().ok_or("Open a Studio project first.")?;
+        let mut next = previous.clone();
+        next.overlays.retain(|overlay| overlay.id != id);
+        validate_project(&next)?;
+        session.project = Some(next);
+        let selected = session.selected;
+        session.record_edit(Some(previous), selected);
+        Ok(())
+    }
+
+    pub(crate) fn action_remove_clip(&self, id: Uuid) -> Result<(), String> {
+        let mut session = self.session()?;
+        let previous = session.project.clone().ok_or("Open a Studio project first.")?;
+        let mut next = previous.clone();
+        next.clips.retain(|clip| clip.id != id);
+        if next.clips.is_empty() && next.production.is_none() {
+            session.project = None;
+            session.assets.clear();
+        } else {
+            validate_project(&next)?;
+            let len = next.clips.len();
+            session.project = Some(next);
+            session.selected = session.selected.min(len.saturating_sub(1));
+        }
+        let selected = session.selected;
+        session.record_edit(Some(previous), selected);
+        Ok(())
+    }
+
+    pub(crate) fn action_restore_logo(&self, previous_logo: Option<logo::Logo>) -> Result<(), String> {
+        let mut session = self.session()?;
+        let previous = session.project.clone().ok_or("Open a Studio project first.")?;
+        let mut next = previous.clone();
+        if let Some(logo) = &previous_logo {
+            if session.logo_asset(logo).is_none() {
+                return Err("The previous logo image is no longer loaded. Use Undo in Studio.".into());
+            }
+        }
+        next.logo = previous_logo;
+        validate_project(&next)?;
+        session.project = Some(next);
+        let selected = session.selected;
+        session.record_edit(Some(previous), selected);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

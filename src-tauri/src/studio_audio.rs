@@ -966,6 +966,7 @@ fn native_studio_audio_project_round_trip_and_muted_original() {
         clips: vec![(Arc::new(source), reopened.clips[0].trim)],
         cards: Composition::default(),
         mix: Some(sources_for(reopened.audio.as_ref().unwrap(), &relinked).unwrap()),
+        overlays: Vec::new(),
     };
     let destination = folder.join("Verified mix.mp4");
     let journal = folder.join("studio-export-recovery.json");

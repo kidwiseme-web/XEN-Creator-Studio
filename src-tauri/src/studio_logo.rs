@@ -79,7 +79,7 @@ impl Settings {
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Logo {
+pub(crate) struct Logo {
     pub name: String,
     pub identity: crate::queue_store::FileIdentity,
     pub settings: Settings,

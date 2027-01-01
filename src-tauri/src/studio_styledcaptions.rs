@@ -859,6 +859,7 @@ pub(crate) async fn studio_styled_caption_export(
                 redactions: Vec::new(),
                 crop: None,
                 reframe: if reframe_paths.is_empty() { None } else { Some(reframe_paths) },
+                overlays: Vec::new(),
             };
             let export = export_staged(&destination, &recovery, &cancel, |staging, receipt| {
                 let mut published = |identity: FileIdentity| {

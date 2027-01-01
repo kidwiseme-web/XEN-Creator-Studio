@@ -13,6 +13,7 @@ pub(in crate::studio) struct Sequence {
     pub preset: crate::studio::ExportPreset,
     pub fades: Vec<(u32, u32)>,
     pub logo: Option<(Arc<composition::Image>, crate::studio::logo::Settings)>,
+    pub overlays: Vec<(Arc<composition::Image>, crate::studio::Overlay, Option<(u32, u32)>)>,
     pub redactions: Vec<crate::studio::redact::Region>,
     pub crop: Option<crate::studio::redact::Crop>,
     pub reframe: Option<Vec<crate::studio::reframe::ReframeView>>,
@@ -79,6 +80,9 @@ impl Sequence {
             FileIdentity::read(&asset.path).ok().as_ref() == Some(&asset.identity)
         }) && self.cards.originals_unchanged()
             && self.logo.as_ref().is_none_or(|(image, _)| {
+                FileIdentity::read(&image.path).ok().as_ref() == Some(&image.identity)
+            })
+            && self.overlays.iter().all(|(image, _, _)| {
                 FileIdentity::read(&image.path).ok().as_ref() == Some(&image.identity)
             })
             && self
@@ -441,6 +445,23 @@ impl Sequence {
             ));
             video_input = "[branded]".to_string();
         }
+        for (index, (image, overlay, range)) in self.overlays.iter().enumerate() {
+            let input = count;
+            count += 1;
+            composition::append_card_input(&mut args, image);
+            let opacity = f64::from(overlay.opacity) / 100.0;
+            let enable = range.map_or_else(String::new, |(start, end)| {
+                crate::studio::redact::enable_expression(Some(start), Some(end))
+            });
+            graph.push(format!(
+                "[{input}:v]scale={}:{}:force_original_aspect_ratio=decrease,format=rgba,colorchannelmixer=aa={opacity:.2}[ov{index}]",
+                dimensions.0, dimensions.1
+            ));
+            graph.push(format!(
+                "{video_input}[ov{index}]overlay=x=(W-w)/2:y=(H-h)/2:eof_action=repeat{enable}[overlaid{index}]"
+            ));
+            video_input = format!("[overlaid{index}]");
+        }
         graph.push(format!("{video_input}settb=1/{FPS},setpts=N{finish}[v]"));
         if audio {
             let samples = frames * SAMPLES_PER_FRAME;
@@ -718,6 +739,7 @@ mod tests {
             ],
             cards: composition::Composition::default(),
             mix: None,
+            overlays: Vec::new(),
         };
         let first = run(&sequence, "Two.mp4", &mut |_, _| {}).unwrap();
         let existing = fs::read(&first).unwrap();
@@ -1065,6 +1087,7 @@ mod tests {
                         mix: fixture.render.mix.clone(),
                         sources: fixture.render.sources.clone(),
                     }),
+                overlays: Vec::new(),
             };
             if automatic {
                 let wav = folder.join(format!("{label}-production.wav"));

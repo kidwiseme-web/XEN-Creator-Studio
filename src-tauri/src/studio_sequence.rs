@@ -34,6 +34,28 @@ impl Clip {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum OverlayRole {
+    Overlay,
+    TitleBackground,
+}
+
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Overlay {
+    pub id: Uuid,
+    pub name: String,
+    pub identity: FileIdentity,
+    #[serde(default = "default_overlay_role")]
+    pub role: OverlayRole,
+    #[serde(default = "default_overlay_opacity")]
+    pub opacity: u8,
+}
+
+fn default_overlay_role() -> OverlayRole { OverlayRole::Overlay }
+fn default_overlay_opacity() -> u8 { 100 }
+
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Project {
@@ -60,6 +82,8 @@ pub(super) struct Project {
     pub crop: Option<redact::Crop>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub smart_reframe: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlays: Vec<Overlay>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -111,6 +135,7 @@ impl Project {
             redactions: Vec::new(),
             crop: None,
             smart_reframe: false,
+            overlays: Vec::new(),
         }
     }
 
@@ -165,6 +190,7 @@ impl ProjectFile {
                     redactions: Vec::new(),
                     crop: None,
                     smart_reframe: false,
+                    overlays: Vec::new(),
                 }
             }
         };
@@ -253,6 +279,17 @@ pub(super) fn validate_project(project: &Project) -> Result<(), String> {
     }
     if project.logo.as_ref().is_some_and(|logo| !logo.valid()) {
         return Err("The project has invalid logo settings.".into());
+    }
+    let mut overlay_ids = std::collections::HashSet::new();
+    if project.overlays.len() > 8
+        || project.overlays.iter().any(|overlay| {
+            overlay.id.is_nil()
+                || !overlay_ids.insert(overlay.id)
+                || !safe_name(&overlay.name)
+                || overlay.opacity > 100
+        })
+    {
+        return Err("The project contains an invalid overlay image.".into());
     }
     if project.redactions.len() > redact::MAX_REGIONS
         || project.redactions.iter().any(|region| !region.valid())

@@ -98,11 +98,11 @@ pub(crate) struct Catalog {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SavedAsset {
-    id: String,
-    title: String,
-    path: String,
-    bytes: u64,
-    verified: bool,
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) path: String,
+    pub(crate) bytes: u64,
+    pub(crate) verified: bool,
 }
 
 fn manifest_candidates(app: &AppHandle) -> Vec<PathBuf> {
@@ -261,6 +261,64 @@ fn copy_asset(root: &Path, asset: &Asset, downloads: &Path) -> Result<(PathBuf, 
     }
     let bytes = fs::metadata(&destination).map(|m| m.len()).unwrap_or(0);
     Ok((dunce::simplified(&destination).to_path_buf(), bytes))
+}
+
+fn manifest_for(app: &AppHandle) -> Result<(PathBuf, Manifest), String> {
+    let (root, manifest_path) = library_paths(app)?;
+    let manifest = load_manifest(&manifest_path)?;
+    Ok((root, manifest))
+}
+
+pub(crate) fn resolve_asset(app: &AppHandle, query: &str) -> Result<Asset, String> {
+    let (_, manifest) = manifest_for(app)?;
+    let needle = query.trim().trim_matches(|c| matches!(c, '"' | '\'' | '.' | ',')).to_lowercase();
+    if needle.is_empty() {
+        return Err("Name an asset from the library.".into());
+    }
+    if let Some(asset) = manifest.assets.iter().find(|asset| asset.id.eq_ignore_ascii_case(&needle)) {
+        return Ok(asset.clone());
+    }
+    if let Some(asset) = manifest.assets.iter().find(|asset| asset.title.to_lowercase() == needle) {
+        return Ok(asset.clone());
+    }
+    let mut matches: Vec<&Asset> = manifest.assets.iter().filter(|asset| {
+        asset.title.to_lowercase().contains(&needle)
+            || asset.id.to_lowercase().contains(&needle)
+            || asset.tags.iter().any(|tag| tag.to_lowercase() == needle || tag.to_lowercase().contains(&needle))
+    }).collect();
+    if matches.is_empty() {
+        // Try the longest phrase from the query that matches an asset title or tag.
+        let words: Vec<&str> = needle.split_whitespace().collect();
+        for size in (2..=words.len()).rev() {
+            for start in 0..=(words.len() - size) {
+                let phrase = words[start..start + size].join(" ");
+                if let Some(asset) = manifest.assets.iter().find(|asset| {
+                    asset.title.to_lowercase() == phrase
+                        || asset.tags.iter().any(|tag| tag.to_lowercase() == phrase)
+                }) {
+                    return Ok(asset.clone());
+                }
+            }
+        }
+        return Err(format!("No asset in the library matches \"{query}\"."));
+    }
+    matches.sort_by_key(|asset| {
+        let title = asset.title.to_lowercase();
+        (usize::from(title != needle), title.len())
+    });
+    Ok(matches[0].clone())
+}
+
+pub(crate) fn asset_path(app: &AppHandle, asset: &Asset) -> Result<PathBuf, String> {
+    let (root, _) = manifest_for(app)?;
+    asset_file(&root, asset)
+}
+
+pub(crate) fn save_copy(app: &AppHandle, asset: &Asset) -> Result<SavedAsset, String> {
+    let (root, _) = manifest_for(app)?;
+    let downloads = app.path().download_dir().map_err(|_| "The Downloads folder is unavailable.".to_string())?;
+    let (path, bytes) = copy_asset(&root, asset, &downloads)?;
+    Ok(SavedAsset { id: asset.id.clone(), title: asset.title.clone(), path: path.to_string_lossy().to_string(), bytes, verified: true })
 }
 
 #[tauri::command]

@@ -148,7 +148,7 @@ pub(crate) async fn studio_transcription_install(
     .map_err(|_| "The transcription pack check stopped.")?
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Segment {
     pub start_ms: u64,
@@ -493,6 +493,7 @@ pub(crate) async fn studio_transcribe_production(
                     redactions: Vec::new(),
                     crop: None,
                     reframe: None,
+                    overlays: Vec::new(),
                 },
                 (offset as u64 * 1000 + 15) / 30,
                 name.to_owned(),
@@ -534,12 +535,15 @@ pub(crate) async fn studio_transcribe_production(
 
 #[tauri::command]
 pub(crate) fn studio_transcription_place(
+    app: tauri::AppHandle,
     studio: tauri::State<'_, Studio>,
     offset_ms: u64,
     segments: Vec<Segment>,
     timeline_basis: Option<String>,
 ) -> Result<View, String> {
-    captions::place_transcript(&studio, offset_ms, segments, timeline_basis.as_deref())
+    let view = captions::place_transcript(&studio, offset_ms, segments.clone(), timeline_basis.as_deref())?;
+    crate::studio_actions::record_transcript(&app, &segments);
+    Ok(view)
 }
 
 #[cfg(test)]

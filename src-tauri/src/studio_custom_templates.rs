@@ -75,6 +75,7 @@ impl Template {
             export_preset: self.format, audio: Some(self.mix()), captions: None,
             transitions: Vec::new(), title: None, logo: None,
             redactions: Vec::new(), crop: None, smart_reframe: false,
+            overlays: Vec::new(),
             production: Some(templates::Production {
                 template: templates::TemplateId::Custom, version: self.revision,
                 allow_variance: false, caption_style: self.caption_style, custom: Some(self.layout.clone()),

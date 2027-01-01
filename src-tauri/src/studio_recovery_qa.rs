@@ -106,6 +106,7 @@ fn fixture_process() {
             clips: vec![(asset.clone(), trim), (asset, trim)],
             cards: Composition::default(),
             mix: None,
+            overlays: Vec::new(),
         };
         let destination = root.join("Result.mp4");
         export_staged(

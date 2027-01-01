@@ -255,6 +255,7 @@ pub(crate) async fn studio_clip_export(
                     redactions: Vec::new(),
                     crop: None,
                     reframe: None,
+                    overlays: Vec::new(),
                 };
                 if smart_reframe && reframe::applicable(*preset) {
                     let analysis = reframe::analyze(

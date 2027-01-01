@@ -195,3 +195,13 @@ Live on installed ARM64 0.8.0 (exe SHA-256 `5F55A3F55AB9DE521C89FC09729CCA36A38C
 Still open: Tube live search and category results wait on a valid YouTube Data API v3 key from Frank; Gap D audio cleanup is next; no face model was added; x64 was built and packaged but not installed or run.
 
 Release assets for 0.8.0: ARM64 zip 246,813,839 bytes SHA-256 `8726646E69F787DBCFB291C54677F35C783EAF0727F19378E26C269C88D5B8C3`; setup 198,925,045 bytes SHA-256 `5A95641EA2167B58A78A73C2E93B73356A06256A373FD803565620E913C81CD0`; MSI 246,980,988 bytes SHA-256 `30E54EEC0640F9EAA11A379DB30C501679D7C82C5A9259ADB54B261FC581065F`. x64 zip 295,574,482 bytes SHA-256 `2C4F42B6BC4032545707E79F7336687A410323ABE2AEBE247A47DB11663FA403`; setup 238,881,460 bytes SHA-256 `38BD8B961C9136EF9090CEAA415D8967083726B48047ECA54855DBE675A5D0DF`; MSI 295,383,420 bytes SHA-256 `16307C7B3F815CC1ED000B2878B544CB6DE6DF0E11E5E5855A169A1BE5359BA8`. Keep hashes in PROJECT_STATE.md accurate.
+
+## 0.9.0 shared action layer notes (January 1, 2027)
+
+- All new cross-tab actions go through `src-tauri/src/studio_actions.rs`. Add the action to `action_catalog`, route it in the dispatcher, and expose a preview description. Do not add a second ad-hoc action path.
+- Asset writes and project mutations must keep the preview -> confirm -> job log -> undo flow. Project mutations store a small undo record under `project-v1/undo`; Assistant job undo calls `studio_actions::undo_action` when a job has an undo token.
+- Shared project state lives in `project-v1/current.json` and is read/written through `project_state_get` / `project_state_rename`; project fields are derived from live Studio state. Emit `project-state-changed` after mutations and keep `project_state_get` read-only (no event loop).
+- Studio `Project.overlays` entries use `OverlayRole::Overlay` (full-frame overlay) or `TitleBackground` (full-frame over the title range). `Studio::action_*` helpers hold the session mutations; they require an open project.
+- Assistant asset intents are intentionally a small closed set for 0.9.0 and run before any model call. The full Assistant director remains scheduled for 0.11.0.
+- Studio's shared project panel listens to `project-state-changed` and reloads when Studio view state changes, so direct Studio edits and asset actions both show current values. Save a copy previews report 1 file; project-only action previews report 0 files.
+- Version is 0.9.0 in `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.lock` and `README.md`.

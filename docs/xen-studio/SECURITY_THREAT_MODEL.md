@@ -41,3 +41,46 @@ Gate public distribution of expanded untrusted-media paths on an evaluated real 
 
 Repository: C:/Users/frank/OneDrive/Desktop/XEN-Media-Downloader
 Version: 236E8571C43541D18CC95D88900A63B3308A6707886A659836C6FFD5193D36C3
+## Mission 023 timeline boundary
+
+Studio sends opaque clip UUIDs, a bounded action and optional time or target UUID through typed native commands. The backend validates membership, capacity, source attachment and frame bounds before committing changes. Same-source duplication and splitting preserve the native file identity and retain read-only authorization. Project files carry names and identities only. Unsupported schemas, invalid ranges, repeated clip IDs and unsafe names fail before commit. History can reuse a still-held source and is bounded by both edit and source counts.
+
+Library drag accepts only opaque catalog IDs. All items route through the existing native Library resolver with identity checks and scoped file handles. A malformed, missing, cancelled or oversized batch leaves the timeline intact. Native file drops remain outside the authorized timeline API. Preview serving continues to expose a verified owned proxy for the selected source ID only. Source and proxy validation, AppContainer network/file restrictions, bounded job lifecycle and verified no-overwrite publication stay in force.
+
+Keep XEN-LIB-004 open. Ordinary operation gains no network listener, and loopback developer instrumentation is a separate test condition. Keep XEN-PLAY-001 and human A/V, touch and Narrator verification independent from UI media-clock observations.
+
+
+## Mission 024 audio boundary
+
+Native selection and approved Library UUIDs authorize audio. The Audio Studio retains read-only handles and rechecks file identity for jobs. Typed project settings validate sample arithmetic, source and program bounds, clip caps and gain. Bounded metadata and waveform decoding use AppContainer. Preview and export use tracked derivatives and the existing verified publication and recovery path. Model acquisition and local speech worker authorization remain separate. [Audio architecture](../engineering/XEN_MISSION_024_ARCHITECTURE.md)
+
+## Mission 024B local voice
+
+- Trust the compiled dependency manifest and pinned archive evidence. Treat the selected pack as untrusted before hashing each consumed file. Snapshot and rehash in the AppContainer job before loading model graphs or DLLs.
+- Keep the zero-capability process and creation-time Job Object. The typed route creates a fixed Piper invocation, passes private script data in an owned staged file, and suppresses raw inference diagnostics in application IPC. Platform checks and model-notice review are separate controls.
+- Keep voice journals apart from older Studio media journals. Stage installs and generated output in application-owned folders and limit recovery to recognized staging names. Keep generated WAV and script provenance independent of the removable model pack.
+- Verify complete bounded PCM and worker segment offsets before commit. Serve only owned WAV IDs through the existing scoped preview protocol, and register generated audio through the existing catalog source identity checks. Exact applicant folder approval uses the native picker.
+- The current prototype stores the original script locally with its generated asset. Shared-machine access, backup protection, private script retention and future optional pack redistribution policy remain independent considerations. See the [024B report](../engineering/XEN_MISSION_024B_REPORT.md).
+
+## Mission 026D sequence and remote-compute boundaries
+
+| Threat | Current treatment and evidence |
+| --- | --- |
+| Repeated decoder allocation and excessive buffering | Each timeline occurrence has its own decoder input and retains existing clip, format, thread and duration bounds. The sequence filter graph has a fixed frame queue ceiling. Guardian records a typed resource failure and optional Windows job peak. Do not infer a system memory cap from that frame counter. |
+| Malformed media and other codec allocations | Keep hash-pinned tools, AppContainer filesystem grants, owned Job Objects and deadlines. Treat decoder errors as failed production. No original writes or partial output activation. |
+| Storage pressure and recovery abuse | Check real staging space before each unique source copy. Verify destination capacity and identity through existing transport and publication checks. Recover only the entries and files owned by validated staging journals. Keep user and historical artifacts out of cleanup. |
+| Contention and orphaned workers | Keep one Studio job slot, the isolated broker lock, serial Download execution and owned-job shutdown. Cross-workspace contention remains measurable. Never end unrelated Windows processes. |
+| Remote impersonation, forged output, network interruption | There is no enabled remote execution. A future pilot would require authenticated worker identity, signed worker/tool scope, transport protections, bounded job semantics, independent artifact validation and a verified cleanup receipt. |
+| Credential exposure, outbound media, cost and quota | The local capability registry does not invoke arbitrary operations. A future remote route must reject unapproved data classes or uncertain charges, require expiring scoped credentials and fail closed on stale capacity or quota. Local fallback remains available when the request is safe. |
+
+[Resource and activation design](../engineering/XEN_MISSION_026D_ARCHITECTURE.md)
+
+## Mission 027B identity and infrastructure
+
+| Threat | Control and evidence | Remaining verification |
+| --- | --- | --- |
+| Credential theft, refresh replay, WebView compromise or secret leakage | Windows DPAPI binds remembered refresh credentials to the user, profile and provider. Access JWT and password stay out of persisted WebView state. Auth operations use the native request boundary and redacted outcomes. Native vault isolation passed. | Exact running-app restart, refresh, offline sign-out, revocation and log/process evidence remain open. |
+| Token substitution, fixation or OAuth callback manipulation | Native requires provider-backed user verification and exact issuer, audience, UUID subject/session and expiration. Unit checks passed. Owner-operated OAuth uses issuer, state and PKCE validation. The old callback failure closed the path before token exchange. | Verify supported issuer-aware callback and true live native lifecycle. |
+| Enumeration and credential stuffing | Generic registration, resend and recovery notices. Native exposes redacted rate-limit and unavailable states and never automatically repeats auth writes. | Hosted email and controlled rate-limit qualification. |
+| Cross-account access, insecure object references, definer abuse, service-role exposure, privilege escalation or stale sessions | Profile RLS checks account UUID and live session, verified email, active state, and MFA assurance. Authenticated has only column-scoped update with no delete. The public RPC uses invoker rights and fixed search path. The private definer helper and trigger use fixed search paths and limited grants. Audit storage has RLS and no client table grants. A synthetic PostgreSQL run verified grants, MFA, revocation and two-account ownership. | Hosted migration, hosted denial tests and PostgREST direct API qualification. The application receives only a publishable configuration key. |
+| Wrong resource, connector misuse, outage or unapproved cost | Exact registry identities, Free project, TLS hostname verification, no paid capacity and a migration digest allowlist. CLI and native request deadlines bound waiting. Guarded cancellation requires checking schema and ledger following an interrupted write. | Authenticated CLI receipt and XEN development application/provider failure replay. |

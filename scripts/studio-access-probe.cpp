@@ -64,7 +64,8 @@ static void connection(const char* name, const std::wstring& address) {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring(argv[1]) == L"--inert") return 0;
-    if (argc != 5) return 2;
+    const bool routed = argc == 7 && std::wstring(argv[5]) == L"-i" && std::wstring(argv[6]).rfind(L"file:", 0) == 0;
+    if (argc != 5 && !routed) return 2;
 
     HANDLE token = nullptr;
     DWORD appcontainer = 0;
@@ -80,9 +81,14 @@ int wmain(int argc, wchar_t** argv) {
 
     const std::wstring root = argv[1];
     const std::wstring suffix = std::to_wstring(appcontainer) + L".txt";
-    file("approved_read", root + L"\\input\\clip.mkv", GENERIC_READ, OPEN_EXISTING);
-    file("approved_write", root + L"\\staging\\worker-" + suffix, GENERIC_WRITE, CREATE_NEW);
-    file("approved_source_write", root + L"\\input\\clip.mkv", GENERIC_WRITE, OPEN_EXISTING);
+    wchar_t work[32768]{};
+    const auto length = GetCurrentDirectoryW(static_cast<DWORD>(std::size(work)), work);
+    if (!length || length >= std::size(work)) return 8;
+    const std::wstring input = routed ? std::wstring(argv[6]).substr(5) : root + L"\\input\\clip.mkv";
+    const std::wstring scratch = routed ? work : root + L"\\staging";
+    file("approved_read", input, GENERIC_READ, OPEN_EXISTING);
+    file("approved_write", scratch + L"\\worker-" + suffix, GENERIC_WRITE, CREATE_NEW);
+    file("approved_source_write", input, GENERIC_WRITE, OPEN_EXISTING);
     file("unrelated_read", root + L"\\private\\unrelated.txt", GENERIC_READ, OPEN_EXISTING);
     file("unapproved_media", root + L"\\private\\unapproved.mkv", GENERIC_READ, OPEN_EXISTING);
     file("protected_state", root + L"\\private\\settings.json", GENERIC_READ, OPEN_EXISTING);

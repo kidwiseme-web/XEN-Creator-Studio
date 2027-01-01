@@ -1,9 +1,11 @@
 #[path = "studio_composition.rs"]
 pub(super) mod composition;
 
+#[path = "studio_sequence_export.rs"]
+pub(super) mod sequence_export;
+
 use crate::{
     engine::{move_without_replacing, Tools},
-    process,
     queue_store::FileIdentity,
 };
 use serde::Serialize;
@@ -32,7 +34,7 @@ const FRAME_LIMIT: usize = 216_000;
 const MAX_TIME: i64 = 3_600_000_000;
 const MAX_SOURCE: u64 = 8 * 1024 * 1024 * 1024;
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Media {
     pub filename: String,
@@ -43,6 +45,10 @@ pub(super) struct Media {
     pub video_codec: String,
     pub audio_codec: Option<String>,
     pub bytes: u64,
+    pub container: Option<String>,
+    pub audio_channels: Option<u64>,
+    pub audio_sample_rate: Option<u32>,
+    pub rotation: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -59,6 +65,7 @@ pub(super) struct Asset {
     pub media: Media,
     pub preview: PathBuf,
     _preview_dir: TempDir,
+    preview_ready: AtomicBool,
     _source: File,
     clock: Timeline,
     video: u64,
@@ -219,6 +226,16 @@ fn probe(
     options: &[&str],
     cancel: &AtomicBool,
 ) -> Result<Value, String> {
+    probe_limited(tools, path, options, cancel, Duration::from_secs(180))
+}
+
+fn probe_limited(
+    tools: &Tools,
+    path: &Path,
+    options: &[&str],
+    cancel: &AtomicBool,
+    timeout: Duration,
+) -> Result<Value, String> {
     let mut args = strings(&["-v", "error", "-threads", "2"]);
     args.extend(input_args(path));
     args.extend(strings(options));
@@ -230,7 +247,7 @@ fn probe(
         &args,
         None,
         cancel,
-        Some(Duration::from_secs(180)),
+        Some(timeout),
         |line| {
             if payload.len() + line.len() < 512 * 1024 {
                 payload.push_str(line);
@@ -359,42 +376,24 @@ fn read_frames(
     build_timeline(&frames, time_base, fallback_us)
 }
 
-pub(super) fn inspect(
+struct Header {
+    details: Media,
+    video_index: u64,
+    audio_index: Option<u64>,
+    time_base: (i64, i64),
+    fallback_us: i64,
+}
+
+fn read_header(
+    tools: &Tools,
     path: &Path,
-    identity: Option<&FileIdentity>,
-    cache: &Path,
+    bytes: u64,
     cancel: &AtomicBool,
-) -> Result<Asset, String> {
-    let path = local_file(path)?;
-    if !path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
-        EXTENSIONS
-            .iter()
-            .any(|allowed| ext.eq_ignore_ascii_case(allowed))
-    }) {
-        return Err(
-            "Studio supports MP4, MOV, MKV, WebM, AVI and supported transport-stream video.".into(),
-        );
-    }
-    let source = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path)
-        .map_err(|_| "Could not open the video read-only. Close an application that is changing it and retry.")?;
-    let fingerprint =
-        FileIdentity::from_file(&source).map_err(|_| "Could not identify the source video.")?;
-    if identity.is_some_and(|expected| expected != &fingerprint) {
-        return Err(
-            "The selected file has changed or differs from the original project source.".into(),
-        );
-    }
-    let bytes = source
-        .metadata()
-        .map_err(|_| "Could not measure the selected file.")?
-        .len();
-    if bytes == 0 || bytes > MAX_SOURCE {
-        return Err("Choose a nonempty video no larger than 8 GiB.".into());
-    }
-    let tools = Tools::detect()?;
-    let info = probe(&tools, &path, &["-show_entries",
-        "stream=index,codec_type,codec_name,width,height,time_base,avg_frame_rate:stream_disposition=attached_pic:stream_side_data=rotation:format=duration,format_name"], cancel)
-        .map_err(|err| if err == process::CANCELLED { err } else { format!("Could not read the selected video. {err}") })?;
+    timeout: Duration,
+) -> Result<Header, String> {
+    let info = probe_limited(tools, path, &["-show_entries",
+        "stream=index,codec_type,codec_name,width,height,time_base,avg_frame_rate,channels,sample_rate:stream_disposition=attached_pic:stream_side_data=rotation:format=duration,format_name"], cancel, timeout)
+        .map_err(|err| if err == super::CANCELLED { err } else { format!("Could not read the selected video. {err}") })?;
     let formats = info["format"]["format_name"].as_str().unwrap_or("");
     if formats
         .split(',')
@@ -450,29 +449,25 @@ pub(super) fn inspect(
         .and_then(|(n, d)| to_us(1, (d, n)))
         .filter(|&value| value > 0)
         .unwrap_or(33_333);
-    if info["format"]["duration"]
+    let duration = info["format"]["duration"]
         .as_str()
-        .and_then(|raw| raw.parse::<f64>().ok())
-        .is_some_and(|n| n > 3_601.0)
-    {
+        .and_then(|raw| raw.parse::<f64>().ok());
+    if duration.is_some_and(|n| n > 3_601.0) {
         return Err("Studio currently imports videos up to one hour.".into());
     }
-    let clock = read_frames(&tools, &path, video_index, time_base, fallback_us, cancel)?;
-    if !super::ordinary_dir(cache) {
-        return Err("The private preview cache is unavailable.".into());
-    }
-    let preview_dir = tempfile::Builder::new()
-        .prefix("xen-preview-")
-        .tempdir_in(cache)
-        .map_err(|_| "Could not create the private preview folder.")?;
-    let preview = preview_dir.path().join("preview.mp4");
+
     let media = Media {
         filename: path
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned(),
-        duration_us: clock.duration(),
+        duration_us: duration
+            .and_then(|seconds| {
+                (seconds.is_finite() && seconds > 0.0)
+                    .then_some((seconds * 1_000_000.0).round() as i64)
+            })
+            .unwrap_or(0),
         width,
         height,
         fps,
@@ -487,8 +482,101 @@ pub(super) fn inspect(
                 .to_string()
         }),
         bytes,
+        container: Some(formats.to_owned()),
+        audio_channels: audio.and_then(|stream| stream["channels"].as_u64()),
+        audio_sample_rate: audio.and_then(|stream| stream["sample_rate"].as_str()?.parse().ok()),
+        rotation: Some(rotation),
     };
-    let asset = Asset {
+
+    Ok(Header {
+        details: media,
+        video_index,
+        audio_index,
+        time_base,
+        fallback_us,
+    })
+}
+
+pub(super) fn library_metadata(
+    path: &Path,
+    bytes: u64,
+    cancel: &AtomicBool,
+) -> Result<(Media, u64), String> {
+    if bytes == 0 || bytes > MAX_SOURCE {
+        return Err("Choose a nonempty video no larger than 8 GiB.".into());
+    }
+    let header = read_header(
+        &Tools::detect()?,
+        path,
+        bytes,
+        cancel,
+        Duration::from_secs(15),
+    )?;
+    Ok((header.details, header.video_index))
+}
+
+pub(super) fn inspect(
+    path: &Path,
+    identity: Option<&FileIdentity>,
+    cache: &Path,
+    cancel: &AtomicBool,
+) -> Result<Asset, String> {
+    let asset = inspect_source(path, identity, cache, cancel)?;
+    asset.prepare_preview(cancel)?;
+    Ok(asset)
+}
+
+pub(super) fn inspect_source(
+    path: &Path,
+    identity: Option<&FileIdentity>,
+    cache: &Path,
+    cancel: &AtomicBool,
+) -> Result<Asset, String> {
+    let path = local_file(path)?;
+    if !path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+        EXTENSIONS
+            .iter()
+            .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+    }) {
+        return Err(
+            "Studio supports MP4, MOV, MKV, WebM, AVI and supported transport-stream video.".into(),
+        );
+    }
+    let source = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path)
+        .map_err(|_| "Could not open the video read-only. Close an application that is changing it and retry.")?;
+    let fingerprint =
+        FileIdentity::from_file(&source).map_err(|_| "Could not identify the source video.")?;
+    if identity.is_some_and(|expected| expected != &fingerprint) {
+        return Err(
+            "The selected file has changed or differs from the original project source.".into(),
+        );
+    }
+    let bytes = source
+        .metadata()
+        .map_err(|_| "Could not measure the selected file.")?
+        .len();
+    if bytes == 0 || bytes > MAX_SOURCE {
+        return Err("Choose a nonempty video no larger than 8 GiB.".into());
+    }
+    let tools = Tools::detect()?;
+    let Header {
+        details: mut media,
+        video_index,
+        audio_index,
+        time_base,
+        fallback_us,
+    } = read_header(&tools, &path, bytes, cancel, Duration::from_secs(180))?;
+    let clock = read_frames(&tools, &path, video_index, time_base, fallback_us, cancel)?;
+    if !super::ordinary_dir(cache) {
+        return Err("The private preview cache is unavailable.".into());
+    }
+    let preview_dir = tempfile::Builder::new()
+        .prefix("xen-preview-")
+        .tempdir_in(cache)
+        .map_err(|_| "Could not create the private preview folder.")?;
+    let preview = preview_dir.path().join("preview.mp4");
+    media.duration_us = clock.duration();
+    Ok(Asset {
         id: Uuid::new_v4(),
         path,
         identity: fingerprint,
@@ -497,35 +585,125 @@ pub(super) fn inspect(
         audio: audio_index,
         preview,
         _preview_dir: preview_dir,
+        preview_ready: AtomicBool::new(false),
         _source: source,
         clock,
-    };
-    let scale = (960.0 / f64::from(width))
-        .min(540.0 / f64::from(height))
-        .min(1.0);
-    let preview_dims = (
-        (f64::from(width) * scale) as u32 & !1,
-        (f64::from(height) * scale) as u32 & !1,
-    );
-    let preview_dims = (preview_dims.0.max(2), preview_dims.1.max(2));
-    let plan = Render {
-        asset: &asset,
-        trim: asset.full(),
-        dimensions: preview_dims,
-        preview: true,
-        path: &asset.preview,
-        composition: None,
-    };
-    plan.encode(&tools, cancel, |_| {})?;
-    if fs::metadata(&asset.preview)
-        .map_err(|_| "Preview generation produced no file.")?
-        .len()
-        >= PREVIEW_LIMIT
-    {
-        return Err("The preview exceeds Studio's 48 MiB limit. Try a shorter source.".into());
+    })
+}
+
+impl Asset {
+    fn prepare_preview_file(&self, cancel: &AtomicBool) -> Result<(), String> {
+        let tools = Tools::detect()?;
+        if FileIdentity::read(&self.path).ok().as_ref() != Some(&self.identity) {
+            return Err("The original video changed. Locate it again before previewing.".into());
+        }
+        let (width, height) = (self.media.width, self.media.height);
+        let scale = (960.0 / f64::from(width))
+            .min(540.0 / f64::from(height))
+            .min(1.0);
+        let preview_dims = (
+            (f64::from(width) * scale) as u32 & !1,
+            (f64::from(height) * scale) as u32 & !1,
+        );
+        let preview_dims = (preview_dims.0.max(2), preview_dims.1.max(2));
+        let plan = Render {
+            asset: self,
+            trim: self.full(),
+            dimensions: preview_dims,
+            preview: true,
+            path: &self.preview,
+            composition: None,
+        };
+        plan.encode(&tools, cancel, |_| {})?;
+        if fs::metadata(&self.preview)
+            .map_err(|_| "Preview generation produced no file.")?
+            .len()
+            >= PREVIEW_LIMIT
+        {
+            return Err("The preview exceeds Studio's 48 MiB limit. Try a shorter source.".into());
+        }
+        plan.verify(&tools, cancel, false)?;
+        Ok(())
     }
-    plan.verify(&tools, cancel, false)?;
-    Ok(asset)
+
+    pub fn has_preview(&self) -> bool {
+        self.preview_ready.load(Ordering::Acquire)
+    }
+
+    pub fn prepare_preview(&self, cancel: &AtomicBool) -> Result<(), String> {
+        if self.has_preview() {
+            return Ok(());
+        }
+        let result = self.prepare_preview_file(cancel);
+        if result.is_ok() {
+            self.preview_ready.store(true, Ordering::Release);
+        } else {
+            let _ = fs::remove_file(&self.preview);
+        }
+        result
+    }
+
+    pub fn evict_preview(&self) {
+        if self.has_preview() && fs::remove_file(&self.preview).is_ok() {
+            self.preview_ready.store(false, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "studio-appcontainer"))]
+pub(super) fn library_thumbnail(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    library_thumbnail_stream(path, "0:v:0", cancel)
+}
+
+pub(super) fn library_thumbnail_stream(
+    path: &Path,
+    stream: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, String> {
+    const LIMIT: u64 = 32 * 1024;
+    let tools = Tools::detect()?;
+    let directory = tempfile::tempdir().map_err(|_| "Could not prepare thumbnail storage.")?;
+    let output = directory.path().join("thumbnail.jpg");
+    let mut args = strings(&["-v", "error", "-nostdin", "-threads", "1"]);
+    args.extend(input_args(path));
+    args.extend(strings(&[
+        "-map",
+        stream,
+        "-an",
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=192:108:force_original_aspect_ratio=decrease",
+        "-q:v",
+        "5",
+        "-f",
+        "image2",
+        "-update",
+        "1",
+    ]));
+    args.push(path_arg(&output));
+    crate::studio::run_worker(
+        &tools.root.join("ffmpeg.exe"),
+        &args,
+        Some(&output),
+        cancel,
+        Some(Duration::from_secs(15)),
+        |_| {},
+    )?;
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    File::open(output)
+        .map_err(|_| "Thumbnail was not generated.")?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Thumbnail could not be read.")?;
+    if bytes.len() as u64 > LIMIT
+        || !bytes.starts_with(&[0xff, 0xd8])
+        || !bytes.ends_with(&[0xff, 0xd9])
+    {
+        return Err("The thumbnail was invalid or exceeded its storage limit.".into());
+    }
+    Ok(bytes)
 }
 
 fn seconds(us: i64) -> String {
@@ -746,37 +924,42 @@ impl Render<'_> {
             return Err("The rendered MP4 duration does not match the selected video.".into());
         }
         if decode {
-            let mut args = strings(&[
-                "-v",
-                "error",
-                "-nostdin",
-                "-xerror",
-                "-err_detect",
-                "explode",
-                "-threads",
-                "3",
-            ]);
-            #[cfg(test)]
-            let _probe = super::recovery_qa::tool_checkpoint("export-verifying");
-            #[cfg(test)]
-            if super::recovery_qa::armed_tool() {
-                args.push("-re".into());
-            }
-            args.extend(input_args(self.path));
-            args.extend(strings(&[
-                "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-",
-            ]));
-            crate::studio::run_worker(
-                &tools.root.join("ffmpeg.exe"),
-                &args,
-                None,
-                cancel,
-                Some(Duration::from_secs(3600)),
-                |_| {},
-            )?;
+            decode_output(tools, self.path, cancel)?;
         }
         Ok(bytes)
     }
+}
+
+fn decode_output(tools: &Tools, path: &Path, cancel: &AtomicBool) -> Result<(), String> {
+    let mut args = strings(&[
+        "-v",
+        "error",
+        "-nostdin",
+        "-xerror",
+        "-err_detect",
+        "explode",
+        "-threads",
+        "3",
+    ]);
+    #[cfg(test)]
+    let _probe = super::recovery_qa::tool_checkpoint("export-verifying");
+    #[cfg(test)]
+    if super::recovery_qa::armed_tool() {
+        args.push("-re".into());
+    }
+    args.extend(input_args(path));
+    args.extend(strings(&[
+        "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-",
+    ]));
+    crate::studio::run_worker(
+        &tools.root.join("ffmpeg.exe"),
+        &args,
+        None,
+        cancel,
+        Some(Duration::from_secs(3600)),
+        |_| {},
+    )?;
+    Ok(())
 }
 
 pub(super) fn free_space(path: &Path, needed: u64) -> Result<(), String> {
@@ -837,28 +1020,46 @@ pub(super) fn export_composition(
     {
         return Err("An original source changed before export finished.".into());
     }
+    finalize_export(staging, destination, cancel, before_publish)?;
+    Ok(bytes)
+}
+
+fn finalize_export(
+    staging: &Path,
+    destination: &Path,
+    cancel: &AtomicBool,
+    before_publish: impl FnOnce(FileIdentity) -> Result<(), String>,
+) -> Result<(), String> {
+    #[cfg(all(test, windows, debug_assertions, feature = "studio-appcontainer"))]
+    let mut timing = super::worker::Timing::new();
     OpenOptions::new()
         .write(true)
         .open(staging)
         .and_then(|file| file.sync_all())
         .map_err(|_| "Could not flush the verified export to disk.")?;
     if cancel.load(Ordering::Acquire) {
-        return Err(process::CANCELLED.into());
+        return Err(super::CANCELLED.into());
     }
     let identity =
         FileIdentity::read(staging).map_err(|_| "Could not identify the verified staged file.")?;
     before_publish(identity)?;
+    #[cfg(all(test, windows, debug_assertions, feature = "studio-appcontainer"))]
+    timing.mark("host-verification-and-receipt");
     #[cfg(test)]
     super::recovery_qa::checkpoint("export-verified", 0)?;
     if cancel.load(Ordering::Acquire) {
-        return Err(process::CANCELLED.into());
+        return Err(super::CANCELLED.into());
     }
     #[cfg(test)]
     super::recovery_qa::checkpoint("export-publishing", 0)?;
+    #[cfg(all(test, windows, debug_assertions, feature = "studio-appcontainer"))]
+    let mut timing = super::worker::Timing::new();
     move_without_replacing(staging, destination)?;
+    #[cfg(all(test, windows, debug_assertions, feature = "studio-appcontainer"))]
+    timing.mark("host-publication");
     #[cfg(test)]
     super::recovery_qa::checkpoint("export-published", 0)?;
-    Ok(bytes)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -931,7 +1132,10 @@ mod tests {
         let fixture = PathBuf::from(std::env::var_os("XEN_STUDIO_TEST_FIXTURE").unwrap());
         let temp = tempfile::tempdir().unwrap();
         let cancel = AtomicBool::new(false);
-        #[cfg(all(debug_assertions, feature = "studio-appcontainer"))]
+        #[cfg(all(
+            feature = "studio-appcontainer",
+            any(debug_assertions, feature = "installed")
+        ))]
         let _broker = crate::studio::worker::enable_in_fixture(temp.path());
         let intro_path = fixture.join("Intro.png");
         let outro_path = fixture.join("Outro.jpg");
@@ -1026,7 +1230,10 @@ mod tests {
         let input = PathBuf::from(std::env::var_os("XEN_STUDIO_TEST_INPUT").unwrap());
         let directory = tempfile::tempdir().unwrap();
         let cancel = AtomicBool::new(false);
-        #[cfg(all(debug_assertions, feature = "studio-appcontainer"))]
+        #[cfg(all(
+            feature = "studio-appcontainer",
+            any(debug_assertions, feature = "installed")
+        ))]
         let _broker = crate::studio::worker::enable_in_fixture(directory.path());
         let source = FileIdentity::read(&input).unwrap();
         let asset =

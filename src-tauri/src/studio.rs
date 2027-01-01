@@ -1,6 +1,28 @@
-#[cfg(all(debug_assertions, feature = "studio-appcontainer"))]
+#[path = "media_library.rs"]
+pub(crate) mod library;
+
+#[cfg(all(
+    feature = "studio-appcontainer",
+    any(debug_assertions, feature = "installed")
+))]
 #[path = "studio_worker.rs"]
 mod worker;
+
+#[cfg(all(
+    feature = "studio-appcontainer",
+    any(debug_assertions, feature = "installed")
+))]
+#[path = "studio_voice.rs"]
+pub(crate) mod voice;
+
+#[cfg(all(
+    feature = "studio-appcontainer",
+    any(debug_assertions, feature = "installed")
+))]
+#[path = "studio_transcription.rs"]
+pub(crate) mod transcription;
+
+const CANCELLED: &str = "Studio operation cancelled.";
 
 fn run_worker(
     exe: &Path,
@@ -10,15 +32,47 @@ fn run_worker(
     timeout: Option<std::time::Duration>,
     lines: impl FnMut(&str),
 ) -> Result<(), String> {
-    #[cfg(all(debug_assertions, feature = "studio-appcontainer"))]
+    #[cfg(all(
+        feature = "studio-appcontainer",
+        any(debug_assertions, feature = "installed")
+    ))]
     if let Some(broker) = worker::active()? {
         return broker.execute(exe, args, output, cancel, timeout, lines);
     }
     let _ = output;
-    process::run(exe, args, cancel, timeout, lines)
+    process::run(exe, args, cancel, timeout, lines).map_err(|error| {
+        if error == process::CANCELLED {
+            CANCELLED.into()
+        } else {
+            error
+        }
+    })
 }
 
-use crate::{process, queue_store::FileIdentity, AppState, Worker};
+fn run_caption_render(
+    exe: &Path,
+    args: &[String],
+    output: &Path,
+    ass: Option<&str>,
+    cancel: &AtomicBool,
+    timeout: std::time::Duration,
+    lines: impl FnMut(&str),
+) -> Result<(), String> {
+    if let Some(ass) = ass {
+        #[cfg(all(
+            feature = "studio-appcontainer",
+            any(debug_assertions, feature = "installed")
+        ))]
+        if let Some(worker) = worker::active()? {
+            return worker.execute_captioned(exe, args, output, ass, cancel, timeout, lines);
+        }
+        let _ = ass;
+        return Err("Burned-in captions require the isolated Studio worker.".into());
+    }
+    run_worker(exe, args, Some(output), cancel, Some(timeout), lines)
+}
+
+use crate::{guardian::{self, DataOperation, Outcome}, process, queue_store::FileIdentity, AppState, Worker};
 #[path = "studio_media.rs"]
 mod media;
 
@@ -45,7 +99,39 @@ use tauri::{
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder};
 use uuid::Uuid;
 
-const PROJECT_LIMIT: u64 = 16 * 1024;
+const PROJECT_LIMIT: u64 = 160 * 1024;
+#[path = "studio_sequence.rs"]
+mod sequence;
+#[path = "studio_catalog.rs"]
+pub(crate) mod catalog;
+#[path = "studio_history.rs"]
+pub(crate) mod history;
+#[path = "studio_portability.rs"]
+pub(crate) mod portability;
+#[path = "studio_templates.rs"]
+pub(crate) mod templates;
+#[path = "studio_custom_templates.rs"]
+pub(crate) mod custom_templates;
+use sequence::{read_project, validate_project, Clip, Project, MAX_CLIPS};
+#[path = "studio_audio.rs"]
+pub(crate) mod audio;
+#[path = "studio_captions.rs"]
+pub(crate) mod captions;
+#[path = "studio_logo.rs"]
+pub(crate) mod logo;
+#[path = "studio_redact.rs"]
+pub(crate) mod redact;
+#[path = "studio_transitions.rs"]
+pub(crate) mod transitions;
+#[path = "studio_thumbnail.rs"]
+pub(crate) mod thumbnail;
+#[path = "studio_package.rs"]
+pub(crate) mod package;
+#[path = "studio_clipfinder.rs"]
+pub(crate) mod clipfinder;
+#[path = "studio_textedit.rs"]
+pub(crate) mod textedit;
+
 const RANGE_LIMIT: u64 = 1024 * 1024;
 #[cfg(test)]
 #[path = "studio_isolation_qa.rs"]
@@ -59,21 +145,6 @@ mod stability_qa;
 
 const STAGE: &str = ".xen-studio-stage-";
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Project {
-    schema_version: u32,
-    source_name: String,
-    source_identity: FileIdentity,
-    trim: Trim,
-    #[serde(default)]
-    intro: Option<Card>,
-    #[serde(default)]
-    outro: Option<Card>,
-    #[serde(default)]
-    export_preset: ExportPreset,
-}
-
 struct Location {
     path: PathBuf,
     identity: FileIdentity,
@@ -83,10 +154,17 @@ struct Location {
 struct Session {
     location: Option<Location>,
     project: Option<Project>,
-    asset: Option<Arc<Asset>>,
+    saved: Option<Project>,
+    undo: std::collections::VecDeque<TimelineEdit>,
+    redo: std::collections::VecDeque<TimelineEdit>,
+    assets: Vec<Arc<Asset>>,
+    audio_assets: Vec<Arc<audio::AudioAsset>>,
+    selected: usize,
     images: [Option<Arc<Image>>; 2],
+    logo_sources: std::collections::VecDeque<Arc<Image>>,
     composed: Option<Preview>,
     recovery_notice: Option<String>,
+    catalog_notice: Option<String>,
     dirty: bool,
 }
 
@@ -94,6 +172,23 @@ struct Session {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct View {
     project_name: String,
+    production: Option<templates::ProductionView>,
+    clips: Vec<ClipView>,
+    selected_clip_id: Option<Uuid>,
+    sequence_duration_us: i64,
+    sequence_import_available: bool,
+    can_export: bool,
+    clip_limit: usize,
+    can_undo: bool,
+    audio: Option<audio::AudioView>,
+    captions: Option<captions::CaptionView>,
+    transitions: Vec<transitions::Transition>,
+    title: Option<captions::Title>,
+    logo: Option<logo::LogoView>,
+    redactions: Vec<redact::Region>,
+    crop: Option<redact::Crop>,
+    export_preset: ExportPreset,
+    can_redo: bool,
     source_name: Option<String>,
     has_location: bool,
     dirty: bool,
@@ -103,24 +198,142 @@ pub(crate) struct View {
     intro: Option<CardView>,
     outro: Option<CardView>,
     composition: Option<CompositionView>,
-    #[cfg(all(debug_assertions, feature = "studio-appcontainer"))]
+    #[cfg(all(
+        feature = "studio-appcontainer",
+        any(debug_assertions, feature = "installed")
+    ))]
     worker_diagnostic: Option<&'static str>,
     recovery_notice: Option<String>,
+    catalog_notice: Option<String>,
+    package_bytes: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClipView {
+    id: Uuid,
+    name: String,
+    duration_us: Option<i64>,
+    trimmed_duration_us: i64,
+    start_us: i64,
+    end_us: i64,
+    linked: bool,
 }
 
 impl Session {
+    fn clip(&self) -> Option<&Clip> {
+        self.project.as_ref()?.clips.get(self.selected)
+    }
+
+    fn asset_for(&self, clip: &Clip) -> Option<&Arc<Asset>> {
+        self.assets.iter().find(|asset| clip.matches(asset))
+    }
+
+    fn asset(&self) -> Option<&Arc<Asset>> {
+        self.asset_for(self.clip()?)
+    }
+
+    fn is_sequence(&self) -> bool {
+        self.project
+            .as_ref()
+            .is_some_and(|project| project.clips.len() > 1)
+    }
+
     fn view(&self) -> View {
+        let asset = self.asset();
+        let clips = self
+            .project
+            .as_ref()
+            .map_or(&[][..], |project| &project.clips[..]);
         View {
+            production: self.project.as_ref().and_then(templates::view),
+            clips: clips
+                .iter()
+                .map(|clip| ClipView {
+                    id: clip.id,
+                    name: clip.source_name.clone(),
+                    duration_us: clip
+                        .duration_us
+                        .or_else(|| self.asset_for(clip).map(|asset| asset.media.duration_us)),
+                    trimmed_duration_us: clip.trim.end_us - clip.trim.start_us,
+                    start_us: clip.trim.start_us,
+                    end_us: clip.trim.end_us,
+                    linked: self.asset_for(clip).is_some(),
+                })
+                .collect(),
+            selected_clip_id: self.clip().map(|clip| clip.id),
+            sequence_duration_us: clips
+                .iter()
+                .map(|clip| clip.trim.end_us - clip.trim.start_us)
+                .sum(),
+            sequence_import_available: require_sequence_worker().is_ok(),
+            can_export: !clips.is_empty()
+                && self.project.as_ref().is_some_and(templates::export_allowed)
+                && clips.iter().all(|clip| self.asset_for(clip).is_some())
+                && (!self.is_sequence() || require_sequence_worker().is_ok())
+                && self.composition().is_ok()
+                && self
+                    .project
+                    .as_ref()
+                    .and_then(|project| project.audio.as_ref())
+                    .is_none_or(|mix| {
+                        require_sequence_worker().is_ok()
+                            && audio::sources_for(mix, &self.audio_assets).is_ok()
+                    }),
+            clip_limit: MAX_CLIPS,
+            can_undo: !self.undo.is_empty(),
+            audio: self.project.as_ref().map(|project| {
+                let mix = project.audio.clone().unwrap_or_default();
+                let linked = mix
+                    .clips
+                    .iter()
+                    .filter(|clip| {
+                        self.audio_assets
+                            .iter()
+                            .any(|asset| asset.source == clip.source)
+                    })
+                    .map(|clip| clip.id)
+                    .collect();
+                audio::AudioView {
+                    mix,
+                    linked,
+                    program_samples: audio::program_samples(project),
+                    active: project.audio.is_some(),
+                    intro_samples: project
+                        .intro
+                        .as_ref()
+                        .map_or(0, |card| card.frames() as u64 * (audio::RATE / 30)),
+                }
+            }),
+            can_redo: !self.redo.is_empty(),
+            captions: self.project.as_ref().map(captions::view),
+            title: self
+                .project
+                .as_ref()
+                .and_then(|project| project.title.clone()),
+            logo: self.logo_view(),
+            redactions: self
+                .project
+                .as_ref()
+                .map(|project| project.redactions.clone())
+                .unwrap_or_default(),
+            crop: self.project.as_ref().and_then(|project| project.crop),
+            transitions: self
+                .project
+                .as_ref()
+                .map_or_else(Vec::new, |project| project.transitions.clone()),
+            export_preset: self
+                .project
+                .as_ref()
+                .map_or(ExportPreset::H264Mp4, |project| project.export_preset),
+
             project_name: self
                 .location
                 .as_ref()
                 .and_then(|location| location.path.file_stem())
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "Untitled project".into()),
-            source_name: self
-                .project
-                .as_ref()
-                .map(|project| project.source_name.clone()),
+            source_name: self.clip().map(|clip| clip.source_name.clone()),
             has_location: self.location.is_some(),
             dirty: self.dirty,
             intro: self.card_view(Slot::Intro),
@@ -130,13 +343,17 @@ impl Session {
                 segments: preview.segments.clone(),
             }),
             recovery_notice: self.recovery_notice.clone(),
-            #[cfg(all(debug_assertions, feature = "studio-appcontainer"))]
+            catalog_notice: self.catalog_notice.clone(),
+            package_bytes: if require_sequence_worker().is_ok() { portability::estimate(self) } else { None },
+            #[cfg(all(
+                feature = "studio-appcontainer",
+                any(debug_assertions, feature = "installed")
+            ))]
             worker_diagnostic: worker::diagnostic(),
-            media: self.asset.as_ref().map(|asset| asset.media.clone()),
-            trim: self.project.as_ref().map(|project| project.trim),
-            preview_url: self
-                .asset
-                .as_ref()
+            media: asset.map(|asset| asset.media.clone()),
+            trim: self.clip().map(|clip| clip.trim),
+            preview_url: asset
+                .filter(|asset| asset.has_preview())
                 .map(|asset| format!("http://xen-preview.localhost/{}", asset.id)),
         }
     }
@@ -150,23 +367,45 @@ impl Session {
     }
 
     fn set_trim(&mut self, trim: Trim) -> Result<(), String> {
-        let project = self.project.as_mut().ok_or("Import a video first.")?;
-        if project.trim != trim {
-            self.dirty = true;
-            self.composed = None;
+        let previous = self.project.clone().ok_or("Import a video first.")?;
+        if previous.clips[self.selected].trim != trim {
+            let mut project = previous.clone();
+            project.clips[self.selected].trim = trim;
+            validate_project(&project)?;
+            self.project = Some(project);
+            self.record_edit(Some(previous), self.selected);
         }
-        project.trim = trim;
         Ok(())
     }
 }
 
+fn require_sequence_worker() -> Result<(), String> {
+    #[cfg(all(
+        feature = "studio-appcontainer",
+        any(debug_assertions, feature = "installed")
+    ))]
+    if worker::active()?.is_some() {
+        return Ok(());
+    }
+    Err("Multi-clip media requires the isolated Studio worker. Start the ARM64 development build with AppContainer enabled.".into())
+}
+
 pub(crate) struct Studio {
     session: Mutex<Session>,
-    work: Mutex<Option<Arc<AtomicBool>>>,
+    work: Mutex<Option<ActiveWork>>,
     allow_close: AtomicBool,
     draft_dirty: AtomicBool,
     recovery: PathBuf,
     preview_cache: PathBuf,
+    catalog: Arc<catalog::Catalog>,
+    history: history::History,
+    portable_root: PathBuf,
+    custom_templates: PathBuf,
+    #[cfg(all(
+        feature = "studio-appcontainer",
+        any(debug_assertions, feature = "installed")
+    ))]
+    voice_root: PathBuf,
 }
 
 impl Studio {
@@ -178,13 +417,29 @@ impl Studio {
             let _ = fs::create_dir_all(&preview_cache);
             clean_previews(&preview_cache);
             recovery_notice = recover_and_record(&recovery);
-            #[cfg(all(debug_assertions, feature = "studio-appcontainer"))]
+            #[cfg(all(
+                feature = "studio-appcontainer",
+                any(debug_assertions, feature = "installed")
+            ))]
             if let Some(worker_error) = worker::configure(root) {
                 recovery_notice = Some(match recovery_notice {
                     Some(notice) => format!("{notice} {worker_error}"),
                     None => worker_error,
                 });
             }
+        }
+        #[cfg(all(
+            feature = "studio-appcontainer",
+            any(debug_assertions, feature = "installed")
+        ))]
+        if let Err(error) = voice::recover(&root.join("voice-studio-v1"))
+            .and_then(|_| transcription::recover(&root.join("transcription-v1")))
+        {
+            let notice = format!("Voice Studio recovery needs attention. {error}");
+            recovery_notice = Some(
+                recovery_notice
+                    .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}")),
+            );
         }
         Self {
             session: Mutex::new(Session {
@@ -196,6 +451,15 @@ impl Studio {
             draft_dirty: AtomicBool::new(false),
             recovery,
             preview_cache,
+            catalog: Arc::new(catalog::Catalog::new(root)),
+            history: history::History::new(root),
+            portable_root: root.join("studio-package-imports-v1"),
+            custom_templates: root.join("studio-custom-templates-v1"),
+            #[cfg(all(
+                feature = "studio-appcontainer",
+                any(debug_assertions, feature = "installed")
+            ))]
+            voice_root: root.join("voice-studio-v1"),
         }
     }
 
@@ -205,7 +469,19 @@ impl Studio {
             .map_err(|_| "Studio project state is unavailable.".into())
     }
 
-    fn begin<'a>(&'a self, app: &AppState) -> Result<Work<'a>, String> {
+    /// Source video path and trim bounds of the selected clip, for thumbnails.
+    pub(super) fn thumbnail_source(&self) -> Result<(PathBuf, i64, i64), String> {
+        let session = self.session()?;
+        let clip = session
+            .clip()
+            .ok_or("Open a video in Studio first.".to_string())?;
+        let asset = session
+            .asset_for(clip)
+            .ok_or("Locate the original video before you make a thumbnail.".to_string())?;
+        Ok((asset.path.clone(), clip.trim.start_us, clip.trim.end_us))
+    }
+
+    fn begin<'a>(&'a self, app: &AppState, id: Option<u32>) -> Result<Work<'a>, String> {
         let worker = app.begin_work()?;
         let mut state = self
             .work
@@ -215,7 +491,10 @@ impl Studio {
             return Err("Studio is already working on a file.".into());
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        *state = Some(Arc::clone(&cancel));
+        *state = Some(ActiveWork {
+            id,
+            cancel: Arc::clone(&cancel),
+        });
         if app.shutdown.load(Ordering::SeqCst) {
             *state = None;
             return Err("XEN is closing.".into());
@@ -228,14 +507,18 @@ impl Studio {
     }
 
     pub(crate) fn cancel(&self) -> bool {
-        self.work
-            .lock()
-            .ok()
-            .and_then(|work| work.as_ref().cloned())
-            .is_some_and(|cancel| {
-                cancel.store(true, Ordering::Release);
-                true
-            })
+        self.cancel_work(None)
+    }
+
+    fn cancel_work(&self, id: Option<u32>) -> bool {
+        self.work.lock().ok().is_some_and(|work| {
+            work.as_ref()
+                .filter(|work| id.is_none() || work.id == id)
+                .is_some_and(|work| {
+                    work.cancel.store(true, Ordering::Release);
+                    true
+                })
+        })
     }
 
     pub(crate) fn protect_close(&self) -> bool {
@@ -243,6 +526,11 @@ impl Studio {
             && (self.draft_dirty.load(Ordering::Acquire)
                 || self.session.lock().is_ok_and(|session| session.dirty))
     }
+}
+
+struct ActiveWork {
+    id: Option<u32>,
+    cancel: Arc<AtomicBool>,
 }
 
 struct Work<'a> {
@@ -302,29 +590,6 @@ fn safe_name(name: &str) -> bool {
             .any(|ch| ch.is_control() || matches!(ch, '/' | '\\' | ':'))
 }
 
-fn validate_project(project: &Project) -> Result<(), String> {
-    if !matches!(project.schema_version, 1 | 2)
-        || (project.schema_version == 1 && (project.intro.is_some() || project.outro.is_some()))
-    {
-        return Err("This project version is not supported by XEN.".into());
-    }
-    if [&project.intro, &project.outro]
-        .into_iter()
-        .flatten()
-        .any(|card| !safe_name(&card.name) || !Card::valid_duration(card.duration_ms))
-    {
-        return Err("The project contains an invalid image or duration.".into());
-    }
-    if !safe_name(&project.source_name)
-        || project.trim.start_us < 0
-        || project.trim.end_us <= project.trim.start_us
-        || project.trim.end_us > 3_600_000_000
-    {
-        return Err("The project contains an invalid source reference or trim range.".into());
-    }
-    Ok(())
-}
-
 fn write_json(path: &Path, value: &impl Serialize, overwrite: bool) -> Result<(), String> {
     write_json_checked(path, value, overwrite, || Ok(()))
 }
@@ -374,7 +639,7 @@ fn is_stage_name(name: &str, prefix: &str) -> bool {
     })
 }
 
-fn ordinary_dir(path: &Path) -> bool {
+pub(crate) fn ordinary_dir(path: &Path) -> bool {
     fs::symlink_metadata(path)
         .is_ok_and(|info| info.is_dir() && info.file_attributes() & 0x400 == 0)
 }
@@ -525,11 +790,62 @@ impl Slot {
     }
 }
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum ExportPreset {
+pub(crate) enum ExportPreset {
     #[default]
     H264Mp4,
+    Widescreen,
+    Vertical,
+    Portrait,
+    Square,
+}
+
+impl ExportPreset {
+    fn size(self, source: (u32, u32)) -> (u32, u32) {
+        match self {
+            Self::H264Mp4 => source,
+            Self::Widescreen => (1920, 1080),
+            Self::Vertical => (1080, 1920),
+            Self::Portrait => (1080, 1350),
+            Self::Square => (1080, 1080),
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) fn studio_set_production_format(
+    studio: State<'_, Studio>,
+    preset: ExportPreset,
+) -> Result<View, String> {
+    let mut session = studio.session()?;
+    if studio
+        .work
+        .lock()
+        .map_err(|_| "Studio work state is unavailable.")?
+        .is_some()
+    {
+        return Err("Finish the active Studio job first.".into());
+    }
+    if preset != ExportPreset::H264Mp4 {
+        require_sequence_worker()?;
+    }
+    let previous = session
+        .project
+        .clone()
+        .ok_or("Open a Studio project first.")?;
+    if previous.export_preset != preset {
+        let mut next = previous.clone();
+        next.export_preset = preset;
+        if preset != ExportPreset::H264Mp4 {
+            next.schema_version = next.schema_version.max(6);
+        }
+        validate_project(&next)?;
+        session.project = Some(next);
+        let selected = session.selected;
+        session.record_edit(Some(previous), selected);
+    }
+    Ok(session.view())
 }
 
 #[derive(Serialize)]
@@ -577,6 +893,37 @@ impl Session {
         })
     }
 
+    fn sequence_plan(&self) -> Result<media::sequence_export::Sequence, String> {
+        require_sequence_worker()?;
+        let project = self.project.as_ref().ok_or("Open a project first.")?;
+        let clips = project
+            .clips
+            .iter()
+            .map(|clip| {
+                let asset = self
+                    .asset_for(clip)
+                    .ok_or_else(|| format!("Locate {} before rendering.", clip.source_name))?;
+                Ok((asset.clone(), clip.trim))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let mix = project
+            .audio
+            .as_ref()
+            .map(|mix| audio::sources_for(mix, &self.audio_assets))
+            .transpose()?;
+        Ok(media::sequence_export::Sequence {
+            clips,
+            cards: self.composition()?,
+            mix,
+            captions: captions::render_captions(project)?,
+            preset: project.export_preset,
+            fades: transitions::plan(project)?,
+            logo: self.logo_plan()?,
+            redactions: project.redactions.clone(),
+            crop: project.crop,
+        })
+    }
+
     fn composition(&self) -> Result<Composition, String> {
         let project = self.project.as_ref().ok_or("Import a video first.")?;
         let load = |slot: Slot| {
@@ -605,19 +952,23 @@ impl Session {
 
 #[tauri::command]
 pub(crate) async fn studio_card_pick(
+    operation_id: Option<u32>,
     slot: Slot,
     relink: bool,
     window: WebviewWindow,
     app: State<'_, AppState>,
     studio: State<'_, Studio>,
 ) -> Result<Option<View>, String> {
-    let work = studio.begin(&app)?;
+    let work = studio.begin(&app, operation_id)?;
     let saved = {
         let session = studio.session()?;
         let project = session
             .project
             .as_ref()
             .ok_or("Import or open a video project first.")?;
+        if session.is_sequence() {
+            require_sequence_worker()?;
+        }
         if relink {
             Some(
                 project
@@ -663,9 +1014,9 @@ pub(crate) async fn studio_card_pick(
     .map_err(|_| "The image worker stopped unexpectedly.")??;
     let mut session = studio.session()?;
     if !relink {
-        let project = session
+        let mut project = session
             .project
-            .as_mut()
+            .clone()
             .ok_or("Import or open a project first.")?;
         let target = project.card_mut(slot);
         let (duration_ms, mode) = target
@@ -684,7 +1035,9 @@ pub(crate) async fn studio_card_pick(
             duration_ms,
             mode,
         });
-        session.dirty = true;
+        validate_project(&project)?;
+        session.project = Some(project);
+        session.dirty = session.project != session.saved;
     }
     session.images[slot.index()] = Some(Arc::new(image));
     session.composed = None;
@@ -698,11 +1051,11 @@ pub(crate) fn studio_card_edit(
     app: State<'_, AppState>,
     studio: State<'_, Studio>,
 ) -> Result<View, String> {
-    let _work = studio.begin(&app)?;
+    let _work = studio.begin(&app, None)?;
     let mut session = studio.session()?;
-    let project = session.project.as_mut().ok_or("Open a project first.")?;
+    let mut project = session.project.clone().ok_or("Open a project first.")?;
     let card = project.card_mut(slot);
-    if let Some(settings) = settings {
+    if let Some(settings) = settings.as_ref() {
         if !Card::valid_duration(settings.duration_ms) {
             return Err("Set the image duration between 0.1 and 30 seconds.".into());
         }
@@ -716,9 +1069,13 @@ pub(crate) fn studio_card_edit(
         if card.take().is_none() {
             return Ok(session.view());
         }
+    }
+    validate_project(&project)?;
+    if settings.is_none() {
         session.images[slot.index()] = None;
     }
-    session.dirty = true;
+    session.project = Some(project);
+    session.dirty = session.project != session.saved;
     session.composed = None;
     Ok(session.view())
 }
@@ -732,25 +1089,57 @@ pub(crate) struct CardSettings {
 
 #[tauri::command]
 pub(crate) async fn studio_composition_preview(
+    operation_id: Option<u32>,
     app: State<'_, AppState>,
     studio: State<'_, Studio>,
 ) -> Result<View, String> {
-    let work = studio.begin(&app)?;
+    let work = studio.begin(&app, operation_id)?;
+    let mixed = {
+        let session = studio.session()?;
+        if session.composed.is_some() {
+            return Ok(session.view());
+        }
+        session
+            .project
+            .as_ref()
+            .filter(|project| {
+                project.audio.is_some()
+                    || project.logo.is_some()
+                    || project.title.is_some()
+                    || project.captions.is_some()
+                    || !project.transitions.is_empty()
+                    || project.export_preset != ExportPreset::H264Mp4
+            })
+            .map(|_| session.sequence_plan())
+            .transpose()?
+    };
+    if let Some(plan) = mixed {
+        let cancel = Arc::clone(&work.cancel);
+        let cache = studio.preview_cache.clone();
+        let preview = tauri::async_runtime::spawn_blocking(move || plan.preview(&cache, &cancel))
+            .await
+            .map_err(|_| "The mixed preview worker stopped unexpectedly.")??;
+        let mut session = studio.session()?;
+        if work.cancel.load(Ordering::Acquire) {
+            return Err(CANCELLED.into());
+        }
+        session.composed = Some(preview);
+        return Ok(session.view());
+    }
     let (asset, trim, composition) = {
         let session = studio.session()?;
+        if session.is_sequence() {
+            return Err("Composition preview is available for single-clip projects. Select a clip to preview it.".into());
+        }
         if session.composed.is_some() {
             return Ok(session.view());
         }
         (
             session
-                .asset
-                .clone()
+                .asset()
+                .cloned()
                 .ok_or("Locate the source video first.")?,
-            session
-                .project
-                .as_ref()
-                .ok_or("Open a project first.")?
-                .trim,
+            session.clip().ok_or("Open a project first.")?.trim,
             session.composition()?,
         )
     };
@@ -784,7 +1173,7 @@ pub(crate) fn studio_new(
     app: State<'_, AppState>,
     studio: State<'_, Studio>,
 ) -> Result<View, String> {
-    let _work = studio.begin(&app)?;
+    let _work = studio.begin(&app, None)?;
     let mut session = studio.session()?;
     session.can_replace(discard)?;
     *session = Session::default();
@@ -793,20 +1182,24 @@ pub(crate) fn studio_new(
 
 #[tauri::command]
 pub(crate) async fn studio_import(
+    operation_id: Option<u32>,
     relink: bool,
     discard: bool,
     window: WebviewWindow,
     app: State<'_, AppState>,
     studio: State<'_, Studio>,
 ) -> Result<Option<View>, String> {
-    let work = studio.begin(&app)?;
-    let project = {
+    let work = studio.begin(&app, operation_id)?;
+    let clip = {
         let session = studio.session()?;
         if relink {
+            if session.is_sequence() {
+                require_sequence_worker()?;
+            }
             Some(
                 session
-                    .project
-                    .clone()
+                    .clip()
+                    .cloned()
                     .ok_or("Open a project before locating its source.")?,
             )
         } else {
@@ -824,7 +1217,7 @@ pub(crate) async fn studio_import(
             "Import video"
         })
         .add_filter("Video", media::EXTENSIONS);
-    if let Some(saved) = &project {
+    if let Some(saved) = &clip {
         picker = picker.set_file_name(&saved.source_name);
         if let Some(location) = &studio.session()?.location {
             if let Some(parent) = location.path.parent() {
@@ -836,35 +1229,534 @@ pub(crate) async fn studio_import(
         return Ok(None);
     };
     let cancel = Arc::clone(&work.cancel);
-    let expected = project.as_ref().map(|p| p.source_identity.clone());
+    let expected = clip.as_ref().map(|clip| clip.source_identity.clone());
+    let lazy = relink && studio.session()?.is_sequence();
     let cache = studio.preview_cache.clone();
     let asset = tauri::async_runtime::spawn_blocking(move || {
-        media::inspect(&path, expected.as_ref(), &cache, &cancel)
+        if lazy {
+            media::inspect_source(&path, expected.as_ref(), &cache, &cancel)
+        } else {
+            media::inspect(&path, expected.as_ref(), &cache, &cancel)
+        }
     })
     .await
     .map_err(|_| "The video import worker stopped unexpectedly.")??;
     let mut session = studio.session()?;
-    if let Some(saved) = project {
-        if asset.snap(saved.trim)? != saved.trim {
-            return Err("The saved trim boundaries do not match the source frames.".into());
+    if work.cancel.load(Ordering::Acquire) {
+        return Err(CANCELLED.into());
+    }
+    if let Some(saved) = clip {
+        if !saved.matches(&asset) {
+            return Err("The saved trim or duration does not match the source video.".into());
         }
+        let clips = &mut session
+            .project
+            .as_mut()
+            .expect("relink requires a project")
+            .clips;
+        for clip in clips.iter_mut().filter(|clip| clip.matches(&asset)) {
+            clip.duration_us = Some(asset.media.duration_us);
+        }
+        if let Some(saved) = &mut session.saved {
+            for clip in saved.clips.iter_mut().filter(|clip| clip.matches(&asset)) {
+                clip.duration_us = Some(asset.media.duration_us);
+            }
+        }
+        session.assets.retain(|old| old.identity != asset.identity);
+        session.composed = None;
+    } else if let Some(previous) = session.project.as_ref()
+        .filter(|project| project.production.is_some() && project.clips.is_empty()).cloned() {
+        let mut project = previous.clone();
+        project.clips.push(Clip::from_asset(&asset));
+        validate_project(&project)?;
+        session.project = Some(project);
+        session.record_edit(Some(previous), 0);
     } else {
+        let project = Project::single(Clip::from_asset(&asset));
+        validate_project(&project)?;
         *session = Session {
-            project: Some(Project {
-                schema_version: 2,
-                source_name: asset.media.filename.clone(),
-                source_identity: asset.identity.clone(),
-                trim: asset.full(),
-                intro: None,
-                outro: None,
-                export_preset: ExportPreset::default(),
-            }),
+            project: Some(project),
             dirty: true,
             ..Session::default()
         };
     }
-    session.asset = Some(Arc::new(asset));
+    session.assets.push(Arc::new(asset));
     Ok(Some(session.view()))
+}
+
+#[tauri::command]
+pub(crate) async fn studio_add_clips(
+    operation_id: Option<u32>,
+    window: WebviewWindow,
+    app: State<'_, AppState>,
+    studio: State<'_, Studio>,
+) -> Result<Option<View>, String> {
+    require_sequence_worker()?;
+    let work = studio.begin(&app, operation_id)?;
+    let remaining = {
+        let session = studio.session()?;
+        MAX_CLIPS
+            - session
+                .project
+                .as_ref()
+                .map_or(0, |project| project.clips.len())
+    };
+    if remaining == 0 {
+        return Err(format!(
+            "Studio supports up to {MAX_CLIPS} clips per project."
+        ));
+    }
+    let picker = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Add video clips")
+        .add_filter("Video", media::EXTENSIONS);
+    let (send, read) = tokio::sync::oneshot::channel();
+    picker.pick_files(move |files| {
+        let _ = send.send(files);
+    });
+    let Some(files) = read
+        .await
+        .map_err(|_| "The file picker closed unexpectedly.")?
+    else {
+        return Ok(None);
+    };
+    if files.is_empty() {
+        return Ok(None);
+    }
+    if files.len() > remaining {
+        return Err(format!(
+            "Choose at most {remaining} more clips for this project."
+        ));
+    }
+    let paths: Vec<PathBuf> = files
+        .into_iter()
+        .map(|file| {
+            file.into_path()
+                .map_err(|_| "Use the picker to select local videos.")
+        })
+        .collect::<Result<_, _>>()?;
+    append_clips(
+        paths.into_iter().map(|path| (path, None, None)).collect(),
+        &studio,
+        &work,
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn studio_add_library_clips(
+    ids: Vec<Uuid>,
+    operation_id: Option<u32>,
+    app: State<'_, AppState>,
+    studio: State<'_, Studio>,
+    library: State<'_, library::Library>,
+) -> Result<Option<View>, String> {
+    require_sequence_worker()?;
+    let work = studio.begin(&app, operation_id)?;
+    let remaining = MAX_CLIPS
+        - studio
+            .session()?
+            .project
+            .as_ref()
+            .map_or(0, |project| project.clips.len());
+    if ids.is_empty() || ids.len() > remaining {
+        return Err(format!("Choose between one and {remaining} available Studio clips (maximum {MAX_CLIPS} per project)."));
+    }
+    let paths = ids
+        .into_iter()
+        .map(|id| {
+            library
+                .resolve(id)
+                .map(|(path, identity, hold)| (path, Some(identity), Some(hold)))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    append_clips(paths, &studio, &work).await
+}
+
+#[tauri::command]
+pub(crate) async fn studio_add_download(
+    download_id: String,
+    operation_id: Option<u32>,
+    app: State<'_, AppState>,
+    studio: State<'_, Studio>,
+) -> Result<Option<View>, String> {
+    require_sequence_worker()?;
+    let path = {
+        let settings = app
+            .settings
+            .lock()
+            .map_err(|_| "Local settings are unavailable.")?;
+        settings
+            .history
+            .iter()
+            .find(|entry| entry.id == download_id)
+            .map(|entry| entry.path.clone())
+            .ok_or("This download is no longer in history. Add it from the Media Library instead.")?
+    };
+    let work = studio.begin(&app, operation_id)?;
+    append_clips(vec![(path, None, None)], &studio, &work).await
+}
+
+async fn append_clips(
+    paths: Vec<(PathBuf, Option<FileIdentity>, Option<File>)>,
+    studio: &Studio,
+    work: &Work<'_>,
+) -> Result<Option<View>, String> {
+    let cache = studio.preview_cache.clone();
+    let cancel = Arc::clone(&work.cancel);
+    let existing = studio.session()?.assets.clone();
+    let imported = tauri::async_runtime::spawn_blocking(move || {
+        let mut imported: Vec<Arc<Asset>> = Vec::with_capacity(paths.len());
+        for (path, expected, _hold) in &paths {
+            if cancel.load(Ordering::Acquire) {
+                return Err(CANCELLED.into());
+            }
+            let path = media::local_file(path)?;
+            let identity =
+                FileIdentity::read(&path).map_err(|_| "Could not identify the selected video.")?;
+            if expected
+                .as_ref()
+                .is_some_and(|expected| expected != &identity)
+            {
+                return Err("The selected Library video changed before import.".into());
+            }
+            let asset = match imported
+                .iter()
+                .chain(&existing)
+                .find(|asset| asset.path == path && asset.identity == identity)
+            {
+                Some(asset) => Arc::clone(asset),
+                None => Arc::new(media::inspect_source(
+                    &path,
+                    Some(&identity),
+                    &cache,
+                    &cancel,
+                )?),
+            };
+            imported.push(asset);
+        }
+        Ok::<_, String>(imported)
+    })
+    .await
+    .map_err(|_| "The video import worker stopped unexpectedly.")??;
+
+    let mut session = studio.session()?;
+    if work.cancel.load(Ordering::Acquire) {
+        return Err(CANCELLED.into());
+    }
+    let previous = session.project.clone();
+    let previous_selected = session.selected;
+    let mut clips = imported.iter().map(|asset| Clip::from_asset(asset));
+    let mut project = match &session.project {
+        Some(project) => project.clone(),
+        None => Project::single(clips.next().ok_or("Choose at least one video.")?),
+    };
+    let selected = if session.project.is_some() {
+        project.clips.len()
+    } else {
+        0
+    };
+    project.clips.extend(clips);
+    project.upgrade_capacity();
+    validate_project(&project)?;
+    for asset in imported {
+        if !session
+            .assets
+            .iter()
+            .any(|old| old.identity == asset.identity)
+        {
+            session.assets.push(asset);
+        }
+    }
+    session.project = Some(project);
+    session.selected = selected;
+    session.record_edit(previous, previous_selected);
+    Ok(Some(session.view()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ClipAction {
+    Select,
+    MoveEarlier,
+    MoveLater,
+    MoveBefore,
+    Remove,
+    Duplicate,
+    Split,
+}
+
+#[tauri::command]
+pub(crate) fn studio_edit_sequence(
+    clip_id: Uuid,
+    action: ClipAction,
+    before: Option<Uuid>,
+    split_us: Option<i64>,
+    app: State<'_, AppState>,
+    studio: State<'_, Studio>,
+) -> Result<View, String> {
+    let _work = studio.begin(&app, None)?;
+    let mut session = studio.session()?;
+    session.edit_sequence(clip_id, action, before, split_us)?;
+    Ok(session.view())
+}
+
+impl Session {
+    fn edit_sequence(
+        &mut self,
+        clip_id: Uuid,
+        action: ClipAction,
+        before: Option<Uuid>,
+        split_us: Option<i64>,
+    ) -> Result<(), String> {
+        let previous_project = self.project.clone().ok_or("Import a video first.")?;
+        let mut next = previous_project.clone();
+        let clips = &mut next.clips;
+        let index = clips
+            .iter()
+            .position(|clip| clip.id == clip_id)
+            .ok_or("This clip is no longer in the project.")?;
+        let previous = clips[self.selected].id;
+        let mut selected_id = previous;
+        match action {
+            ClipAction::Select => {
+                if self.selected != index {
+                    self.selected = index;
+                    self.composed = None;
+                }
+                return Ok(());
+            }
+            ClipAction::MoveEarlier if index > 0 => clips.swap(index, index - 1),
+            ClipAction::MoveLater if index + 1 < clips.len() => clips.swap(index, index + 1),
+            ClipAction::MoveBefore => {
+                if before == Some(clip_id) {
+                    return Ok(());
+                }
+                let clip = clips.remove(index);
+                let target = match before {
+                    Some(target) => clips
+                        .iter()
+                        .position(|row| row.id == target)
+                        .ok_or("The target clip is no longer in the project.")?,
+                    None => clips.len(),
+                };
+                clips.insert(target, clip);
+                selected_id = clip_id;
+            }
+            ClipAction::Remove if clips.len() > 1 => {
+                clips.remove(index);
+            }
+            ClipAction::Duplicate if clips.len() < MAX_CLIPS => {
+                let mut copy = clips[index].clone();
+                copy.id = Uuid::new_v4();
+                selected_id = copy.id;
+                clips.insert(index + 1, copy);
+            }
+            ClipAction::Split if clips.len() < MAX_CLIPS => {
+                let original = &clips[index];
+                let asset = self
+                    .asset_for(original)
+                    .ok_or("Locate the source video before splitting.")?;
+                let trim = original.trim;
+                let at = split_us
+                    .filter(|time| trim.start_us < *time && *time < trim.end_us)
+                    .ok_or("Place the playhead inside the selected clip.")?;
+                let left = asset.snap(Trim {
+                    start_us: trim.start_us,
+                    end_us: at,
+                })?;
+                let right = asset.snap(Trim {
+                    start_us: at,
+                    end_us: trim.end_us,
+                })?;
+                let mut second = original.clone();
+                second.id = Uuid::new_v4();
+                second.trim = right;
+                selected_id = second.id;
+                clips[index].trim = left;
+                clips.insert(index + 1, second);
+            }
+            _ => {
+                return Err(
+                    "This edit is unavailable at the current position or sequence capacity.".into(),
+                )
+            }
+        }
+        if next.clips == previous_project.clips {
+            return Ok(());
+        }
+        next.upgrade_capacity();
+        validate_project(&next)?;
+        let selected = next
+            .clips
+            .iter()
+            .position(|clip| clip.id == selected_id)
+            .unwrap_or_else(|| index.min(next.clips.len() - 1));
+        let previous_selected = self.selected;
+        self.project = Some(next);
+        self.selected = selected;
+        self.record_edit(Some(previous_project), previous_selected);
+        Ok(())
+    }
+}
+
+const EDIT_HISTORY_LIMIT: usize = 32;
+const RETAINED_SOURCE_LIMIT: usize = MAX_CLIPS * 2;
+const STUDIO_PROXY_LIMIT: usize = 3;
+
+struct TimelineEdit {
+    project: Option<Project>,
+    selected: usize,
+}
+
+impl Session {
+    fn record_edit(&mut self, project: Option<Project>, selected: usize) {
+        self.undo.push_back(TimelineEdit { project, selected });
+        if self.undo.len() > EDIT_HISTORY_LIMIT {
+            self.undo.pop_front();
+        }
+        self.redo.clear();
+        self.finish_edit();
+    }
+
+    fn finish_edit(&mut self) {
+        self.dirty = self.project != self.saved;
+        self.composed = None;
+        self.audio_assets.retain(|asset| {
+            self.project
+                .iter()
+                .chain(
+                    self.undo
+                        .iter()
+                        .chain(&self.redo)
+                        .filter_map(|edit| edit.project.as_ref()),
+                )
+                .filter_map(|project| project.audio.as_ref())
+                .any(|mix| mix.clips.iter().any(|clip| clip.source == asset.source))
+        });
+        if self.audio_assets.len() > 24 {
+            self.undo.clear();
+            self.redo.clear();
+            self.audio_assets.retain(|asset| {
+                self.project
+                    .as_ref()
+                    .and_then(|project| project.audio.as_ref())
+                    .is_some_and(|mix| mix.clips.iter().any(|clip| clip.source == asset.source))
+            });
+        }
+        loop {
+            let referenced = |asset: &Asset| {
+                self.project
+                    .iter()
+                    .chain(
+                        self.undo
+                            .iter()
+                            .chain(&self.redo)
+                            .filter_map(|edit| edit.project.as_ref()),
+                    )
+                    .any(|project| project.clips.iter().any(|clip| clip.matches(asset)))
+            };
+            self.assets.retain(|asset| referenced(asset));
+            if self.assets.len() <= RETAINED_SOURCE_LIMIT {
+                break;
+            }
+            if self.undo.pop_front().is_none() {
+                self.redo.pop_front();
+            }
+        }
+    }
+
+    fn restore_edit(&mut self, redo: bool) -> Result<(), String> {
+        let (from, to) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        let target = from
+            .pop_back()
+            .ok_or("There is no timeline edit to restore.")?;
+        // Composition edits remain outside timeline history. Retain the current
+        // settings whenever an undo operation keeps a timeline project open.
+        let mut project = target.project;
+        if let (Some(current), Some(restored)) = (&self.project, &mut project) {
+            restored.intro = current.intro.clone();
+            restored.outro = current.outro.clone();
+        }
+        if let Some(restored) = &project {
+            if let Err(error) = validate_project(restored) {
+                from.push_back(TimelineEdit {
+                    project,
+                    selected: target.selected,
+                });
+                return Err(error);
+            }
+        }
+        to.push_back(TimelineEdit {
+            project: self.project.take(),
+            selected: self.selected,
+        });
+        self.project = project;
+        self.selected = target.selected;
+        self.finish_edit();
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub(crate) fn studio_timeline_history(
+    redo: bool,
+    app: State<'_, AppState>,
+    studio: State<'_, Studio>,
+) -> Result<View, String> {
+    let _work = studio.begin(&app, None)?;
+    let mut session = studio.session()?;
+    session.restore_edit(redo)?;
+    Ok(session.view())
+}
+
+#[tauri::command]
+pub(crate) async fn studio_prepare_preview(
+    clip_id: Uuid,
+    operation_id: Option<u32>,
+    app: State<'_, AppState>,
+    studio: State<'_, Studio>,
+) -> Result<View, String> {
+    let work = studio.begin(&app, operation_id)?;
+    let asset = {
+        let session = studio.session()?;
+        let clip = session
+            .clip()
+            .filter(|clip| clip.id == clip_id)
+            .ok_or("Select the clip before preparing its preview.")?;
+        let asset = session
+            .asset_for(clip)
+            .ok_or("Locate the original video before previewing.")?;
+        if asset.has_preview() {
+            return Ok(session.view());
+        }
+        let mut cached = session
+            .assets
+            .iter()
+            .filter(|candidate| candidate.has_preview());
+        if cached.clone().count() >= STUDIO_PROXY_LIMIT {
+            if let Some(old) = cached.find(|candidate| candidate.id != asset.id) {
+                old.evict_preview();
+                if old.has_preview() {
+                    return Err(
+                        "The preview cache is busy. Retry when playback has stopped.".into(),
+                    );
+                }
+            }
+        }
+        Arc::clone(asset)
+    };
+    let cancel = Arc::clone(&work.cancel);
+    tauri::async_runtime::spawn_blocking(move || asset.prepare_preview(&cancel))
+        .await
+        .map_err(|_| "The preview worker stopped unexpectedly.")??;
+    Ok(studio.session()?.view())
 }
 
 #[tauri::command]
@@ -874,7 +1766,7 @@ pub(crate) async fn studio_open(
     app: State<'_, AppState>,
     studio: State<'_, Studio>,
 ) -> Result<Option<View>, String> {
-    let _work = studio.begin(&app)?;
+    let work = studio.begin(&app, None)?;
     studio.session()?.can_replace(discard)?;
     let picker = window
         .dialog()
@@ -886,27 +1778,77 @@ pub(crate) async fn studio_open(
         return Ok(None);
     };
     let path = media::target(&path, "xenproj")?;
-    let path = media::local_file(&path)?;
-    let identity =
-        FileIdentity::read(&path).map_err(|_| "Could not identify the selected project.")?;
-    let project: Project = read_json(&path)?;
-    validate_project(&project)?;
+    portability::reopen(&studio, path, None, Arc::clone(&work.cancel)).await.map(Some)
+}
+
+fn selected_project(path: &Path, expected: Option<&FileIdentity>) -> Result<(PathBuf, FileIdentity, Project), String> {
+    let path = media::local_file(path)?;
+    let identity = FileIdentity::read(&path).map_err(|_| "Could not identify the selected project.")?;
+    if expected.is_some_and(|expected| *expected != identity) {
+        return Err("This project has changed. Use Open project to review the file.".into());
+    }
+    let project = read_project(&path)?;
+    if FileIdentity::read(&path).ok().as_ref() != Some(&identity) {
+        return Err("The project changed while it was being read.".into());
+    }
+    Ok((path, identity, project))
+}
+
+fn open_project(studio: &Studio, path: &Path, expected: Option<&FileIdentity>) -> Result<View, String> {
+    let (path, identity, mut project) = selected_project(path, expected)?;
+    let catalog_notice = studio.catalog.project(&path, &identity, &project, false, None)
+        .err().map(|_| "Project opened. The Projects catalog could not be updated.".into());
     let mut session = studio.session()?;
     // An already granted source can remain attached. A project loaded from disk
     // never authorizes opening a media path on its own.
-    let asset = session
-        .asset
-        .as_ref()
-        .filter(|asset| asset.identity == project.source_identity)
-        .filter(|asset| asset.snap(project.trim).ok() == Some(project.trim))
-        .cloned();
+    let assets = session
+        .assets
+        .iter()
+        .filter(|asset| project.clips.iter().any(|clip| clip.matches(asset)))
+        .cloned()
+        .collect();
+    for clip in &mut project.clips {
+        if let Some(asset) = session.asset_for(clip) {
+            clip.duration_us = Some(asset.media.duration_us);
+        }
+    }
     *session = Session {
         location: Some(Location { path, identity }),
+        saved: Some(project.clone()),
         project: Some(project),
-        asset,
+        assets,
+        catalog_notice,
         ..Session::default()
     };
-    Ok(Some(session.view()))
+    Ok(session.view())
+}
+
+#[tauri::command]
+pub(crate) async fn studio_open_recent(
+    id: Uuid, discard: bool, app: State<'_, AppState>, studio: State<'_, Studio>,
+) -> Result<View, String> {
+    let work = studio.begin(&app, None)?;
+    studio.session()?.can_replace(discard)?;
+    let (path, identity) = studio.catalog.resolve(id)?;
+    portability::reopen(&studio, path, Some(identity), Arc::clone(&work.cancel)).await
+}
+
+#[tauri::command]
+pub(crate) async fn studio_duplicate(
+    id: Uuid, window: WebviewWindow, app: State<'_, AppState>, studio: State<'_, Studio>,
+) -> Result<Option<bool>, String> {
+    let _work = studio.begin(&app, None)?;
+    let (path, identity) = studio.catalog.resolve(id)?;
+    let (_, _, project) = selected_project(&path, Some(&identity))?;
+    let picker = window.dialog().file().set_parent(&window)
+        .set_title("Duplicate saved project").set_file_name("Project copy.xenproj")
+        .add_filter("XEN project", &["xenproj"]);
+    let Some(destination) = choose(picker, true).await? else {
+        return Ok(None);
+    };
+    let destination = media::target(&destination, "xenproj")?;
+    let written = commit_project(&destination, &project, None)?;
+    Ok(Some(studio.catalog.project(&destination, &written, &project, true, None).is_ok()))
 }
 
 #[tauri::command]
@@ -916,8 +1858,8 @@ pub(crate) async fn studio_save(
     app: State<'_, AppState>,
     studio: State<'_, Studio>,
 ) -> Result<Option<View>, String> {
-    let _work = studio.begin(&app)?;
-    let (mut project, location) = {
+    let _work = studio.begin(&app, None)?;
+    let (project, location) = {
         let session = studio.session()?;
         let project = session
             .project
@@ -952,9 +1894,15 @@ pub(crate) async fn studio_save(
             (media::target(&path, "xenproj")?, None)
         }
     };
-    project.schema_version = 2;
     let identity = commit_project(&path, &project, expected.as_ref())?;
+    let catalog_notice = match studio.catalog.project(&path, &identity, &project, true, expected.as_ref()) {
+        Ok(id) => studio.history.save(id, "Last verified save", &catalog::name(&path), &project, true)
+            .err().map(|_| "Project saved. The recovery copy could not be updated.".into()),
+        Err(_) => Some("Project saved. The Projects catalog could not be updated.".into()),
+    };
     let mut session = studio.session()?;
+    session.catalog_notice = catalog_notice;
+    session.saved = Some(project.clone());
     session.project = Some(project);
     session.location = Some(Location { path, identity });
     session.dirty = false;
@@ -967,11 +1915,10 @@ pub(crate) fn studio_trim(
     app: State<'_, AppState>,
     studio: State<'_, Studio>,
 ) -> Result<View, String> {
-    let _work = studio.begin(&app)?;
+    let _work = studio.begin(&app, None)?;
     let mut session = studio.session()?;
     let aligned = session
-        .asset
-        .as_ref()
+        .asset()
         .ok_or("Import or locate a source video first.")?
         .snap(trim)?;
     session.set_trim(aligned)?;
@@ -985,16 +1932,11 @@ pub(crate) fn studio_step(
     app: State<'_, AppState>,
     studio: State<'_, Studio>,
 ) -> Result<View, String> {
-    let _work = studio.begin(&app)?;
+    let _work = studio.begin(&app, None)?;
     let mut session = studio.session()?;
-    let trim = session
-        .project
-        .as_ref()
-        .ok_or("Import a video first.")?
-        .trim;
+    let trim = session.clip().ok_or("Import a video first.")?.trim;
     let aligned = session
-        .asset
-        .as_ref()
+        .asset()
         .ok_or("Locate the project source first.")?
         .step(trim, end, forward);
     session.set_trim(aligned)?;
@@ -1007,9 +1949,10 @@ pub(crate) struct ExportProgress {
     percent: u8,
 }
 #[derive(Serialize)]
-pub(crate) struct ExportResult {
-    filename: String,
-    bytes: u64,
+#[serde(tag = "status", rename_all = "camelCase")]
+pub(crate) enum ExportResult {
+    Saved { filename: String, bytes: u64, cataloged: bool },
+    Cancelled,
 }
 
 fn commit_project(
@@ -1017,8 +1960,12 @@ fn commit_project(
     project: &Project,
     expected: Option<&FileIdentity>,
 ) -> Result<FileIdentity, String> {
-    validate_project(project)?;
-    write_json_checked(path, project, expected.is_some(), || {
+    let start = std::time::Instant::now();
+    if let Err(error) = validate_project(project) {
+        guardian::observe_data(DataOperation::Project, start, Outcome::ValidationFailed);
+        return Err(error);
+    }
+    let write = write_json_checked(path, &project.to_file(), expected.is_some(), || {
         if expected.is_some_and(|identity| FileIdentity::read(path).ok().as_ref() != Some(identity))
         {
             return Err(std::io::Error::other(
@@ -1026,13 +1973,25 @@ fn commit_project(
             ));
         }
         Ok(())
-    })?;
+    });
+    if let Err(error) = write {
+        guardian::observe_data(DataOperation::Project, start, Outcome::StorageFailed);
+        return Err(error);
+    }
     #[cfg(test)]
     recovery_qa::checkpoint("project-committed", 0)?;
-    FileIdentity::read(path)
-        .map_err(|_| "The project was written but its file identity could not be verified.".into())
+    let result = FileIdentity::read(path)
+        .map_err(|_| "The project was written but its file identity could not be verified.".into());
+    guardian::observe_data(DataOperation::Project, start, if result.is_ok() { Outcome::Completed } else { Outcome::StatusUnavailable });
+    result
 }
 
+enum ExportPlan {
+    Single(Arc<Asset>, Trim, Composition),
+    Sequence(media::sequence_export::Sequence),
+}
+
+#[cfg(test)]
 fn export_to(
     asset: &Asset,
     trim: Trim,
@@ -1041,6 +2000,29 @@ fn export_to(
     recovery: &Path,
     cancel: &AtomicBool,
     report: impl FnMut(&str, u8),
+) -> Result<u64, String> {
+    export_staged(path, recovery, cancel, |staging, receipt| {
+        media::export_composition(
+            asset,
+            trim,
+            path,
+            staging,
+            cancel,
+            Some(composition),
+            receipt,
+            report,
+        )
+    })
+}
+
+fn export_staged(
+    path: &Path,
+    recovery: &Path,
+    cancel: &AtomicBool,
+    render: impl FnOnce(
+        &Path,
+        &mut dyn FnMut(FileIdentity) -> Result<(), String>,
+    ) -> Result<u64, String>,
 ) -> Result<u64, String> {
     if recovery.exists() {
         let _ = recover_and_record(recovery);
@@ -1051,7 +2033,7 @@ fn export_to(
     let parent = path.parent().ok_or("Choose a destination folder.")?;
     media::free_space(parent, 64 * 1024 * 1024)?;
     if cancel.load(Ordering::Acquire) {
-        return Err(process::CANCELLED.into());
+        return Err(CANCELLED.into());
     }
     #[cfg(test)]
     recovery_qa::checkpoint("export-before-stage", 0)?;
@@ -1074,19 +2056,10 @@ fn export_to(
     let result = (|| {
         #[cfg(test)]
         recovery_qa::checkpoint("export-staged", 0)?;
-        media::export_composition(
-            asset,
-            trim,
-            path,
-            &rendering,
-            cancel,
-            Some(composition),
-            |identity| {
-                journal.verified = Some(identity);
-                write_json(recovery, &journal, true)
-            },
-            report,
-        )
+        render(&rendering, &mut |identity| {
+            journal.verified = Some(identity);
+            write_json(recovery, &journal, true)
+        })
     })();
     // The final output is already outside the staging directory after publication.
     // Only the file and directory allocated for this render are eligible for removal.
@@ -1098,26 +2071,44 @@ fn export_to(
 }
 #[tauri::command]
 pub(crate) async fn studio_export(
+    operation_id: Option<u32>,
     progress: Channel<ExportProgress>,
     window: WebviewWindow,
     app: State<'_, AppState>,
     studio: State<'_, Studio>,
 ) -> Result<Option<ExportResult>, String> {
-    let work = studio.begin(&app)?;
-    let (asset, trim, composition) = {
+    let work = studio.begin(&app, operation_id)?;
+    let (plan, location, provenance) = {
         let session = studio.session()?;
-        (
-            session
-                .asset
-                .clone()
-                .ok_or("Import or locate a source video before exporting.")?,
-            session
-                .project
-                .as_ref()
-                .ok_or("No trim range is selected.")?
-                .trim,
-            session.composition()?,
-        )
+        let project = session
+            .project
+            .as_ref()
+            .ok_or("Import or locate a source video before exporting.")?;
+        if !templates::export_allowed(project) {
+            return Err("Fill the template clip plan or explicitly accept the current clip count and timing.".into());
+        }
+        let composition = session.composition()?;
+        let plan = if session.is_sequence()
+            || project.audio.is_some()
+            || project.logo.is_some()
+            || project.title.is_some()
+            || project.captions.is_some()
+            || !project.transitions.is_empty()
+            || project.export_preset != ExportPreset::H264Mp4
+        {
+            ExportPlan::Sequence(session.sequence_plan()?)
+        } else {
+            ExportPlan::Single(
+                session
+                    .asset()
+                    .cloned()
+                    .ok_or("Import or locate a source video before exporting.")?,
+                session.clip().ok_or("No trim range is selected.")?.trim,
+                composition,
+            )
+        };
+        (plan, session.location.as_ref().map(|location| location.path.clone()),
+         catalog::Output::for_project(project, catalog::ArtifactKind::Video)?)
     };
     let picker = window
         .dialog()
@@ -1132,42 +2123,54 @@ pub(crate) async fn studio_export(
     let path = media::target(&path, "mp4")?;
     let cancel = Arc::clone(&work.cancel);
     let recovery = studio.recovery.clone();
+    let catalog = Arc::clone(&studio.catalog);
     tauri::async_runtime::spawn_blocking(move || {
-        let result = export_to(
-            &asset,
-            trim,
-            &composition,
-            &path,
-            &recovery,
-            &cancel,
-            |phase, percent| {
-                let _ = progress.send(ExportProgress {
-                    phase: phase.into(),
-                    percent,
-                });
-            },
-        );
-        let bytes = result.map_err(|error| {
-            if error == process::CANCELLED {
-                "Studio export cancelled.".to_string()
-            } else {
-                error
+        let report = |phase: &str, percent| {
+            let _ = progress.send(ExportProgress {
+                phase: phase.into(),
+                percent,
+            });
+        };
+        let mut verified = None;
+        let result = export_staged(&path, &recovery, &cancel, |staging, receipt| {
+            let mut published_identity = |identity: FileIdentity| {
+                receipt(identity.clone())?;
+                verified = Some(identity);
+                Ok(())
+            };
+            match &plan {
+                ExportPlan::Single(asset, trim, composition) => media::export_composition(
+                    asset, *trim, &path, staging, &cancel, Some(composition), &mut published_identity, report,
+                ),
+                ExportPlan::Sequence(sequence) => {
+                    sequence.export(&path, staging, &cancel, &mut published_identity, report)
+                }
             }
-        })?;
+        });
+        let bytes = match result {
+            Ok(bytes) => bytes,
+            Err(error) if error == CANCELLED => return Ok(Some(ExportResult::Cancelled)),
+            Err(error) => return Err(error),
+        };
         let filename = path
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        Ok(Some(ExportResult { filename, bytes }))
+        let start = std::time::Instant::now();
+        let cataloged = verified.is_some_and(|identity| {
+            catalog.register(&path, location.as_deref(), provenance, identity).is_ok()
+        });
+        guardian::observe_data(DataOperation::Artifact, start, if cataloged { Outcome::Completed } else { Outcome::StorageFailed });
+        Ok(Some(ExportResult::Saved { filename, bytes, cataloged }))
     })
     .await
     .map_err(|_| "The export worker stopped unexpectedly.")?
 }
 
 #[tauri::command]
-pub(crate) fn studio_cancel(studio: State<'_, Studio>) -> bool {
-    studio.cancel()
+pub(crate) fn studio_cancel(operation_id: u32, studio: State<'_, Studio>) -> bool {
+    studio.cancel_work(Some(operation_id))
 }
 
 #[tauri::command]
@@ -1228,9 +2231,8 @@ pub(crate) fn preview(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Ve
     let studio = app.state::<Studio>();
     let opened = studio.session().ok().and_then(|session| {
         let source = session
-            .asset
-            .as_ref()
-            .filter(|asset| asset.id == id)
+            .asset()
+            .filter(|asset| asset.id == id && asset.has_preview())
             .map(|asset| (&asset.preview, "video/mp4"));
         let composed = session
             .composed
@@ -1246,6 +2248,17 @@ pub(crate) fn preview(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Ve
         let (path, content_type) = source.or(composed).or(image)?;
         File::open(path).ok().map(|file| (file, content_type))
     });
+    let opened = opened.or_else(|| {
+        app.state::<library::Library>()
+            .open_preview(id)
+            .map(|file| (file, "video/mp4"))
+    });
+    #[cfg(all(
+        feature = "studio-appcontainer",
+        any(debug_assertions, feature = "installed")
+    ))]
+    let opened =
+        opened.or_else(|| voice::open_preview(&studio, id).map(|file| (file, "audio/wav")));
     let Some((mut file, content_type)) = opened else {
         return reply(StatusCode::NOT_FOUND);
     };
@@ -1406,12 +2419,11 @@ mod tests {
             "schemaVersion": 1, "sourceName": "Old.mp4", "sourceIdentity": identity,
             "trim": {"startUs": 1000000, "endUs": 3500000}
         });
-        let mut project: Project = serde_json::from_value(legacy).unwrap();
-        validate_project(&project).unwrap();
+        let path = root.path().join("Legacy.xenproj");
+        write_json(&path, &legacy, false).unwrap();
+        let project = read_project(&path).unwrap();
         assert!(project.intro.is_none() && project.outro.is_none());
-        project.schema_version = 2;
-        validate_project(&project).unwrap();
-        let upgraded = serde_json::to_value(project).unwrap();
+        let upgraded = serde_json::to_value(project.to_file()).unwrap();
         assert_eq!(upgraded["exportPreset"], "h264Mp4");
         assert_eq!(upgraded["trim"]["endUs"], 3_500_000);
     }
@@ -1420,7 +2432,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("Test project.xenproj");
         fs::write(&path, b"{invalid").unwrap();
-        assert!(read_json::<Project>(&path).is_err());
+        assert!(read_project(&path).is_err());
         let fixture = serde_json::json!({"schemaVersion": 1});
         assert!(write_json(&path, &fixture, false).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"{invalid");
@@ -1431,4 +2443,20 @@ mod tests {
             .contains("missing"));
         assert!(!ordinary_dir(&path));
     }
+}
+
+#[cfg(feature = "release-pilot")]
+pub(crate) fn update_storage(path: &Path, bytes: u64) -> Result<(), String> {
+    media::free_space(path, bytes)
+}
+
+#[cfg(all(test, feature = "release-pilot"))]
+#[test]
+fn update_storage_rejects_insufficient_capacity() {
+    let fixture = tempfile::tempdir().unwrap();
+    assert!(update_storage(fixture.path(), 0).is_ok());
+    assert!(update_storage(fixture.path(), u64::MAX)
+        .unwrap_err()
+        .contains("Not enough space"));
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 0);
 }

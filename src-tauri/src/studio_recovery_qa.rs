@@ -60,18 +60,16 @@ pub(super) fn checkpoint(name: &str, pid: u32) -> Result<(), String> {
 }
 
 fn project(asset: &Asset, end_us: i64) -> Project {
-    Project {
-        schema_version: 2,
-        source_name: "Original clip.mkv".into(),
-        source_identity: asset.identity.clone(),
-        trim: Trim {
-            start_us: 0,
-            end_us,
-        },
-        intro: None,
-        outro: None,
-        export_preset: ExportPreset::H264Mp4,
-    }
+    let mut clip = Clip::from_asset(asset);
+    clip.trim = Trim {
+        start_us: 0,
+        end_us,
+    };
+    let mut second = clip.clone();
+    second.id = Uuid::new_v4();
+    let mut project = Project::single(clip);
+    project.clips.push(second);
+    project
 }
 
 #[test]
@@ -84,6 +82,7 @@ fn fixture_process() {
     let cancel = AtomicBool::new(false);
     let input = root.join("Original clip.mkv");
     let asset = media::inspect(&input, None, &root, &cancel).unwrap();
+    let cancel_in_verification = boundary == "cancel-in-verification";
     let result = if boundary.starts_with("project-") {
         commit_project(
             &root.join("Projet 雨.xenproj"),
@@ -91,6 +90,28 @@ fn fixture_process() {
             FileIdentity::read(&root.join("Projet 雨.xenproj"))
                 .ok()
                 .as_ref(),
+        )
+        .map(|_| ())
+    } else if std::env::var_os("XEN_STUDIO_QA_SEQUENCE").is_some() {
+        let trim = asset.full();
+        let asset = Arc::new(asset);
+        let sequence = media::sequence_export::Sequence {
+            captions: None,
+            preset: Default::default(),
+            fades: Vec::new(),
+            logo: None,
+            redactions: Vec::new(),
+            crop: None,
+            clips: vec![(asset.clone(), trim), (asset, trim)],
+            cards: Composition::default(),
+            mix: None,
+        };
+        let destination = root.join("Result.mp4");
+        export_staged(
+            &destination,
+            &root.join("studio-export-recovery.json"),
+            &cancel,
+            |stage, receipt| sequence.export(&destination, stage, &cancel, receipt, |_, _| {}),
         )
         .map(|_| ())
     } else {
@@ -101,15 +122,37 @@ fn fixture_process() {
             &root.join("Result.mp4"),
             &root.join("studio-export-recovery.json"),
             &cancel,
-            |_, _| {},
+            |phase, _| {
+                if cancel_in_verification && phase == "Verifying" {
+                    cancel.store(true, Ordering::Release);
+                }
+            },
         )
         .map(|_| ())
     };
-    assert!(result.unwrap_err().contains("Controlled failure"));
+    if cancel_in_verification {
+        assert_eq!(result.unwrap_err(), CANCELLED);
+        assert!(!root.join("Result.mp4").exists());
+        assert!(!root.join("studio-export-recovery.json").exists());
+        assert!(!fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .any(|entry| { entry.file_name().to_string_lossy().starts_with(STAGE) }));
+    } else {
+        assert!(result.unwrap_err().contains("Controlled failure"));
+    }
 }
 
 fn controller(root: &Path, boundary: &str, expect_error: bool) -> Child {
-    Command::new(std::env::current_exe().unwrap())
+    controller_for(root, boundary, expect_error, false)
+}
+
+fn controller_for(root: &Path, boundary: &str, expect_error: bool, sequence: bool) -> Child {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    if sequence {
+        command.env("XEN_STUDIO_QA_SEQUENCE", "1");
+    }
+    command
         .args([
             "--exact",
             "studio::recovery_qa::fixture_process",
@@ -257,6 +300,22 @@ fn process_termination_recovers_at_export_boundaries() {
 
 #[test]
 #[ignore = "requires generated local media and installed ARM64 tools"]
+fn cancellation_during_verification_cleans_unpublished_output() {
+    let (_dir, root, original) = fixture();
+    assert!(controller(&root, "cancel-in-verification", false)
+        .wait()
+        .unwrap()
+        .success());
+    assert_eq!(fs::read(root.join("Original clip.mkv")).unwrap(), original);
+    assert!(Studio::new(&root)
+        .session()
+        .unwrap()
+        .recovery_notice
+        .is_none());
+}
+
+#[test]
+#[ignore = "requires generated local media and installed ARM64 tools"]
 fn project_commit_preserves_old_or_new_valid_data() {
     for (boundary, controlled, expected) in [
         ("project-writing", true, 1_500_000),
@@ -290,9 +349,10 @@ fn project_commit_preserves_old_or_new_valid_data() {
         }
         for _ in 0..2 {
             let _restart = Studio::new(&root);
-            let read: Project = read_json(&file).unwrap();
+            let read = read_project(&file).unwrap();
             validate_project(&read).unwrap();
-            assert_eq!(read.trim.end_us, expected);
+            assert_eq!(read.clips.len(), 2);
+            assert!(read.clips.iter().all(|clip| clip.trim.end_us == expected));
         }
 
         let original_project = fs::read(&file).unwrap();
@@ -319,5 +379,32 @@ fn project_commit_preserves_old_or_new_valid_data() {
         fs::remove_file(root.join("Original clip.mkv")).unwrap();
         assert!(validate_project(&read_json(&file).unwrap()).is_ok());
         println!("{boundary}: controlled={controlled}, retained trim end {expected}");
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "studio-appcontainer"))]
+#[test]
+#[ignore = "requires isolated Windows ARM64 tools"]
+fn sequence_interruption_recovers_before_and_after_publication() {
+    for (boundary, published) in [("export-rendering", false), ("export-published", true)] {
+        let (_dir, root, original) = fixture();
+        let mut child = controller_for(&root, boundary, false, true);
+        let pid = until_boundary(&root, &mut child, boundary);
+        terminate(child, pid);
+        super::worker::recover_fixture(&root);
+        let output = root.join("Result.mp4");
+        let bytes = fs::read(&output).ok();
+        assert_eq!(bytes.is_some(), published);
+        let session = Studio::new(&root);
+        assert!(session.session().unwrap().recovery_notice.is_some());
+        assert!(Studio::new(&root)
+            .session()
+            .unwrap()
+            .recovery_notice
+            .is_none());
+        assert!(!root.join("studio-export-recovery.json").exists());
+        assert_eq!(fs::read(&output).ok(), bytes);
+        assert_eq!(fs::read(root.join("Original clip.mkv")).unwrap(), original);
+        println!("sequence {boundary}: published={published}, worker={pid}, two restarts passed");
     }
 }

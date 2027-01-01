@@ -141,3 +141,215 @@ The historical 0.1.7 launcher and unpromoted 0.1.8 ZIP retain their original ide
 
 
 The development package passed extracted Windows ARM64 workflow and active-shutdown checks. Overall status is PARTIALLY VERIFIED. The 0.1.7 launcher stays active. Remaining gates include complete uninterrupted physical keyboard coverage, dynamic Narrator announcements, independent ARM64 and real power-loss checks. Mission 012 established a local Git engineering baseline for future reconciliation.
+
+## Mission 013
+
+XEN 0.1.7 remains active. The local 0.1.9 revision 3 candidate adds handle-based path checks, identity-bound staging recovery, scoped space checks and persistent Studio status updates. All three 0.1.9 archives are preserved with distinct names. See [release hashes](docs/RELEASE_READINESS.md), [QA evidence](docs/QA_REPORT.md) and the [promotion gates](docs/engineering/RELEASE_BLOCKERS.md). Separate Windows account, independent hardware and accessibility qualification remain open.
+
+## Mission 014
+
+0.1.10 is a frozen Windows ARM64 debug candidate. It uses a Studio-only Ctrl+E handler, keeps Save focus through its busy state, and applies operation-local ACLs with checked handles. Review [candidate hashes](docs/RELEASE_READINESS.md), [current QA](docs/QA_REPORT.md), [release blockers](docs/engineering/RELEASE_BLOCKERS.md) and [product sequencing](docs/engineering/PRODUCT_EXECUTION_PLAN.md). The account and hardware gates are independent.
+
+Mission 014 disposition remains partially verified. The final archive passed the core frozen-candidate and simultaneous-render fixtures. The duplicate Narrator announcement still reproduces, and the cancellation text defect is recorded as XEN-STUDIO-002. Keep the 0.1.7 launcher active and replay the relevant fixtures after the next repair.
+
+
+## Mission 015
+
+The preserved root launcher remains 0.1.7. The frozen Mission 015 Windows ARM64 development archive is 0.1.11. The tested Studio completion and cancellation repairs are in the candidate. Its exact desktop suite recorded single Save speech in four contexts, full composition decode, source reattachment, active Studio cancellation alongside a real Download, successful retry, and safe active-export shutdown.
+
+The release decision remains non-promotion. A process interruption at Download stage allocation before the durable ownership record left an isolated staging directory. Restart correctly retained completed history and marked the job interrupted. Post-journal recovery quarantined the stage and allowed a successful retry. Track the pre-journal gap as XEN-REL-001. A final Narrator sample still repeated the cancellation announcement twice even though the visible operation reached one correct terminal state. Track cancellation speech in XEN-A11Y-002 and XEN-STUDIO-002. The initial combined test also encountered the Windows Security network-access prompt. The Studio-only and extended runs completed without granting an exception. Physical-keyboard continuity, touch, independent audible playback, separate standard account and separate hardware remain open. [QA](docs/QA_REPORT.md) · [Release decision](docs/RELEASE_READINESS.md) · [Product roadmap](docs/engineering/FUTURE_ROADMAP.md)
+
+
+## Mission 016
+
+The working launcher remains 0.1.7. Development revision 2 of 0.1.12 is frozen for Windows ARM64. Download staging now journals a unique intent before allocation and binds its identity before use. The revision 2 native suite passed 16 forced process exits with two recovery loads each. The desktop replay recovered the durable stage and retried two interrupted jobs. XEN-REL-001's Mission 015 defect has a verified repair on the tested ARM64 filesystem. Abrupt device and volume failures remain tracked independently.
+
+Frozen revision 2 produced one cancellation request, reply and DOM insertion per operation in the concurrent run. Two settled Windows Narrator samples each recorded one cancellation and the earliest sample recorded no cancellation. XEN-A11Y-002 and XEN-STUDIO-002 remain open for consistent speech delivery. Revision 1 is archived after a native timestamp mismatch surfaced in the desktop workflow. The [release assessment](docs/RELEASE_READINESS.md), [QA evidence](docs/QA_REPORT.md) and [product roadmap](docs/engineering/FUTURE_ROADMAP.md) carry the qualification and future scope forward.
+
+
+## Mission 017
+
+The project-root launcher is the qualified frozen 0.1.13 for the owner's Surface Pro X. Its local Download and Studio smoke passed, and all 11 existing history entries and the owner's settings hash were preserved. Keep the 0.1.7 executable and archive available for rollback.
+
+Bounded atomic metadata replacement covers a demonstrated Windows open-handle failure mechanism. The exact candidate passed held-file controls, safely closed active jobs, and completed Studio import and relinking in the OneDrive-backed fixture. The historical Studio denial's precise cause remains open. The owner confirmed general audible Narrator operation. Operation-level application, Speech Recap and human observations remain separate. External distribution gates and deferred requirements remain open. [Release decision](docs/RELEASE_READINESS.md) · [QA results](docs/QA_REPORT.md) · [Creator handoff](docs/engineering/CREATOR_EXPERIENCE_NEXT_PHASE.md)
+
+
+## Mission 018
+
+The owner launcher remains 0.1.13. Frozen development candidate 0.1.14 implements the first creator workflow slice across Studio and the shared Windows shell. It improves import, relinking, editing navigation, preview height, phase communication and Download empty states. Before-and-after measurements and screenshots are in the [desktop audit](docs/engineering/UX_PRODUCT_AUDIT.md).
+
+The XEN Voice research records a future local-first provider architecture and evaluation plan. The Media Library stays in the roadmap, including safe reattachment and non-destructive indexing of approved Grok collections. [Release status](docs/RELEASE_READINESS.md) · [Voice research](docs/engineering/XEN_VOICE_TECHNOLOGY_RESEARCH.md)
+
+
+## Mission 019
+
+Active local XEN remains 0.1.13. The exact frozen 0.1.14 passed the automated qualification review using Mission 018 evidence. The owner deferred the supervised walkthrough, and release promotion awaits owner verification and authorization.
+
+Development branch `codex/xen-mission-019` adds an ordered, non-destructive Studio sequence of up to eight clips in 0.1.15. The sequence saves and reopens with per-clip trims and scoped relink. Selected-clip preview uses the existing AppContainer worker when enabled. Sequence export remains deferred. [Release readiness](docs/RELEASE_READINESS.md) · [QA evidence](docs/QA_REPORT.md)
+
+
+## Mission 020
+
+The 0.1.13 launcher remains active. Preserve frozen 0.1.14 and 0.1.15 and the 0.1.7 rollback. The 0.1.16 Windows ARM64 development build adopts the XEN Creator Studio display name, maintains the original app identifier, and adds isolated ordered MP4 export and persistent Light, Dark and Auto appearance. The branch is `codex/xen-mission-020`. [QA](docs/QA_REPORT.md) · [Release](docs/RELEASE_READINESS.md)
+
+## Mission 021 release lifecycle
+
+The owner baseline remains portable 0.1.13. The frozen 0.1.16 experience was opened with required AppContainer and disposable data. Human feedback remains open. The new code targets 0.1.17, with 0.1.18 reserved for a separately identified update pilot. See docs/engineering/XEN_WINDOWS_INSTALLATION_UPDATES.md for the runbook and docs/engineering/XEN_MASTER_PRODUCT_REQUIREMENTS.md for future work.
+
+## Mission 021B
+
+Mission 021B created the optimized ARM64 0.1.19 candidate to remove the development profile from the local release path. The confirmed active application remains repository-root portable 0.1.13 pending exact installed qualification and explicit owner activation. Keep previous freezes and the isolated 0.1.18 pilot.
+
+## Mission 021C
+
+Local XEN Creator Studio 0.1.19 is activated from the owner-approved frozen installer. The primary Desktop link and Start menu link target the per-user ARM64 executable at C:\Users\frank\AppData\Local\XEN Creator Studio\XEN Creator Studio.exe. The 0.1.13 executable and verified private snapshots remain available for rollback. Production distribution and the production update service are still separate and unavailable.
+
+## Mission 022 amendment
+
+Installed 0.1.19 remains the local owner release. Its executable, settings, previous installer and portable rollback match their frozen baseline hashes. Development 0.1.20 adds the local Media Library and Studio handoff. Its unsigned ARM64 artifacts are frozen under .toolchain/mission-022/candidate/0.1.20. The separate full execution prompt is pending. [Scope and qualification](docs/engineering/XEN_MEDIA_LIBRARY_READINESS.md)
+
+## Mission 022B
+
+Installed 0.1.19 remains the active local release. Exact 0.1.20 ordinary Library and Studio replay succeeded in the same-account disposable profile. 0.1.21 adds explicitly scoped files, optional recursion, ordered batch handoff, relink, catalog-only removal, bulk tags, cache maintenance and additional metadata filters. [022B report](docs/engineering/XEN_MISSION_022B_REPORT.md)
+
+## Mission 022C
+
+0.1.19 remains the installed local release. Unsigned 0.1.22 is frozen on the separate Mission 022C development branch and has partial exact desktop qualification. It adds independent isolated metadata and thumbnails, normalized multiple collection memberships, Unicode search, safer SQLite migration and a bounded hash/cache path. See the [mission archive](docs/missions/MISSION_INDEX.md), [evidence report](docs/engineering/XEN_MISSION_022C_REPORT.md), and [completion matrix](docs/engineering/XEN_MISSION_022_COMPLETION_MATRIX.md).
+
+The gallery refinement continues Mission 022C in frozen 0.1.23. Its compact Grid/List layout and visible-file processing were verified locally. The owner deferred independent installer upgrade and rollback. Preserve the exact earlier 0.1.22 freeze and installed 0.1.19. [Refinement and screenshot evidence](docs/engineering/XEN_MISSION_022C_GALLERY_REFINEMENT.md)
+
+## Mission 022D
+
+0.1.19 remains installed with unchanged live settings. 0.1.23 is the verified frozen Media Library development baseline. Exact prompt attribution remains open after bounded fresh, copied and QA startup comparisons. The owner deferred independent installer replay. The Mission 023 plan is ready for review and implementation requires separate authorization. [Evidence](docs/engineering/XEN_MISSION_022D_REPORT.md) · [Studio handoff](docs/engineering/XEN_MISSION_023_HANDOFF.md)
+
+## Mission 023
+
+Installed 0.1.19 remains unchanged. Frozen unsigned ARM64 0.1.24 implements the one-track Studio timeline, twenty-clip capacity, native split and history, and lazy owned preview. The 12- and 20-clip workload produced separately decoded 120-second exports. Native regression lanes and the exact disposable desktop timeline replay passed. [Full qualification](docs/engineering/XEN_MISSION_023_REPORT.md) · [Architecture](docs/engineering/XEN_MISSION_023_ARCHITECTURE.md)
+
+## Mission 024
+
+Installed 0.1.19 and prior freezes remain protected. Unsigned ARM64 0.1.25 adds native audio tracks, source-authorized audio Library handoff, sample-based mixing and bounded waveform and preview. Both 120-second productions passed independent decode. Exact desktop editing and mixed preview passed with a native-registered disposable fixture. Neural voice assets await separate authorization and qualification. [A–Z evidence](docs/engineering/XEN_MISSION_024_REPORT.md)
+
+## Mission 024B voice development
+
+The original instructions are archived and the voice qualification branch is `codex/xen-mission-024b`. Preserve installed 0.1.19, frozen 0.1.25 and the live profile. Development model assets and generated fixtures stay in `.toolchain/mission-024b`. [A–Z evidence and outstanding gates](docs/engineering/XEN_MISSION_024B_REPORT.md).
+
+### Mission 024B integrated candidate
+
+Frozen 0.1.26 passed the exact seeded desktop workflow for local speech generation, preview cache, durable audio provenance, native Library registration and placement. The installed 0.1.19 and frozen 0.1.25 hashes matched their records. Development voice assets are optional and separate. Independent installer, native picker, human playback and listening, accessibility, redistribution and production gates remain open. [A–Z report](docs/engineering/XEN_MISSION_024B_REPORT.md) · [Integrity](.toolchain/mission-024b/candidate/0.1.26/integrity.json)
+
+## Mission 025 production finishing
+
+The exact instructions and 171 original requirements are preserved. The working branch is `codex/xen-mission-025`. Installed 0.1.19 and frozen 0.1.26 remain protected. Studio adds schema 6 production settings, native local recognition, captions, transitions, title and logo layers and publication formats. Owner reference recordings and the optional recognition pack are separate local development data. Frozen 0.1.27 is the unsigned ARM64 development candidate. Its exact executable passed isolated Windows startup and Studio caption, title and vertical preview replay. The 60- and 120-second native production runs passed independent decoding. Installer upgrade and rollback remain deferred. See the [A–Z report](docs/engineering/XEN_MISSION_025_REPORT.md) and [candidate integrity](.toolchain/mission-025/candidate/0.1.27/integrity.json) for measured and outstanding gates.
+
+## Mission 025B long-form transcription
+
+Work is on `codex/xen-mission-025b`. The archived mission, 171 inherited requirements, installed 0.1.19 and frozen 0.1.27 remain intact. The implementation uses the existing isolated native audio and recognition workers. Frozen 0.1.28 is the unsigned ARM64 development candidate. Exact disposable desktop replay verified reviewed narration captions, caption styling and vertical safe-area guides. Independent installer qualification remains deferred. See the [execution checkpoint](docs/engineering/XEN_MISSION_025B_CHECKPOINT.md), [baseline reconciliation](docs/engineering/XEN_MISSION_025_COMPLETION_MATRIX.md) and [architecture](docs/engineering/XEN_MISSION_025B_ARCHITECTURE.md) for current evidence and remaining work.
+
+## Mission 026 Guardian and Motion Engine
+
+Mission 026 preserves installed 0.1.19 and the frozen 0.1.27 and 0.1.28 artifacts. The development branch is `codex/xen-mission-026`. Guardian adds read-only, current-session outcomes at the existing Windows worker boundary. Original Motion and crossfade experiments are isolated from the production app. Frozen unsigned ARM64 0.1.29 passed an exact desktop replay and all ten artifact hashes matched. Surface Pro X startup timing varied across both builds. Six alternating-order pairs left the cause unresolved. [Candidate manifest](.toolchain/mission-026/candidate/0.1.29/integrity.json) The earlier accessibility, audio endpoint, installer and licensing gates remain in force. [Qualification report](docs/engineering/XEN_MISSION_026_REPORT.md) · [Coverage and architecture](docs/engineering/XEN_MISSION_026_ARCHITECTURE.md)
+
+## Mission 026B Projects, templates and artifacts
+
+Mission 026B is archived by SHA-256 and work is on the separate branch codex/xen-mission-026b. Installed 0.1.19 with its settings and all 30 manifest entries across 0.1.27, 0.1.28 and 0.1.29 matched recorded hashes. The Projects and verified MP4 catalog are wired to Studio. Six built-in production templates have a versioned clip-plan implementation. Integrated verification and qualification remain in progress. [Completion matrix](docs/engineering/XEN_MISSION_026B_COMPLETION_MATRIX.md) · [Execution checkpoint](docs/engineering/XEN_MISSION_026B_CHECKPOINT.md)
+
+## Mission 026B frozen development candidate
+
+Frozen unsigned ARM64 0.1.30 passed fresh and populated disposable desktop replays. All 91 entries across the nine available frozen manifests matched, and the installed 0.1.19 executable and settings retained their recorded hashes. The 51 default ARM64 tests, six independent production outputs, linked-source duplicate export, package round trip and recovery checks passed. Video-only portability, fixed built-in templates and MP4 artifacts are the current scope. The report records scoped qualifications and incomplete physical and production gates. Mission 027 remains unstarted. [A–Z report](docs/engineering/XEN_MISSION_026B_REPORT.md) · [Candidate manifest](.toolchain/mission-026b/candidate/0.1.30/integrity.json)
+
+## Mission 026C
+
+Work is on codex/xen-mission-026c. Installed 0.1.19 and all 91 entries in the nine candidate manifests matched at intake. Both supplied ZIPs yielded 50 verified WebPs. The references stay outside runtime packaging. [Execution checkpoint](docs/engineering/XEN_MISSION_026C_CHECKPOINT.md) · [Visual audit](docs/engineering/XEN_MISSION_026C_ASSET_AUDIT.md)
+
+## Mission 026C frozen development candidate
+
+Unsigned ARM64 0.1.31 is frozen. Both passing isolated desktop replays match its executable bytes. The installed executable and live settings, both source archives, both original Motion outputs and all 102 entries across ten frozen manifests verified at closeout. Custom templates, typed artifacts, capability discovery and v2 audiovisual packaging are implemented. Five 30/30/60/120/120-second portable productions passed independent decoding across qualifying source shapes. Repeated-source 12-clip FFmpeg allocation failure remains open as XEN-PERF-002. Installed 0.1.19 remains active. [A–Z report](docs/engineering/XEN_MISSION_026C_REPORT.md) · [Development manifest](.toolchain/mission-026c/candidate/0.1.31/integrity.json)
+
+## Mission 026D
+
+The archived directive and current branch work are recorded in the [026D checkpoint](docs/engineering/XEN_MISSION_026D_CHECKPOINT.md). Installed 0.1.19 and the frozen 0.1.31 baseline remain protected. The controlled graph comparison isolated repeated-input fan-out as the leading memory cause. ARM64 development, recovery and exact desktop qualification are tracked separately.
+
+Unsigned ARM64 0.1.32 is frozen. Exact desktop and native picker replays passed in disposable profiles. Independent verification passed for both long repeated-source cases and the frozen application's two-clip export. Installed 0.1.19 and live settings match their recorded digests. Independent installation, activation, physical accessibility, device playback, startup attribution and cross-workspace load remain open. [A–Z report](docs/engineering/XEN_MISSION_026D_REPORT.md) · [Candidate manifest](.toolchain/mission-026d/candidate/0.1.32/integrity.json)
+
+## Mission 026E preliminary qualification
+
+Archived Mission 026E. Installed 0.1.19 and the 113 frozen artifact hashes verified at intake. A cold, private backup and disposable 0.1.19 restore passed. The exact 0.1.32 Production templates first-click race reproduced. A narrow frontend fix justifies unsigned ARM64 0.1.33 development qualification. The independent installer registration and rollback gate is still blocked. [Checkpoint](docs/engineering/XEN_MISSION_026E_CHECKPOINT.md) · [A–Z report](docs/engineering/XEN_MISSION_026E_REPORT.md)
+
+Mission 026E froze unsigned ARM64 0.1.33 and verified the first-click correction in fresh and reused profiles. The copied-data candidate migration and restart retained all 11 history rows, and the exact 0.1.19 restore launched normally on a disposable profile. All 124 artifact hashes verified. Local activation is blocked at XEN-REL-003/004 due to shared NSIS registration. [A–Z report](docs/engineering/XEN_MISSION_026E_REPORT.md) · [Freeze](.toolchain/mission-026e/candidate/0.1.33/integrity.json)
+
+## Mission 026F
+
+Independent NSIS upgrade and rollback remain deferred. Windows 11 Home and the current-user registration rule out supported local Sandbox, full Hyper-V and a same-account alternate-destination test. The exact 0.1.33 portable launcher passed with an isolated local profile and no debugger flags. Installed 0.1.19 and rollback bytes remain protected. Mission 027 is ready for separately authorized development. [A–Z report](docs/engineering/XEN_MISSION_026F_REPORT.md) · [Portable instructions](docs/engineering/XEN_MISSION_026F_PORTABLE.md)
+
+## Mission 027 identity and infrastructure
+
+The original directive and infrastructure amendment are archived. The local account implementation and native tests are checkpointed. GitHub and Supabase account discovery succeeded, with neither dedicated XEN target qualified. The GitHub CLI credential is invalid, and the Supabase CLI reported no platform access token. The installed 0.1.19 and qualified portable 0.1.33 were preserved. [Checkpoint](docs/engineering/XEN_MISSION_027_CHECKPOINT.md) · [Infrastructure registry](docs/engineering/INFRASTRUCTURE_REGISTRY.md)
+
+## Mission 027 consolidated authorization
+
+The authorized targets are private GitHub `quickcastitapp/xen-creator-studio` and a new Free Supabase organization named `XEN Creator Studio` with development project `xen-creator-studio-dev`. Related names grant no scope. The audited 96-file source-only root was restored locally and all file digests matched. External provisioning requires provider sign-in. The identity candidate remains gated. [Current qualification report](docs/engineering/XEN_MISSION_027_REPORT.md)
+
+Mission 027 browser provisioning created the dedicated private GitHub repository and separate Free Supabase organization. The audited source snapshot is staged locally, and the development project form is prepared with default RLS and explicit grants. Source transfer and actual database provisioning remain open. [Evidence](docs/engineering/XEN_MISSION_027_REPORT.md#browser-provisioning-follow-up)
+
+The audited GitHub main root was pushed and verified. Draft PR #1 contains the ARM64-tested token checks and locally verified profile migration. The exact Free Supabase project answered a read-only dashboard query. Its hosted migration and exact desktop tests remain open. [Mission 027 evidence](docs/engineering/XEN_MISSION_027_REPORT.md#live-read-only-development-verification)
+
+## Mission 027B
+
+Hosted migration preflight passed on the dedicated Free project. The supported migration runner's atomic history behavior is reflected in the migration and existing draft review. Two earlier ignored worker regressions passed with a new synthetic fixture. Hosted writes and exact live Auth qualification remain pending. [Checkpoint](docs/engineering/XEN_MISSION_027B_CHECKPOINT.md) · [Fixture reconciliation](docs/engineering/XEN_MISSION_027B_IGNORED_TESTS.md)
+
+Mission 027B migration recovery verified native PowerShell 7.7.0 and found a pinned-CLI display parser defect. The exact hosted history and schema were still empty. The JSON-based migration guard passed disposable CLI and PostgreSQL qualification. [Recovery checkpoint](docs/engineering/XEN_MISSION_027B_CHECKPOINT.md#migration-history-correction)
+
+Mission 027B hosted migration is applied and independently verified. Hosted catalog, RLS and anonymous API denial passed. A reviewed password-validation and provider-link fix passed the frontend build and 58 native ARM64 tests. Six additional fixture tests passed. Draft #1 contains the fixes and remains unmerged. The exact ARM64 debug app passed hosted sign-in for both test members, profile isolation, DPAPI restart and vault cleanup on sign-out. Mailbox, actual MFA enrollment and release gates remain open. Installed 0.1.19 and frozen 0.1.33 were preserved. [Current report](docs/engineering/XEN_MISSION_027B_REPORT.md)
+
+## Mission 036 capability review and local build update
+
+XEN 0.1.42 adds per-platform Post drafts and a local Post queue with optional reminder time, load, copy, open upload page, mark as posted and remove. Download check passed for a public YouTube video and a public non-YouTube MP4 website in the app. Research and connector limits are in [XEN_CAPABILITY_GAPS_2026.md](docs/engineering/XEN_CAPABILITY_GAPS_2026.md). Frontend build, 67 native tests and the ARM64 build passed. The 0.1.42 candidate is in `.toolchain/mission-036/candidate/0.1.42/portable/`. The local installed app at `%LOCALAPPDATA%\XEN Creator Studio` was updated from the verified candidate; the previous 0.1.19 files are backed up in `.toolchain/installed-0.1.19-backup/`. Next open gaps: clip finder, transcript editing actions, per-platform packaging checks, thumbnail text preview, and optional direct publishing connectors after demand is proven.
+
+## Mission 037 next-level upgrade: packaging check, thumbnail title overlay, transcript tools
+
+XEN 0.1.43 adds three features from the 0.1.42 gap list. Post now has a video check: choose an exported video and FFprobe reads its shape, length, file size and codecs, then XEN checks it against common limits for YouTube, TikTok, Instagram Reels, Facebook, Threads, X, Snapchat Spotlight and LinkedIn; phone rotation is respected. Thumbnail tools in Studio and Post now draw a title on the thumbnail (bottom, center or top; yellow or white), show YouTube feed-size previews (360 × 203 and 168 × 94) and save the result as a new PNG (`thumbnail_save_overlay`). Studio transcription now has search, jump to segment time, copy transcript, copy without filler words, and remove filler words from the transcript text before adding captions. Research update and new sources are in [XEN_CAPABILITY_GAPS_2026.md](docs/engineering/XEN_CAPABILITY_GAPS_2026.md).
+
+Checks: `npm run build` passed. Native ARM64 tests passed: 69 passed, 0 failed, 49 ignored (two new `studio::package` parse tests). Release build passed and the 0.1.43 candidate is in `.toolchain/mission-037/candidate/0.1.43/portable/` with `integrity.json`; exe SHA-256 `03E73FFCFFCCD0137DC89D3F27853447A77E36024C4BEA14254DFDB83341400E`; tool hashes unchanged. The installed local app at `%LOCALAPPDATA%\XEN Creator Studio` was updated from the verified candidate and the installed exe hash matches.
+
+App check on installed 0.1.43: footer shows 0.1.43. Post video check on `XEN-flower-2b15e7d088c2.mp4` (960 × 540, 0:05, 1.1 MB, h264 + aac) showed "Fits 6 of 8 platform checks" and warned Instagram Reels and Snapchat Spotlight about the wide shape. Post thumbnail from frame at 1 s (320 × 240), title "Zoo in 19 seconds" drawn on the preview and feed previews, saved as `overlay-XEN-Meatthezoo-a0c2e9487626-frame-1000.png` (PNG 320 × 240 RGBA) and shown as "Title overlay". Studio transcript tools were built and type-checked but not run in the app, because the local Whisper transcription pack is not installed. Still open: clip finder, transcript cut that removes words or fillers from the video itself, long-pause removal, separate per-platform title and description fields, and optional direct publishing connectors after demand is proven.
+
+## Mission 038 Studio clip finder: highlight ranges to vertical, square and wide clips
+
+XEN 0.1.44 adds a Clip finder panel to Studio (`src/ClipFinder.tsx`, native `studio::clipfinder::studio_clip_export`). The user marks up to 12 named highlight ranges in the selected clip, by typing start and end times or using Start at playhead and End at playhead. Ranges are saved per project name in local storage, can be jumped to in the preview, and removed. The user picks formats (Vertical 9:16 · 1080 × 1920, Square 1:1 · 1080 × 1080, Wide 16:9 · 1920 × 1080) and an output folder. XEN renders each range × format as its own verified MP4 through the existing sequence export worker, frame-snaps the ranges, never replaces existing files (adds a number to the name), supports cancellation, and lists the saved file names. Clips use the picture and sound of the selected clip only; captions, music, text and logo overlays are not added.
+
+Checks: `npm run build` passed. Native ARM64 tests passed: 71 passed, 0 failed, 49 ignored (two new clip finder tests for safe clip names and non-replacing output names). Release build passed. Candidate is in `.toolchain/mission-038/candidate/0.1.44/portable/` with `integrity.json`; exe SHA-256 `207C35871D2C0329F1CA40BF86B8C959BC19E18727D5353663877DE79F43DE4A`; tool hashes unchanged. The installed local app at `%LOCALAPPDATA%\XEN Creator Studio` was updated from the verified candidate and the installed exe hash matches.
+
+App check on installed 0.1.44: footer shows 0.1.44. Imported `XEN-Me at the zoo-a0c2e9487626.webm` (18.9 s) as an Untitled Studio project. Marked two ranges, "Opening" 0:00.5–0:03.0 and "Big reveal" 0:10.0–0:12.5, chose all three formats, and exported to `.toolchain/mission-038/out`. The app reported "Saved 6 highlight clips" and wrote six MP4 files. FFprobe on all six: H.264 video at 30 fps plus AAC audio; vertical 1080 × 1920, square 1080 × 1080, widescreen 1920 × 1080; durations 2.47–2.53 s (74–76 frames, frame-snapped). Output names use the source file stem, for example `XEN-XEN-Me-at-the-zoo-a0c2e9487626-Opening-vertical.mp4`. Still open: transcript cut that removes words or fillers from the video itself, long-pause removal, separate per-platform title and description fields, and optional direct publishing connectors after demand is proven.
+
+
+## Mission 039 Studio transcript actions: text cut, filler words, clip handoff, pause removal
+
+XEN 0.1.45 adds transcript actions to Studio (`src/TranscriptionWorkspace.tsx`, `src-tauri/src/studio_textedit.rs`). Search the transcript and jump the preview to a segment (already present in 0.1.43); tick transcript segments to set a text range from the first ticked segment to the last; cut the selected range from the video (native `studio_transcript_cut`); send the text range to Clip finder as a new highlight range; remove filler words from the video (the transcript text is matched, and each match is cut from the video at an approximate time proportional to its character offset in the segment); and remove long pauses from the video (`studio_pause_cut`). Cut actions operate on the selected clip's source time and snap the cut ranges to video frames; the cut clip is replaced by the kept parts (first keeps the clip id, the rest get new ids), transitions on the clip are dropped, and one edit history entry is recorded so Undo restores one cut. Cut actions are disabled for source "Selected clip audio" transcripts when the clip has a trim start, and for production-audio transcripts, with a message. Long pause removal decodes the selected clip trim audio through FFmpeg astats (16 kHz, 20 ms bins, -40 dBFS threshold), cuts pauses at or above the chosen length (0.5, 0.8, 1.0, 1.5 or 2.0 s; default 0.8 s), keeps 0.2 s of quiet on each side, and also cuts long leading or trailing silence; it reports the count and removed time, or a notice when no pause is found. Captions and audio tracks keep the old timeline and are marked stale after a cut.
+
+Checks: `npm run build` passed. Native ARM64 tests passed: 74 passed, 0 failed, 49 ignored (three new `studio::textedit` tests: cut merge and kept pieces, cuts at the edges, pause detection from sound levels). Release build passed. Candidate is in `.toolchain/mission-039/candidate/0.1.45/portable/` with `integrity.json`; exe SHA-256 `8445E9FA0A0020722C42962B34F958D0FAE01166139A5A9D28D53E0C80F2C0CE`; tool hashes unchanged. The installed local app at `%LOCALAPPDATA%\XEN Creator Studio` was updated from the verified candidate and the installed exe hash matches.
+
+App check on installed 0.1.45: footer shows 0.1.45. Transcribed `XEN-Me at the zoo-a0c2e9487626.webm` (4 segments, 33 words) with the local Whisper pack. Search and jump to a phrase showed matches and moved the preview. Ticked segments 3 and 4 and used "Send selection to Clip finder": it added the range and opened Clip finder. "Cut selected range from video" removed 5.6 s: the 18.934 s clip became two clips, 13.333 s and 0.067 s (timeline 13.4 s), with the notice "Cut 5.6 s (segments 3 to 4) from the video. Check the preview."; Undo restored one 18.934 s clip. After adding ", um," to segment 2 text, "Remove filler words from video" removed 1 word (0.33 s): the clip became 5.333 s and 13.267 s. Test clip `.toolchain/mission-039/gap-test/zoo-gap.mp4` (21.933 s, 3 s of black and silence in the middle) was transcribed; "Remove long pauses from video" at 0.8 s reported "Removed 1 long pause (2.7 s) from the video. Check the preview.", the timeline went from 21.933 s to 19.267 s, and the clip split into 5.200 s and 14.067 s. On a clip with no long silence the button reported "No pauses of 0.8 s or longer were found." Final build also verified the segment checkbox row layout. Still open: separate per-platform title and description fields, optional direct publishing connectors after demand is proven, and clip finder extras (automatic highlight suggestions, captions/music/text/logo on highlight clips).
+
+
+## Mission 040 per-platform export checks before export and in Post
+
+XEN 0.1.46 adds shared platform rules in `src/platformChecks.ts` (moved from `PostPackageCheck.tsx`): platform checks for YouTube, TikTok, Instagram Reels, Facebook, Threads, X, Snapchat Spotlight and LinkedIn compare video shape (9:16 vertical where needed), duration and file size. Studio now has an "Export check" panel (`src/ExportPlatformCheck.tsx`) for the selected clip or clip sequence: it shows the chosen platform, the planned export size and shape from the Production format preset, the duration, and an estimated file size from the clip bitrate and export format (the final size is checked in Post after export). It warns when the aspect, duration or estimated size does not fit the chosen platform. Export MP4 and the Export menu command stop at a warning: the app announces the warning and shows an "Export anyway" and "Cancel" box before any save dialog or render starts. Choosing another platform or format clears the warning state. Post now marks the chosen platform in the Video check list and shows a warning (or a fit note) for the chosen platform in the write-post column, updating when the platform changes or the check is cleared.
+
+Checks: `npx tsc --noEmit` passed. Native ARM64 tests passed: 74 passed, 0 failed, 49 ignored (unchanged; frontend-only change). Release build passed. Candidate is in `.toolchain/mission-040/candidate/0.1.46/portable/` with `integrity.json`; exe SHA-256 `7335BC4DDBB631D0195F2A1D7EECED73CCDBCDCFED49D6E11717D566C0FAD14A` (see integrity.json); tool hashes unchanged. The installed local app at `%LOCALAPPDATA%\XEN Creator Studio` was updated from the verified candidate and the installed exe hash matches.
+
+App check on installed 0.1.46: imported `.toolchain/mission-039/gap-test/zoo-gap.mp4` (21.9 s, 320 × 240, wide 16:9). Studio Export check for YouTube: "Fits YouTube." For Instagram Reels: "Check before export for Instagram Reels: This video is wide 16:9 (320 × 240). Export a 9:16 vertical video in Studio for this platform." Clicking Export MP4 did not open the save dialog; it announced "Export check has warnings for Instagram Reels. Choose Export anyway to export." and showed the warning box with "Export anyway" and "Cancel". Export anyway opened the "Export verified MP4" save dialog (then cancelled). Setting Production format to Shorts, TikTok, Reels, Snapchat · 9:16 · 1080 × 1920 changed the check to "Fits Instagram Reels." with planned export 1080 × 1920 (vertical 9:16), 0:22, about 18.7 MB estimated. In Post, checking zoo-gap.mp4 showed "Fits 6 of 8 platform checks" with YouTube marked as the chosen platform and "Video fits YouTube / Shorts." in the write-post column; picking Instagram Reels marked that row as the chosen platform and showed "Video check for Instagram Reels: This video is wide 16:9 (320 × 240). Export a 9:16 vertical video in Studio for this platform." Not run in the app: duration and file-size warnings (the same rule code runs in the existing Post check) and a full export to confirm the saved file size. The Studio file size is an estimate from the selected clip bitrate and the export format, not a measured render.
+
+
+## Mission 041 Post drafts and queue cleanup
+
+Reviewed the 0.1.42 Post local storage and queue code in `src/PostWorkspace.tsx` and simplified it without changing the storage keys or data shape. One `readJson` helper and one `store` helper now cover drafts, pages/channels and the queue; `isRecord` and a capped `text` helper replace repeated type and length checks. The draft loader uses one compact branch for the pre-0.1.42 single shared draft instead of the old `draftAliases` function. Queue items use one `cleanQueueItem` function, pages/channels reuse the form's `linkProblem` link rule instead of a second URL test, and the save-to-queue action builds the shared fields once for new and updated posts. Post text assembly and id generation now each have one helper, and the queue and page limits are named constants. Review also found and fixed a defect: drafts and queue items were sliced to 10,000 caption characters on reload, but Facebook allows 63,206, so long Facebook captions were cut; the caption cap is now 63,206 and applies in drafts and the queue. The pre-0.1.42 draft migration is kept.
+
+Checks: `npx tsc --noEmit` passed. Native ARM64 tests passed: 74 passed, 0 failed, 49 ignored (unchanged; frontend-only change). Release build passed. Candidate is in `.toolchain/mission-041/candidate/0.1.47/portable/` with `integrity.json`; exe SHA-256 `49CA77BB9109BB88B561850E2D312DA89213D92A6B19A95C94ED1FE7E5F889A3`; tool hashes unchanged. The installed local app at `%LOCALAPPDATA%\XEN Creator Studio` was updated from the verified candidate and the installed exe hash matches.
+
+App check on installed 0.1.46 data and 0.1.47 build: Post opened with the saved Instagram Reels selection and empty draft from the earlier session. Typed "Queue test 0.1.47" as caption, chose Save to post queue ("Saved to the post queue for Instagram Reels."), closed the app, and started 0.1.47 again. The caption draft, selected platform and the saved queue item were all restored from local storage. Then removed the test queue item and cleared the test caption. Not run in the app: loading a 63,206-character caption, a pre-0.1.42 legacy draft, or damaged local storage data.
+
+
+## Mission 042 Post page and channel link rule check
+
+Checked the page/channel link rules in the installed 0.1.47 app (no 0.1.41 build is installed). On the Post page with Facebook chosen, added "Redirect test" with the link `https://www.facebook.com/share/1AbCdEfGhIjkLmNo/`. The form accepted and saved it ("Redirect test added. XEN opens this page when you choose it."). Choosing "Open Facebook upload for Redirect test" showed "This link is not a page, channel or upload link for this platform. Remove redirect, login or share links." and did not open the browser. Then added "Zoo Page" with `https://www.facebook.com/MyPage`; it was accepted, selected, and "Open Facebook upload for Zoo Page" opened the page in the browser ("Zoo Page opened in your browser."). Both test entries were then removed from Post and the platform selection was set back to Instagram Reels. Finding: the add form only checks https and login data in the link; the redirect, login and share link rule runs in the native open command, so a bad link can be saved but is refused before the browser opens.

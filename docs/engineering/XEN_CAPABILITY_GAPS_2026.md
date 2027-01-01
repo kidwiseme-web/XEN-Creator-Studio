@@ -1,0 +1,82 @@
+# XEN capability review and next upgrades
+
+Date: December 31, 2026. Scope: XEN Creator Studio 0.1.46.
+
+## Download check
+
+- YouTube public video (`Me at the zoo`): analyzed in the app and downloaded as WebM with verified output.
+- Other public website (`interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4`): analyzed and downloaded as MP4 in the app.
+- YouTube downloads use yt-dlp with the bundled Deno solver. Other websites use yt-dlp extractors or the generic extractor. Some sites need a sign-in cookies file or block cloud and proxy addresses. Vimeo returned "web client only works when logged-in" in the check. This is a site rule, not an XEN limit.
+
+## What the market offers (research summary)
+
+| Group | Examples | Strengths beyond XEN |
+| --- | --- | --- |
+| Editing | CapCut, Canva Video, Clipchamp | Templates, stock media, effects, background removal, AI help |
+| Transcript editing | Descript | Edit video by editing words, remove filler words, shared projects |
+| Repurposing | Opus Clip, VEED, Riverside | AI clip finding, short clips, reframing, calendars, publishing |
+| Distribution | Buffer, Later, Metricool, Publer, Repurpose.io | Cross-account calendar, direct or assisted publishing, captions, analytics |
+| Download tools | 4K Video Downloader, Stacher | Simple download GUIs; yt-dlp core is similar or wider |
+
+XEN already has local downloads, a real timeline Studio, production format presets, safe-area guides, templates, captions and transcript tools, voice tools, portable project packages, redaction, watermark and Post helpers. Its main advantages are local-first privacy, no account needed, and one app from download to edit to post.
+
+## What XEN was missing and what this build adds
+
+Closed in 0.1.42:
+- Separate caption, hashtag and thumbnail draft for each platform. Before, one draft was shared across platforms.
+- Local post queue with saved per-platform posts, destination, thumbnail, optional reminder time, due notice, load, copy, open upload page, mark as posted and remove.
+- Tools check: license-free local stock is not added on purpose; XEN does not fetch extra media on its own.
+
+Closed in 0.1.43:
+- Post video check: choose an exported video and XEN reads its shape, length, file size and codecs with FFprobe, then checks it against common limits for YouTube, TikTok, Instagram Reels, Facebook, Threads, X, Snapchat Spotlight and LinkedIn. It shows fit or check notes per platform. Phone rotation is respected.
+- Thumbnail title overlay and feed previews: draw a title on the thumbnail (bottom, center or top; yellow or white), see it at YouTube feed sizes (360 × 203 and 168 × 94), and save the result as a new PNG.
+- Transcript tools: search the transcript, jump the preview to a segment, copy the transcript, copy it without filler words, and remove common filler words or sounds from the transcript text before adding captions. This changes caption text only; it does not cut the video.
+- Research update (December 2026): tools such as Descript, VEED, Opus Clip and Riverside lead with transcript-based editing, automatic clip finding, filler and pause removal, auto-reframing, captions and scheduling. XEN now covers transcript search, cleaner transcript text and platform packaging locally, without an account or cloud upload.
+
+Closed in 0.1.44:
+- Studio clip finder: mark up to 12 named highlight ranges in the selected clip (typed times or Start/End at playhead), pick vertical, square and wide formats, choose an output folder, and get one verified MP4 per range and format. Ranges stay saved per project name. Existing files are never replaced. Clips use the selected clip's picture and sound only; captions, music, text and logo overlays are not added.
+
+Closed in 0.1.45:
+- Transcript actions in Studio: search the transcript and jump to a phrase, tick a text range of segments and cut it from the video, send a text range to Clip finder, remove filler words from the video, and remove long pauses from the video with audio silence detection (pause length 0.5–2.0 s, keeps 0.2 s of quiet on each side). Cuts are frame-snapped, join the remaining parts, and one Undo restores a cut. Captions and audio tracks become stale after a cut. Cut actions need a transcript that maps to the selected clip; production-audio transcripts cannot cut the video.
+
+Closed in 0.1.46:
+- Per-platform export checks before export and in Post: Studio has an Export check panel for the chosen platform (planned aspect and resolution from the Production format, duration, and an estimated file size). Export MP4 stops with a warning and an Export anyway step when the chosen platform does not fit. Post marks the chosen platform in the video check list and shows the warning (or fit note) for the chosen platform in the write-post column. Warnings cover aspect, duration and file size. The Studio file size is an estimate; Post checks the real exported file.
+
+Still open, in priority order:
+1. Save title and description separately from captions for each platform.
+2. Direct publishing connectors, only after demand is proven.
+3. Clip finder extras: automatic highlight suggestions (for example from the transcript or loudness), and applying project captions, music, text or logo to highlight clips.
+
+## Direct upload connectors and limits
+
+| Platform | Route | Limits to expect |
+| --- | --- | --- |
+| YouTube | YouTube Data API `videos.insert` | OAuth, Google Cloud project, default quota about 100 uploads per day; more needs an audit |
+| TikTok | Content Posting API | OAuth; unaudited clients are private-only and limited to 5 users per 24 hours; an audit is needed |
+| Instagram | Meta Content Publishing API | Professional accounts only; about 50 posts per 24 hours; Meta app review |
+| Facebook Reels | Meta Reels Publishing API | Pages only, not personal profiles; app review; about 30 posts per 24 hours |
+| X | X API media upload and post create | OAuth; video limits depend on the account level |
+| LinkedIn | Posts and Videos API | OAuth; `w_member_social` or `w_organization_social`; app permissions |
+| Snapchat | Public Profile API | Allowlist only; Stories and Spotlights, with an approval step |
+
+Recommendation: keep browser-assisted upload with prepared text and files as the default. Add direct publishing first for YouTube and one Meta destination only if users ask for it. Each connector needs its own OAuth app, token storage, upload status handling and policy upkeep.
+
+## Sources
+
+- YouTube quota and compliance audits: https://developers.google.com/youtube/data/guides/quota_and_compliance_audits
+- TikTok Content Posting API: https://developers.tiktok.com/products/content-posting-api
+- Instagram content publishing: https://developers.facebook.com/documentation/instagram-platform/content-publishing
+- Facebook Reels publishing: https://developers.facebook.com/documentation/video-api/guides/reels-publishing
+- X media upload: https://docs.x.com/x-api/media/introduction
+- LinkedIn posts API: https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api
+- Snap Public Profile API: https://developers.snap.com/marketing-api/Public-Profile-API/GetStarted
+- Later scheduler: https://later.com/social-media-scheduler
+- Descript features: https://www.descript.com/features
+- Opus Clip calendar: https://www.opus.pro/calendar
+- VEED Clips: https://support.veed.io/en/articles/11652474-how-to-use-our-clips-feature
+- Riverside editor overview: https://support.riverside.com/hc/en-us/articles/16673658517277-Riverside-editor-Overview
+- X media limits: https://docs.x.com/x-api/media/quickstart/best-practices
+- TikTok media requirements: https://developers.tiktok.com/docs/en/content-posting-api-media-requirements
+- LinkedIn video requirements: https://www.linkedin.com/help/linkedin/answer/a7174587
+- Social video specs 2026: https://hellorecast.com/resources/social-media-video-specs
+- Social video length limits 2026: https://postmovo.com/blog/social-media-video-length-limits

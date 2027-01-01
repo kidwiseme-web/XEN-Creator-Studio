@@ -1,0 +1,25 @@
+# Mission 025B transcription architecture
+
+## Root cause and runtime choice
+
+XEN 0.1.27 invokes FFmpeg with `-t 28.010` on the chosen first audio stream. It expects a 44-byte mono 16-bit PCM WAV header and rejects payloads longer than 896,000 bytes. The UI reports that application limit. The broker's 900,000-byte cap applies to each recognizer input. Raising the cap on that same input could exceed the model context. Whisper's audio frontend defines a 30-second window, and the reference Python transcriber advances its own window and timestamp offset. The pinned Sherpa-ONNX CLI processes separate WAV arguments and emits one JSON result per argument in order. [Whisper audio constants](https://raw.githubusercontent.com/openai/whisper/main/whisper/audio.py) · [Whisper reference transcription](https://raw.githubusercontent.com/openai/whisper/main/whisper/transcribe.py) · [Pinned Sherpa CLI](https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.3/sherpa-onnx/csrc/sherpa-onnx-offline.cc)
+
+Retain the existing optional, hash-pinned native Windows ARM64 Sherpa-ONNX runtime and tiny.en model. A replacement engine would require another optional runtime, license, process-boundary review and ARM64 replay. Whisper.cpp also implements optional speech segmentation and alignment controls. Its behavior is separate from the pinned Sherpa worker, and this phase introduces no new voice or recognition weights. [Whisper.cpp CLI](https://github.com/ggml-org/whisper.cpp/blob/master/examples/cli/cli.cpp) · [Model licensing and pins](XEN_MISSION_025_REPORT.md#g-speech-recognition-source-licensing-and-acquisition)
+
+## Preparation and resource bounds
+
+Selected media uses the native local picker and isolated FFmpeg. The file lane reads the first audio stream and uses FFmpeg's channel-layout downmix to mono. The production lane reuses the sequence audio graph with video filters and encoding disabled. It preserves trimmed source timing, per-track levels, mutes, limiter behavior, title-card silence and placement. Selected clip recognition receives its normalized start offset. Narration and original audio select separate stems. Mixed production follows the existing mix. The family of inputs is fixed in the native command.
+
+Temporary prepared audio is 16 kHz little-endian, 16-bit mono PCM. The validator checks the RIFF shape, format fields, nonzero sample payload and exact file length. Production extraction also checks sample count against normalized frames. The prepared media budget uses the existing one-hour Studio production limit, or about 115.2 MB of PCM. AppContainer still receives WAVs below the original per-input byte bound. XEN streams each checked window into an owned staging file, with up to eight inputs per worker invocation and one active Studio job. Batch completion requires one valid response per input. No input path, raw audio or transcript is sent to a service.
+
+## Timing and edit contract
+
+The initial window policy uses 24-second cores and up to two seconds of extra audio on each side. Every sample is covered without treating quiet dialogue as silence. Integer sample offsets restore the production clock, and model timing uses segment-level milliseconds. The reconciler prefers core-owned observations, recognizes repeated boundary observations where timing and words agree, and reports conflicting overlaps for review. Segment timing cannot support exact word-level splices. Synthetic results, limitations and unresolved conflicts belong in the qualification report.
+
+Reviewed transcript text remains editable in memory. Project insertion uses the source offset for production inputs and the playhead for a standalone file. It validates cue bounds and overlap atomically so a generated track cannot overwrite a manually corrected cue. A project input also supplies a fingerprint of the clip and mix plan, checked again at insertion. Produced tracks retain the optional audio basis in schema 6; existing schema 6 caption tracks deserialize with the earlier video-only basis. Changed audio or clip timing requires review before output. An earlier build with strict schema 6 parsing may reject newly saved tracks that carry the optional audio basis.
+
+Safe-area guides are display-only over the composited video raster. They follow the visible decoded image under fit-within layout. The inner and outer guides use generic 10% and 5% margins. Publication-platform interface masks are a separate capability.
+
+## Handoff for a future authorization
+
+Projects, templates and artifacts can reuse the explicit audio recipe and timeline fingerprint to associate creator assets with a known revision. Reusable caption styles should use typed values and separate presentation from transcripts. Persist semantic asset identities and user-authorized relink information. Keep model packs, temporary audio, private transcripts and generated fixtures out of template serialization and distributable artifacts. Treat timed multitrack overlaps as explicit changes to audio and video duration contracts. Mission 026 implementation remains outside this phase.

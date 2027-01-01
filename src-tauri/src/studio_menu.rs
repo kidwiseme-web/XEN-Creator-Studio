@@ -52,11 +52,12 @@ pub(crate) fn install(app: &AppHandle) -> tauri::Result<()> {
     let shortcuts = item("shortcuts", "&Keyboard Shortcuts", true, None)?;
     let privacy = item("privacy", "&Privacy Information", true, None)?;
     let about = item("about", "&About", true, None)?;
+    let updates = item("updates", "Check for &Updates", true, None)?;
     let help = Submenu::with_items(
         app,
         "&Help",
         true,
-        &[&getting_started, &shortcuts, &privacy, &about],
+        &[&getting_started, &shortcuts, &privacy, &updates, &about],
     )?;
     app.set_menu(Menu::with_items(
         app,
@@ -101,13 +102,17 @@ pub(crate) fn run(app: &AppHandle, command: &str) {
 pub(crate) fn studio_menu_state(
     has_project: bool,
     has_asset: bool,
+    can_export: Option<bool>,
     busy: bool,
     menu: State<'_, StudioMenu>,
 ) {
     for item in [&menu.save, &menu.save_as] {
         let _ = item.set_enabled(has_project && !busy);
     }
-    for item in [&menu.export, &menu.start, &menu.end, &menu.info] {
+    let _ = menu
+        .export
+        .set_enabled(can_export.unwrap_or(has_asset) && !busy);
+    for item in [&menu.start, &menu.end, &menu.info] {
         let _ = item.set_enabled(has_asset && !busy);
     }
 }

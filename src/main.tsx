@@ -4,16 +4,24 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState, type FormEven
 import { createRoot } from "react-dom/client";
 import { changePhase, CONFIRM_ABOVE, isPlaylistLink, MAX_JOBS, nextJob, parseBatch, reservesUrl, retryJob, type Job, type Mode, type Phase, type Update } from "./queue";
 import { listen } from "@tauri-apps/api/event";
-import { version } from "../package.json";
+import { version as buildVersion } from "../package.json";
+import { WorkerDiagnostics } from "./WorkerDiagnostics";
+import { AccountSettings } from "./AccountSettings";
+import { ProductNotices, UpdatesSettings, type UpdateStatus } from "./UpdatesSettings";
+import { LIBRARY_DRAG, readLibraryDrag } from "./Timeline";
 import { StudioWorkspace, type StudioCommands, type StudioStatus } from "./StudioWorkspace";
+import { AppearanceSettings, LocalClock, useAppearance } from "./appearance";
+import { MediaLibrary } from "./MediaLibrary";
+import { ProjectsWorkspace } from "./ProjectsWorkspace";
+import { PostWorkspace } from "./PostWorkspace";
 import "./style.css";
 
-type Workspace = "Home" | "Download" | "Studio" | "Settings" | "Help";
+type Workspace = "Home" | "Download" | "Post" | "Projects" | "Studio" | "Media Library" | "Settings" | "Help";
 const destinations: [Workspace, string][] = [
-  ["Home", "⌂"], ["Download", "↓"], ["Studio", "▣"], ["Settings", "⚙"], ["Help", "?"],
+  ["Home", "⌂"], ["Download", "↓"], ["Post", "↗"], ["Projects", "▤"], ["Studio", "▣"], ["Media Library", "▦"], ["Settings", "⚙"], ["Help", "?"],
 ];
 const headings: Record<Workspace, string> = {
-  Home: "home-heading", Download: "download-heading", Studio: "studio-heading",
+  Home: "home-heading", Download: "download-heading", Post: "post-heading", Projects: "projects-heading", Studio: "studio-heading", "Media Library": "library-heading",
   Settings: "settings-heading", Help: "help-heading",
 };
 
@@ -92,6 +100,13 @@ function progressDetails(update: Update) {
 }
 
 function App() {
+  const appearance = useAppearance();
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [updateCheckRequest, setUpdateCheckRequest] = useState(0);
+  const version = updateStatus?.installed ?? buildVersion;
+  useEffect(() => {
+    void invoke<UpdateStatus>("update_status").then(setUpdateStatus).catch(() => {});
+  }, []);
   const [tab, setTab] = useState<"single" | "batch">("single");
   const [url, setUrl] = useState("");
   const [text, setText] = useState("");
@@ -112,6 +127,10 @@ function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [selectingFolder, setSelectingFolder] = useState(false);
+  const [cookiesFile, setCookiesFile] = useState("");
+  const [selectingCookies, setSelectingCookies] = useState(false);
+  const [cookieNotice, setCookieNotice] = useState("");
+  const [cookieError, setCookieError] = useState("");
   const [cancelling, setCancelling] = useState(false);
   const [clipboard, setClipboard] = useState(() => localStorage.getItem("xen.clipboard") === "enabled");
   const [confirmBatch, setConfirmBatch] = useState(false);
@@ -155,6 +174,9 @@ function App() {
     const workspaceCommand = destinations.find(([destination]) => destination.toLowerCase() === command);
     if (workspaceCommand) {
       navigate(workspaceCommand[0]);
+    } else if (command === "updates") {
+      navigate("Settings", "settings-updates-heading");
+      setUpdateCheckRequest(value => value + 1);
     } else if (command === "shortcuts" || command === "privacy" || command === "about") {
       navigate("Help", "help-" + command);
     } else {
@@ -163,18 +185,28 @@ function App() {
     }
   }
 
-  const onSaveAsShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (workspace !== "Studio" || !event.ctrlKey || !event.shiftKey || event.altKey ||
-        event.metaKey || event.isComposing || event.key.toLowerCase() !== "s") return;
-    if (document.querySelector("dialog[open]")) return;
+  const onStudioShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (workspace !== "Studio" || !event.ctrlKey || event.altKey ||
+        event.metaKey || event.isComposing || document.querySelector("dialog[open]")) return;
+    const key = event.key.toLowerCase();
+    let command: "save" | "save-as" | "export";
+    if (key === "s") {
+      command = event.shiftKey ? "save-as" : "save";
+    } else if (key === "e" && !event.shiftKey) {
+      if (event.target instanceof HTMLElement && (event.target.isContentEditable ||
+          event.target.matches('textarea, input:not([type="range"]):not([type="checkbox"]):not([type="radio"])'))) return;
+      command = "export";
+    } else {
+      return;
+    }
     event.preventDefault();
-    if (!event.repeat) studioCommands.current?.run("save-as");
+    if (!event.repeat) studioCommands.current?.run(command);
   });
 
   useEffect(() => {
-    function saveAs(event: KeyboardEvent) { onSaveAsShortcut(event); }
-    window.addEventListener("keydown", saveAs, true);
-    return () => window.removeEventListener("keydown", saveAs, true);
+    function handleShortcut(event: KeyboardEvent) { onStudioShortcut(event); }
+    window.addEventListener("keydown", handleShortcut, true);
+    return () => window.removeEventListener("keydown", handleShortcut, true);
   }, []);
   const onNativeMenu = useEffectEvent((command: string) => dispatch(command));
   useEffect(() => {
@@ -190,6 +222,10 @@ function App() {
     setClipboard(value);
     localStorage.setItem("xen.clipboard", value ? "enabled" : "disabled");
   }
+
+  useEffect(() => {
+    invoke<string | null>("cookies_file").then(value => setCookiesFile(value ?? "")).catch(() => {});
+  }, []);
 
   useEffect(() => {
     invoke<Snapshot>("snapshot").then((state) => {
@@ -279,13 +315,14 @@ function App() {
       setHistory(current => [result.entry, ...current].slice(0, 100));
       setNotice(result.warning ? "File verified and saved. " + result.warning : "Download verified and saved.");
     } catch (reason) {
-      const message = reason instanceof Error ? reason.message : String(reason);
-      if (token.cancelled || message === "Download cancelled.") {
+      const raw = reason instanceof Error ? reason.message : String(reason);
+      if (token.cancelled || raw === "Download cancelled.") {
         await update("Cancelled");
         setNotice("Download cancelled.");
       } else {
+        const message = explainError(raw);
         await update("Failed", { error: message });
-        if (analyzed) setError(message);
+        setError(message);
       }
     } finally {
       work.current = null;
@@ -293,7 +330,7 @@ function App() {
       setActiveProgress(null);
       setCancelling(false);
     }
-  }, [saveJobs]);
+  }, [saveJobs, cookiesFile]);
 
   useEffect(() => {
     const job = nextJob(jobs, running, busy || selectingFolder || !!work.current);
@@ -335,11 +372,19 @@ function App() {
       setHeight("");
       setMode(current => current === "m4a" && !supportsM4a(found) ? "best" : current);
     } catch (reason) {
-      setError(String(reason));
+      setError(explainError(reason));
     } finally {
       work.current = null;
       setAnalyzing(false);
     }
+  }
+
+  function explainError(reason: unknown) {
+    const message = reason instanceof Error ? reason.message : String(reason);
+    if (cookiesFile && /restricts access|sign-in-only|cookies file/i.test(message)) {
+      return "The sign-in in the cookies file is missing or expired. Refresh the cookies file in Settings, then try again.";
+    }
+    return message;
   }
 
   async function chooseFolder() {
@@ -355,6 +400,37 @@ function App() {
       setError(String(reason));
     } finally {
       setSelectingFolder(false);
+    }
+  }
+
+  async function chooseCookies() {
+    if (selectingCookies) return;
+    setSelectingCookies(true);
+    setCookieNotice("");
+    setCookieError("");
+    try {
+      const selected = await open({ multiple: false, title: "Choose cookies file", filters: [{ name: "Cookies text file", extensions: ["txt"] }] });
+      if (typeof selected === "string") {
+        const saved = await invoke<string | null>("set_cookies_file", { path: selected });
+        setCookiesFile(saved ?? "");
+        setCookieNotice("Cookies file saved. XEN uses it for links that need a sign-in.");
+      }
+    } catch (reason) {
+      setCookieError(String(reason));
+    } finally {
+      setSelectingCookies(false);
+    }
+  }
+
+  async function clearCookies() {
+    setCookieNotice("");
+    setCookieError("");
+    try {
+      await invoke("set_cookies_file", { path: null });
+      setCookiesFile("");
+      setCookieNotice("Cookies file removed.");
+    } catch (reason) {
+      setCookieError(String(reason));
     }
   }
 
@@ -491,7 +567,8 @@ function App() {
 
       <header className="masthead shell-header">
         <div className="shell-identity">
-          <div className="brand"><span className="mark" aria-hidden="true"></span><span>XEN</span></div>
+          <div className="brand"><img src="/brand/app-icon.svg" alt="" width="36" height="36" />
+            <span><strong>XEN</strong><small>Creator Studio</small></span></div>
           <span className="shell-context">
             <strong>{workspace}</strong>
             {workspace === "Studio" && <span title={studioStatus.name}>{studioStatus.name} · {studioStatus.save}</span>}
@@ -514,7 +591,23 @@ function App() {
       <div className="shell-frame">
         <nav className="shell-nav" aria-label="Workspaces">
           {destinations.map(([destination, icon]) => <button key={destination} type="button" data-workspace={destination}
-            aria-current={workspace === destination ? "page" : undefined} onClick={() => navigate(destination)}>
+            aria-current={workspace === destination ? "page" : undefined} onClick={() => navigate(destination)}
+            onDragOver={event => {
+              if (destination === "Studio" && event.dataTransfer.types.includes(LIBRARY_DRAG)) {
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "copy";
+
+              }
+            }}
+            onDrop={event => {
+              if (destination !== "Studio" || !event.dataTransfer.types.includes(LIBRARY_DRAG)) return;
+              event.preventDefault();
+              const ids = readLibraryDrag(event.dataTransfer);
+              if (ids) {
+                navigate("Studio");
+                studioCommands.current?.addLibraryClips(ids);
+              }
+            }}>
             <span className="nav-icon" aria-hidden="true">{icon}</span>{destination}
           </button>)}
         </nav>
@@ -522,23 +615,37 @@ function App() {
           <section className="shell-page shell-home" aria-labelledby="home-heading" hidden={workspace !== "Home"}>
             <h1 id="home-heading" tabIndex={-1}>Home</h1>
             <div className="home-cards">
-              <article className="panel"><h2>Download media</h2><p>Analyze a public link or manage the download queue.</p>
+              <article className="panel"><h2>Download media</h2><p>Save a video or audio file from an authorized link, or queue several links at once.</p>
                 <button className="primary" onClick={() => navigate("Download")}>Go to Download</button>
               </article>
-              <article className="panel"><h2>Edit a video</h2><p>Preview a local video, trim it and export a verified clip.</p>
+              <article className="panel"><h2>Edit a project</h2><p>Arrange local clips, preview and trim them, and export your project as an MP4.</p>
                 <button className="primary" onClick={() => navigate("Studio")}>Go to Studio</button>
               </article>
             </div>
           </section>
           <section className="shell-page" aria-labelledby="settings-heading" hidden={workspace !== "Settings"}>
             <h1 id="settings-heading" tabIndex={-1}>Settings</h1>
+            <div className="panel shell-info"><AppearanceSettings {...appearance} /></div>
             <div className="panel shell-info"><h2>Download folder</h2>
               <p>{folder || "Loading download folder…"}</p>
               <button className="secondary" disabled={busy || selectingFolder} onClick={chooseFolder}>Choose download folder</button>
             </div>
-            <div className="panel shell-info"><h2>Clipboard</h2><p>Show the Paste link(s) button in Download.</p>
-              <label><input type="checkbox" checked={clipboard} onChange={event => updateClipboard(event.target.checked)} /> Enable clipboard shortcut</label>
+            <div className="panel shell-info"><h2 id="cookies-heading" tabIndex={-1}>Sign-in cookies (optional)</h2>
+              <p>Some posts, such as age-restricted Facebook videos, need a signed-in session. Choose a cookies.txt file in Netscape format, exported from your normal browser with a cookies export extension while signed in to that site. See the COOKIES.md help file in the docs folder for the steps. The file stays on this PC. XEN passes it only to yt-dlp.</p>
+              <p title={cookiesFile}>{cookiesFile || "No cookies file selected."}</p>
+              <div className="studio-actions">
+                <button className="secondary" disabled={selectingCookies} onClick={() => void chooseCookies()}>{cookiesFile ? "Change cookies file" : "Choose cookies file"}</button>
+                {cookiesFile && <button className="secondary" disabled={selectingCookies} onClick={() => void clearCookies()}>Remove cookies file</button>}
+              </div>
+              {cookieNotice && <p role="status">{cookieNotice}</p>}
+              {cookieError && <p className="message error" role="alert">{cookieError}</p>}
             </div>
+            <div className="panel shell-info"><h2>Clipboard</h2><p>Show the Paste link(s) button in Download.</p>
+              <label className="settings-checkbox"><input type="checkbox" checked={clipboard} onChange={event => updateClipboard(event.target.checked)} /> Enable clipboard shortcut</label>
+            </div>
+            {workspace === "Settings" && <AccountSettings />}
+            <WorkerDiagnostics />
+            <UpdatesSettings status={updateStatus} onStatus={setUpdateStatus} checkRequest={updateCheckRequest} />
           </section>
           <section className="shell-page" aria-labelledby="help-heading" hidden={workspace !== "Help"}>
             <h1 id="help-heading" tabIndex={-1}>Help</h1>
@@ -554,10 +661,24 @@ function App() {
             <div className="panel shell-info" id="help-privacy" tabIndex={-1}><h2>Privacy</h2>
               <p>Studio uses local videos and keeps the originals read-only. Download connects when you analyze or download a link. The clipboard shortcut reads the clipboard when you choose Paste link(s).</p>
             </div>
-            <div className="panel shell-info" id="help-about" tabIndex={-1}><h2>About XEN</h2>
+            <div className="panel shell-info" id="help-about" tabIndex={-1}><h2>About XEN Creator Studio</h2>
+              <img className="brand-lockup" src={"/brand/xen-horizontal-" + appearance.theme + ".svg"} alt="" />
               <p>Version {version} · Windows ARM64 · Tauri and FFmpeg</p>
             </div>
+            <ProductNotices />
           </section>
+          <MediaLibrary visible={workspace === "Media Library"} onAdd={ids => {navigate("Studio"); studioCommands.current?.addLibraryClips(ids);}} onAddAudio={id => {navigate("Studio"); studioCommands.current?.addLibraryAudio(id);}} />
+          <ProjectsWorkspace visible={workspace === "Projects"}
+            onOpen={id => {
+              navigate("Studio");
+              if (id) studioCommands.current?.openRecent(id);
+              else studioCommands.current?.run("open");
+            }}
+            onNew={() => { navigate("Studio"); studioCommands.current?.run("new"); }}
+            onTemplate={id => { navigate("Studio"); studioCommands.current?.newFromTemplate(id); }}
+            onCustomTemplate={id => { navigate("Studio"); studioCommands.current?.newFromCustom(id); }}
+            onImportPackage={() => { navigate("Studio"); studioCommands.current?.run("import-package"); }} />
+          <PostWorkspace visible={workspace === "Post"} />
           <StudioWorkspace ref={studioCommands} visible={workspace === "Studio"} onStatus={setStudioStatus} />
           <main hidden={workspace !== "Download"} aria-labelledby="download-heading">
         <div className="page-heading">
@@ -567,7 +688,7 @@ function App() {
             <button className="secondary" disabled={busy || selectingFolder} onClick={chooseFolder}>Change folder</button>
           </div>
         </div>
-        {error && <p className="message error" role="alert">{error}</p>}
+        {error && <div className="message error error-actions" role="alert"><span>{error}</span>{error.startsWith("The sign-in in the cookies file") && <button type="button" className="secondary" onClick={() => navigate("Settings", "cookies-heading")}>Refresh cookies file</button>}</div>}
         {notice && <p className="message notice" role="status">{notice}</p>}
 
         <div className="workspace">
@@ -580,10 +701,11 @@ function App() {
               {tab === "single" ? <form onSubmit={analyze}>
                 <label htmlFor="url">Video link</label>
                 <div className="input-row">
-                  <input id="url" type="text" inputMode="url" placeholder="https://…" autoComplete="off" spellCheck={false}
+                  <input id="url" type="text" inputMode="url" placeholder="https://…" aria-describedby="download-link-help" autoComplete="off" spellCheck={false}
                     value={url} disabled={busy} onChange={(event) => editUrl(event.target.value)} />
                   <button className="primary" type="submit" disabled={busy || !url.trim()}>{analyzing ? "Analyzing…" : isPlaylistLink(url) ? "Preview playlist" : "Analyze"}</button>
                 </div>
+                <p id="download-link-help" className="inline-note">Use a public HTTPS link you have permission to download.</p>
               </form> : <form onSubmit={(event) => { event.preventDefault(); addBatch(false); }}>
                 <label htmlFor="batch">One HTTPS link per line</label>
                 <textarea id="batch" maxLength={500000} value={text} placeholder={"https://…\nhttps://…"} spellCheck={false}
@@ -715,7 +837,8 @@ function App() {
               <small className="destination" title={job.destination}>{job.destination}</small>
               {job.id === activeId && activeProgress && <div className="progress-box">
                 <div className="phase">{activeProgress.phase}</div>
-                {activeProgress.phase.startsWith("Downloading") && progressDetails(activeProgress)}
+                {activeProgress.phase.startsWith("Downloading") ? progressDetails(activeProgress)
+                  : <progress aria-label={activeProgress.phase} />}
               </div>}
               {job.error && <p className="job-error">{job.error}</p>}
               <div className="job-actions">
@@ -731,7 +854,13 @@ function App() {
                 }}>Retry</button>}
                 {activeId !== job.id && <button className="secondary" onClick={() => void saveJobs(current => current.filter(item => item.id !== job.id))}>Remove</button>}
               </div>
-            </li>)}</ul> : <div className="empty">Queue individual links from the Batch links tab.</div>}
+            </li>)}</ul> : <div className="empty queue-empty">
+              <p>No queued downloads.</p>
+              <button className="secondary" onClick={() => {
+                setTab("batch");
+                requestAnimationFrame(() => document.getElementById("batch")?.focus());
+              }}>Add batch links</button>
+            </div>}
           </section>
         </div>
 
@@ -754,8 +883,17 @@ function App() {
             <div className="actions">
               <button className="secondary" onClick={() => void openDownload(entry.id, false)}>Open file</button>
               <button className="secondary" onClick={() => void openDownload(entry.id, true)}>Show in folder</button>
+              {/\.(mp4|m4v|mov|mkv|webm|avi|mts|m2ts)$/i.test(entry.path) && <>
+                <button className="secondary" onClick={() => { setError(""); navigate("Studio"); studioCommands.current?.addDownload(entry.id); }}>Edit in Studio</button>
+                <button className="secondary" onClick={() => {
+                  const progress = new Channel<unknown>();
+                  void invoke<{videos:number;skipped:number}|null>("library_import_files", {downloadId:entry.id,progress})
+                    .then(result => {if (result?.videos) navigate("Media Library"); else if (result?.skipped) setError("Choose the completed video shown in Download history.");})
+                    .catch(reason => setError(String(reason)));
+                }}>Add to Media Library</button>
+              </>}
             </div>
-          </li>)}</ul> : <div className="empty">Verified downloads will appear here.</div>}
+          </li>)}</ul> : <div className="empty">No completed downloads yet. Verified files appear here with options to open them.</div>}
         </section>
       </main>
         </div>
@@ -763,7 +901,10 @@ function App() {
       <footer className="shell-footer" aria-label="Application status">
         <span>{active ? active.phase + " · " + (active.title ?? "Download") : pending ? pending + " queued" : "Downloads idle"}</span>
         <span>Studio · {studioStatus.activity}</span>
-        <span>XEN {version}</span>
+        <button className="footer-link" type="button" onClick={() => dispatch("privacy")}>Privacy</button>
+        <button className="footer-link" type="button" onClick={() => dispatch("about")}>About</button>
+        <LocalClock />
+        <span className="shell-version">XEN {version}</span>
       </footer>
     </>
   );

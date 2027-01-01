@@ -138,13 +138,13 @@ pub(crate) fn record_pid(pid: u32) {
 }
 
 #[derive(Deserialize, Serialize)]
-struct NetworkFixture {
-    loopback: SocketAddr,
-    local_interface: Option<SocketAddr>,
-    public_https: Option<SocketAddr>,
+pub(super) struct NetworkFixture {
+    pub(super) loopback: SocketAddr,
+    pub(super) local_interface: Option<SocketAddr>,
+    pub(super) public_https: Option<SocketAddr>,
 }
 
-fn network_fixture() -> (NetworkFixture, TcpListener, Option<TcpListener>) {
+pub(super) fn network_fixture() -> (NetworkFixture, TcpListener, Option<TcpListener>) {
     let public_https = if std::env::var_os("XEN_ISOLATION_PUBLIC_CONTROL").is_some() {
         ("raw.githubusercontent.com", 443)
             .to_socket_addrs()
@@ -549,4 +549,134 @@ fn native_arm64_worker_isolation() {
         missing.is_empty(),
         "Incomplete isolation evidence: {missing:?}"
     );
+}
+
+// Development qualification only. Production media worker scope is unchanged.
+#[test]
+#[cfg(feature = "studio-appcontainer")]
+#[ignore = "requires the pinned Mission 024B native voice benchmark assets"]
+fn native_arm64_worker_isolation_voice_benchmark() {
+    fn copy_data(from: &Path, to: &Path) -> io::Result<()> {
+        fs::create_dir(to)?;
+        for item in fs::read_dir(from)? {
+            let entry = item?;
+            let target = to.join(entry.file_name());
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                copy_data(&entry.path(), &target)?;
+            } else if kind.is_file() {
+                fs::copy(entry.path(), target)?;
+            } else {
+                return Err(io::Error::other("Unexpected voice fixture link"));
+            }
+        }
+        Ok(())
+    }
+
+    let acquisition = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.toolchain/mission-024b");
+    let pinned = acquisition.join("staged");
+    let modern = std::env::var_os("XEN_TEST_CURRENT_VOICE_RUNTIME").is_some();
+    let (runtime, executable) = if modern {
+        (
+            "sherpa-onnx-v2.0.3-win-arm64-shared-MT-Release/bin",
+            "xen-voice-modern-benchmark.exe",
+        )
+    } else {
+        (
+            "sherpa-onnx-v1.13.8-win-arm64-shared-MT-Release/bin",
+            "xen-voice-benchmark.exe",
+        )
+    };
+    println!("isolated_voice_runtime={runtime}");
+    let runtime = pinned.join(runtime);
+    let disposable = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(disposable.path()).unwrap();
+    let binary = root.join("binaries");
+    let staging = root.join("staging");
+    let inputs = root.join("inputs");
+    for directory in [&binary, &staging, &inputs] {
+        fs::create_dir(directory).unwrap();
+    }
+    for name in [
+        executable,
+        "sherpa-onnx-c-api.dll",
+        "onnxruntime.dll",
+        "onnxruntime_providers_shared.dll",
+    ] {
+        fs::copy(runtime.join(name), binary.join(name)).unwrap();
+    }
+    let model = inputs.join("model");
+    copy_data(&pinned.join("vits-piper-en_US-ljspeech-medium"), &model).unwrap();
+    let script = inputs.join("short.txt");
+    fs::copy(acquisition.join("fixtures/short.txt"), &script).unwrap();
+    let long = inputs.join("long.txt");
+    fs::copy(acquisition.join("fixtures/long.txt"), &long).unwrap();
+    let profile = Profile::create().unwrap();
+    profile.grant(&root, "(RX)");
+    profile.grant(&binary, "(OI)(CI)(RX)");
+    profile.grant(&inputs, "(OI)(CI)(RX)");
+    profile.grant(&staging, "(OI)(CI)(M)");
+    acl(&staging, &["/setintegritylevel", "(OI)(CI)L"]);
+
+    let exe = binary.join(executable);
+    for (name, should_cancel) in [("complete", false), ("canceled", true)] {
+        let output = staging.join(name);
+        let cancel = AtomicBool::new(false);
+        let mut timings = 0;
+        let mut worker_pid = 0;
+        let mut canceled_at = None;
+        let start = Instant::now();
+        let result = process::run_with(
+            &exe,
+            &[
+                "piper".into(),
+                model.to_str().unwrap().into(),
+                (if should_cancel { &long } else { &script })
+                    .to_str()
+                    .unwrap()
+                    .into(),
+                output.to_str().unwrap().into(),
+                "1".into(),
+                "1.0".into(),
+            ],
+            &cancel,
+            Some(Duration::from_secs(90)),
+            |line| {
+                if line == "XEN-VOICE generation-ready" && should_cancel {
+                    canceled_at = Some(Instant::now());
+                    cancel.store(true, Ordering::Release);
+                }
+                if line.starts_with('{') {
+                    timings += 1;
+                    println!("isolated_timing={line}");
+                }
+            },
+            Some(process::Isolation {
+                sid: profile.sid,
+                scratch: &staging,
+                launched: &mut |pid| {
+                    worker_pid = pid;
+                    Ok(())
+                },
+            }),
+        );
+        assert!(exited(worker_pid));
+        println!(
+            "isolated_voice_run={name} elapsed_ms={}",
+            start.elapsed().as_millis()
+        );
+        if should_cancel {
+            assert_eq!(result.unwrap_err(), process::CANCELLED);
+            println!(
+                "isolated_voice_cancel_ms={}",
+                canceled_at.unwrap().elapsed().as_millis()
+            );
+            assert!(!output.join("1.wav").exists());
+        } else {
+            result.expect("Native Piper synthesis in the zero-capability AppContainer");
+            let wave = fs::read(output.join("1.wav")).unwrap();
+            assert!(wave.len() > 44 && &wave[..4] == b"RIFF" && &wave[8..12] == b"WAVE");
+            assert_eq!(timings, 1);
+        }
+    }
 }

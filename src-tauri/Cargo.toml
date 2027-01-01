@@ -1,10 +1,12 @@
 [package]
 name = "xen-media-downloader"
-version = "0.1.8"
+version = "0.1.47"
 edition = "2021"
 
 [features]
 studio-appcontainer = ["windows-sys/Win32_Security_Isolation", "windows-sys/Win32_Security_Authorization", "windows-sys/Win32_System_WindowsProgramming"]
+installed = ["studio-appcontainer"]
+release-pilot = ["installed", "dep:tauri-plugin-updater"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -16,6 +18,8 @@ reqwest = { version = "0.13", default-features = false, features = ["native-tls"
 tokio = { version = "1", features = ["net", "io-util", "time", "rt", "sync", "macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "=0.10.9"
+rusqlite = { version = "=0.43.0", features = ["bundled", "functions"], default-features = false }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
@@ -23,7 +27,8 @@ tauri-plugin-single-instance = "2"
 tempfile = "3"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
+tauri-plugin-updater = { version = "=2.14.1", optional = true, default-features = false, features = ["native-tls"] }
 
 [dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Security_Isolation", "Win32_Security_Authorization", "Win32_System_WindowsProgramming"] }

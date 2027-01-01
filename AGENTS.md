@@ -43,3 +43,93 @@ The project-root launcher is 0.1.7. The extracted 0.1.8 Windows ARM64 candidate 
 ## Mission 012 engineering continuity
 
 Before changing code, read the [master backlog](docs/engineering/MASTER_BACKLOG.md), [requirements traceability](docs/engineering/REQUIREMENTS_TRACEABILITY.md), [security register](docs/engineering/SECURITY_REGISTER.md), [verification matrix](docs/engineering/VERIFICATION_MATRIX.md), [research register](docs/engineering/RESEARCH_REGISTER.md), [architecture decisions](docs/engineering/ARCHITECTURE_DECISIONS.md), and [future roadmap](docs/engineering/FUTURE_ROADMAP.md), alongside the project, architecture, QA, security and release records above. Reconcile every mission against the backlog and preserve stable IDs, evidence links, unresolved requirements and historical results. Record the exact tested version and build. Keep the root launcher and historical packages until their replacement passes the release gates.
+
+## Mission 013 continuation
+
+Keep the checked-in 0.1.7 launcher and all earlier recovery bytes intact. XEN 0.1.9 revision 3 is an unpromoted ARM64 debug candidate. The development broker and isolated QA app-data override both require the debug feature. Before promotion, reconcile the [release gates](docs/engineering/RELEASE_BLOCKERS.md) with the [verification matrix](docs/engineering/VERIFICATION_MATRIX.md). Mission 013 used fresh app data and WebView2 storage under the owner's existing Windows account.
+
+## Mission 014 continuation
+
+Use [the staged release gates](docs/engineering/RELEASE_BLOCKERS.md), [human verification guide](docs/engineering/HUMAN_VERIFICATION_GUIDE.md), [UX product audit](docs/engineering/UX_PRODUCT_AUDIT.md), and [product execution plan](docs/engineering/PRODUCT_EXECUTION_PLAN.md) alongside the authoritative engineering records. Pin the exact frozen executable for a full release replay. Keep 0.1.7 active until its applicable local gates pass. Preserve all earlier archives.
+
+
+## Mission 015 continuation
+
+Keep 0.1.7 active and retain the exact 0.1.11 Mission 015 archive. Reproduce and resolve XEN-REL-001 with the disposable pre-journal Download fixture before local promotion. Verify one Narrator cancellation announcement under XEN-A11Y-002 and XEN-STUDIO-002. Keep evidence for same-account desktop traces, synthetic ARM64 suites, separate-account QA and independent hardware distinct. Read the [QA report](docs/QA_REPORT.md), [release decision](docs/RELEASE_READINESS.md) and [stable backlog](docs/engineering/MASTER_BACKLOG.md) before changing gates.
+
+
+## Mission 016 continuation
+
+Keep 0.1.7 active and preserve both frozen 0.1.12 revisions. XEN-REL-001 has passed ARM64 process-loss and exact desktop staging recovery. Rerun the one-per-action Windows Narrator checks for XEN-A11Y-002 and XEN-STUDIO-002. Diagnose the configuration write and isolated import access denials from the OneDrive-backed QA directory. Use the verified current [release assessment](docs/RELEASE_READINESS.md), [QA record](docs/QA_REPORT.md), and [product execution plan](docs/engineering/PRODUCT_EXECUTION_PLAN.md) when resuming qualification.
+
+
+## Mission 017 continuation
+
+Carry forward the owner's direct confirmation of audible, followable Narrator output in XEN. Keep operation-specific owner observations, application event counts, native accessibility observations and Speech Recap separate. An absent Recap entry alone does not block local use. Preserve the process-loss recovery protocol, keep the worker permission boundary, and trace Windows access denials at the failed operation without changing OS protections. Use [release readiness](docs/RELEASE_READINESS.md) and the [creator experience handoff](docs/engineering/CREATOR_EXPERIENCE_NEXT_PHASE.md) for the next mission.
+
+
+The active local launcher is 0.1.13 after Mission 017. Verify its hashes and the 0.1.7 rollback locations in the release record. Preserve the release evidence and the independent external gates. Mission 018 was not started.
+
+
+## Mission 018 continuation
+
+Keep the active 0.1.13 launcher, rollback and exact frozen 0.1.14 development candidate. Preserve the measured creator workflow, existing security boundaries and the distinction between the owner's general audible Narrator observation and operation-level evidence. Consult the [desktop audit](docs/engineering/UX_PRODUCT_AUDIT.md) and [future XEN Voice evaluation](docs/engineering/XEN_VOICE_TECHNOLOGY_RESEARCH.md) before extending the creator roadmap.
+
+
+## Mission 020 continuity
+
+Preserve 0.1.13 and the frozen 0.1.14, 0.1.15 and 0.1.16 files. XEN Creator Studio is the display identity. Keep the original application identifier, local metadata and tool trust requirements. Multi-clip export must stay on the scoped worker path and publish only after strict verification. Check the release, installer and administration designs before evolving connected services. Do not treat the deferred owner walkthrough as passed.
+
+## Product requirements continuity
+
+Read and maintain docs/engineering/XEN_MASTER_PRODUCT_REQUIREMENTS.md in each future Codex session. Preserve stable IDs, documented engineering principles and evidence. Reconcile the 4+15 principles if their authoritative source becomes available.
+
+## Permanent mission inheritance
+
+Preserve every applicable prior requirement, security boundary, acceptance criterion, architectural decision, unresolved defect, and verification obligation until the owner expressly supersedes it. A later prompt's omission leaves the inherited requirement in force. Keep all 171 pre-Mission-022 requirements and append newly identified obligations by stable ID. For every failure record its reproduction, status, investigated hypotheses, risk, corrective action, acceptance, verification procedure and assigned phase.
+
+Preserve installed 0.1.19 and all frozen rollback artifacts. Mission 022 authorizes separate Media Library development and local disposable qualification. Carry forward the playback criteria in the master inventory for Studio and Library and track the Surface audio investigation independently under XEN-PLAY-001. Assess watchdogs against observed failure modes and bound retries and resource use. Record local activation, development, release-candidate, public distribution, and production readiness separately.
+
+## Mission 022B continuation
+
+Use the [Mission 022 completion matrix](docs/engineering/XEN_MISSION_022_COMPLETION_MATRIX.md) and [022B evidence report](docs/engineering/XEN_MISSION_022B_REPORT.md). Keep installed 0.1.19 and both development freezes available by exact SHA-256. Keep ordinary frozen launch evidence separate from the debugger-enabled harness. Preserve the 171 stable inventory rows, owner-supplied principles requirement and future Super Admin provisioning decisions. Keep Mission 023 outside this scope.
+
+## Permanent mission workflow
+
+1. Read the [mission index](docs/missions/MISSION_INDEX.md).
+2. Read [project state](PROJECT_STATE.md).
+3. Read the [master requirements](docs/engineering/XEN_MASTER_PRODUCT_REQUIREMENTS.md).
+4. Read the current controlling mission.
+5. Review relevant [decisions](DECISIONS.md).
+6. Reconcile the [outstanding defects](docs/engineering/MASTER_BACKLOG.md).
+7. Execute the authorized work.
+8. Record test and artifact evidence.
+9. Update requirements and decisions, recording any supersession.
+10. Archive the completed mission report and link it from the index.
+11. Identify the next approved execution phase.
+
+Mission 022C consolidates the Media Library scope and supersedes the old execution blocker for the unavailable original Mission 022 prompt. Preserve that historical fact and the separate owner 4+15 wording gap.
+
+## Mission 022D
+
+Read the [controlling instruction](docs/missions/MISSION_022D.md) and [qualification report](docs/engineering/XEN_MISSION_022D_REPORT.md). Preserve installed 0.1.19 and frozen 0.1.23 with earlier freezes, owner data and rollback copies. XEN-LIB-004 attribution and independently registered installer upgrade and rollback stay open. Use a separate Windows ARM64 session for installer replay. [Mission 023 planning](docs/engineering/XEN_MISSION_023_HANDOFF.md) requires separate implementation authorization.
+
+## Mission 023
+
+Read the [archived direction](docs/missions/MISSION_023.md) and [Studio architecture](docs/engineering/XEN_MISSION_023_ARCHITECTURE.md). Keep installed 0.1.19 and prior freezes. Preserve sequence export verification, native source grants, project schemas 1–4 and the Library handoff. Mission 024 requires separate implementation authorization.
+
+## Mission 024
+
+Read the [archived instructions](docs/missions/MISSION_024.md), [audio architecture](docs/engineering/XEN_MISSION_024_ARCHITECTURE.md) and [creative knowledge register](docs/engineering/XEN_CREATIVE_KNOWLEDGE_REGISTER.md). Preserve the installed 0.1.19, earlier freezes, AppContainer, typed audio sample bounds and legacy project readers. Model downloads require separate approval when large. Treat attachment code as research only. Mission 025 requires separate authorization.
+
+## Mission 024B
+
+Read the [exact instructions](docs/missions/MISSION_024B.md) and [A–Z status](docs/engineering/XEN_MISSION_024B_REPORT.md). Preserve exact installed 0.1.19, frozen 0.1.25 and 0.1.26, and prior recovery artifacts. Keep optional voice runtime and model files outside the core package, preserve the existing AppContainer and the typed voice input boundary, and guard private script retention. Preserve the pending native picker, human and independent installer checks. Mission 025 needs separate authorization.
+
+## Guardian and performance continuity
+
+Apply the [permanent Guardian policy](docs/engineering/GUARDIAN_POLICY.md) to new and changed subsystems. Keep observation bounded and separate from enforcement, report unknown failure causes as unknown, and preserve process containment and user authority. Record comparable performance and end-to-end correctness receipts before candidate promotion. Preserve the latest verified project, native file authorization and all frozen releases. Read the [026B architecture](docs/engineering/XEN_MISSION_026B_ARCHITECTURE.md) before modifying project storage, templates or artifacts.
+
+## Infrastructure continuity
+
+Before implementing or qualifying an external connection, consult the [infrastructure and connection registry](docs/engineering/INFRASTRUCTURE_REGISTRY.md). Verify the specific authorized target and cost boundary first. Keep credentials and private receipts local. Mission 027 retains its [checkpoint](docs/engineering/XEN_MISSION_027_CHECKPOINT.md) and [controlling amendment](docs/missions/MISSION_027_AMENDMENT.md).

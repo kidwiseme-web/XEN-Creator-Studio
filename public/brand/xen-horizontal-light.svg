@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 425 116">
+<title>XEN Creator Studio on light</title>
+<g transform="translate(0 -4) scale(.96)"><defs>
+  <linearGradient id="xen" x1="0" y1="1" x2="1" y2="0" gradientUnits="objectBoundingBox">
+    <stop offset="0" stop-color="#35c8ff"/><stop offset=".48" stop-color="#6387ff"/><stop offset="1" stop-color="#b28aff"/>
+  </linearGradient>
+</defs>
+<path fill="url(#xen)" d="M25 27h19l21 24 21-24h19L74 63l30 38H84L63 74l-23 27H22l32-38z"/>
+<path fill="#d5ecff" d="M23 80 95 39l11 1-13 9-67 43-10-1z" opacity=".9"/></g>
+<path fill="#152344" d="M138 17h16l17 21 17-21h16l-25 31 25 32h-16l-17-22-17 22h-16l25-32zm77 0h52v12h-38v13h34v12h-34v14h38v12h-52zm64 0h12l34 40V17h14v63h-12l-34-40v40h-14z"/>
+<text x="140" y="106" fill="#152344" font-family="Segoe UI, system-ui, sans-serif" font-weight="600" font-size="19" letter-spacing="2">CREATOR STUDIO</text>
+</svg>

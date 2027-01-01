@@ -23,16 +23,32 @@ fn repeated_studio_work() {
     let image = root.join("Still.png");
     fs::copy(input_fixture, &input).unwrap();
     fs::copy(image_fixture, &image).unwrap();
-    let source = FileIdentity::read(&input).unwrap();
+    let mkv = root.join("Long clip.mkv");
+    let ffmpeg = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/ffmpeg.exe");
+    let result = std::process::Command::new(ffmpeg)
+        .args(["-v", "error", "-nostdin", "-i"])
+        .arg(&input)
+        .args(["-map", "0", "-c", "copy", "-f", "matroska"])
+        .arg(&mkv)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let inputs = [&input, &mkv];
     let still = FileIdentity::read(&image).unwrap();
     let cache = root.join("preview-cache");
     fs::create_dir(&cache).unwrap();
     let recovery = root.join("studio-export-recovery.json");
     let cancel = AtomicBool::new(false);
     let mut samples = Vec::new();
-    for cycle in 1..=6 {
+    for cycle in 1..=8 {
+        let input = inputs[(cycle - 1) % inputs.len()];
+        let source = FileIdentity::read(input).unwrap();
         let started = Instant::now();
-        let asset = media::inspect(&input, Some(&source), &cache, &cancel).unwrap();
+        let asset = media::inspect(input, Some(&source), &cache, &cancel).unwrap();
         let open_ms = started.elapsed().as_millis();
         assert!(asset.media.duration_us >= 40_000_000);
         assert_eq!((asset.media.width, asset.media.height), (1280, 720));
@@ -54,37 +70,33 @@ fn repeated_studio_work() {
                 end_us: 20_000_000,
             })
             .unwrap();
-        let mut project = Project {
-            schema_version: 2,
-            source_name: "Long clip.mp4".into(),
-            source_identity: source.clone(),
-            trim,
-            intro: Some(card),
-            outro: None,
-            export_preset: ExportPreset::H264Mp4,
-        };
+        let mut clip = Clip::from_asset(&asset);
+        clip.trim = trim;
+        let mut project = Project::single(clip);
+        project.intro = Some(card);
         let project_file = root.join(format!("Cycle {cycle} project.xenproj"));
         let saved = commit_project(&project_file, &project, None).unwrap();
-        project.trim = asset
+        project.clips[0].trim = asset
             .snap(Trim {
                 start_us: 12_000_000,
                 end_us: 20_733_333,
             })
             .unwrap();
         commit_project(&project_file, &project, Some(&saved)).unwrap();
-        let read: Project = read_json(&project_file).unwrap();
+        let read = read_project(&project_file).unwrap();
         validate_project(&read).unwrap();
-        assert_eq!(read.trim, project.trim);
+        let saved_trim = read.clips[0].trim;
+        assert_eq!(saved_trim, project.clips[0].trim);
         let preview_started = Instant::now();
         let preview =
-            media::composition::preview(&asset, read.trim, &composition, &cache, &cancel).unwrap();
+            media::composition::preview(&asset, saved_trim, &composition, &cache, &cancel).unwrap();
         let preview_ms = preview_started.elapsed().as_millis();
         assert_eq!(preview.segments.len(), 2);
         let output = root.join(format!("Cycle {cycle} export.mp4"));
         let export_started = Instant::now();
         let length = export_to(
             &asset,
-            read.trim,
+            saved_trim,
             &composition,
             &output,
             &recovery,
@@ -99,22 +111,22 @@ fn repeated_studio_work() {
         drop(composition);
         drop(asset);
         assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
-        for original in [&input, &image] {
+        for original in [input, &image] {
             assert!(fs::OpenOptions::new()
                 .read(true)
                 .share_mode(0)
                 .open(original)
                 .is_ok());
         }
-        assert!(FileIdentity::read(&input).unwrap() == source);
+        assert!(FileIdentity::read(input).unwrap() == source);
         assert!(FileIdentity::read(&image).unwrap() == still);
         let count = handles();
         samples.push(count);
         assert!((Studio::new(&root).session().unwrap().recovery_notice).is_none());
-        println!("cycle={cycle} import_ms={open_ms} composition_preview_ms={preview_ms} export_ms={export_ms} bytes={length} host_handles_after={count}");
+        println!("cycle={cycle} format={} import_ms={open_ms} composition_preview_ms={preview_ms} export_ms={export_ms} bytes={length} host_handles_after={count}", input.extension().unwrap().to_string_lossy());
     }
     assert!(
-        samples[2] <= samples[0] + 4,
+        samples.iter().all(|count| *count <= samples[0] + 4),
         "unexpected handle growth {samples:?}"
     );
 }

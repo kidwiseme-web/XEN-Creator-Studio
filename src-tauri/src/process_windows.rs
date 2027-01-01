@@ -80,7 +80,7 @@ impl Drop for Attributes {
 pub(super) struct Child(OwnedHandle);
 
 impl Child {
-    #[cfg(any(test, all(debug_assertions, feature = "studio-appcontainer")))]
+    #[cfg(any(test, feature = "studio-appcontainer"))]
     pub(super) fn id(&self) -> u32 {
         unsafe {
             windows_sys::Win32::System::Threading::GetProcessId(self.0.as_raw_handle().cast())
@@ -140,15 +140,15 @@ pub(super) fn spawn(
     let mut attrs = Attributes::new(2 + extra)?;
     attrs.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
     attrs.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
-    #[cfg(any(test, all(debug_assertions, feature = "studio-appcontainer")))]
+    #[cfg(any(test, feature = "studio-appcontainer"))]
     let capabilities = isolation.map(|sid| windows_sys::Win32::Security::SECURITY_CAPABILITIES {
         AppContainerSid: sid,
         ..Default::default()
     });
-    #[cfg(any(test, all(debug_assertions, feature = "studio-appcontainer")))]
+    #[cfg(any(test, feature = "studio-appcontainer"))]
     let no_child =
         windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
-    #[cfg(any(test, all(debug_assertions, feature = "studio-appcontainer")))]
+    #[cfg(any(test, feature = "studio-appcontainer"))]
     if let Some(capabilities) = &capabilities {
         use windows_sys::Win32::System::Threading::{
             PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 180">
+<title>XEN Creator Studio update artwork</title>
+<rect width="400" height="180" rx="16" fill="#111b36"/>
+<path d="M0 180 180 0h69L69 180z" fill="#182a53"/>
+<path d="M130 180 310 0h84L214 180z" fill="#262456"/>
+<path fill="#8b9dff" d="M52 51h15l24 28 24-28h15l-30 36 32 38h-16L91 97l-25 28H51l31-38z"/>
+<path fill="#d5ecff" d="M48 107 130 64l8 3-85 48z"/>
+<text x="153" y="86" fill="#f1f4ff" font-size="28" font-weight="700" font-family="Segoe UI, system-ui, sans-serif">XEN Creator Studio</text>
+<text x="154" y="116" fill="#d8dfff" font-size="15" font-family="Segoe UI, system-ui, sans-serif">Software update</text>
+</svg>

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<title>XEN Creator Studio app symbol</title><rect x="3" y="3" width="122" height="122" rx="28" fill="#111b36"/>
+<defs>
+  <linearGradient id="xen" x1="0" y1="1" x2="1" y2="0" gradientUnits="objectBoundingBox">
+    <stop offset="0" stop-color="#35c8ff"/><stop offset=".48" stop-color="#6387ff"/><stop offset="1" stop-color="#b28aff"/>
+  </linearGradient>
+</defs>
+<path fill="url(#xen)" d="M25 27h19l21 24 21-24h19L74 63l30 38H84L63 74l-23 27H22l32-38z"/>
+<path fill="#d5ecff" d="M23 80 95 39l11 1-13 9-67 43-10-1z" opacity=".9"/>
+</svg>

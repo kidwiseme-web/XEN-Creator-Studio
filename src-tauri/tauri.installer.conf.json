@@ -1,0 +1,28 @@
+{
+  "mainBinaryName": "XEN Creator Studio",
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "resources": {
+      "../tools/yt-dlp.exe": "tools/yt-dlp.exe",
+      "../tools/ffmpeg.exe": "tools/ffmpeg.exe",
+      "../tools/ffprobe.exe": "tools/ffprobe.exe",
+      "../tools/deno.exe": "tools/deno.exe",
+      "../.toolchain/mission-020/Frozen Windows ARM64/licenses/deno.txt": "licenses/deno.txt",
+      "../.toolchain/mission-020/Frozen Windows ARM64/licenses/ffmpeg.txt": "licenses/ffmpeg.txt",
+      "../.toolchain/mission-020/Frozen Windows ARM64/licenses/yt-dlp.txt": "licenses/yt-dlp.txt"
+    },
+    "windows": {
+      "allowDowngrades": false,
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

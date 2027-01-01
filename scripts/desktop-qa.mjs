@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { libraryQa } from "./library-qa.mjs";
 import { mission006 } from "./mission-006-qa.mjs";
 import { compositionQa } from "./composition-qa.mjs";
-import { studioQa } from "./studio-qa.mjs";
+import { announceDialog, studioQa } from "./studio-qa.mjs";
+import { appearanceQa } from "./appearance-qa.mjs";
+import { installedFaultsQa, updaterQa } from "./update-qa.mjs";
+import { legacyProjectQa, sequenceExportQa, sequenceQa } from "./sequence-qa.mjs";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,31 +17,53 @@ const project = resolve(import.meta.dirname, "..");
 assert.ok(process.env.XEN_DESKTOP_EXE && process.env.XEN_TEST_ORIGIN, "Run the desktop tests through integration.mjs.");
 const exe = resolve(process.env.XEN_DESKTOP_EXE);
 const origin = process.env.XEN_TEST_ORIGIN;
-const mission = process.env.XEN_TEST_MISSION012 === "1" ? "012" : process.env.XEN_TEST_MISSION011 === "1" ? "011" : process.env.XEN_TEST_MISSION010 === "1" ? "010" : process.env.XEN_TEST_COMPOSITION === "1" ? "009" : process.env.XEN_TEST_STUDIO === "1" ? "008" : "006";
-const root = join(project, ".toolchain", "mission-" + mission + "-qa-" + Date.now());
+const mission = process.env.XEN_TEST_MISSION022_LIBRARY === "1" ? "022" : process.env.XEN_TEST_MISSION016 === "1" ? "016" : process.env.XEN_TEST_MISSION015 === "1" ? "015" : process.env.XEN_TEST_MISSION014 === "1" ? "014" : process.env.XEN_TEST_MISSION013 === "1" ? "013" : process.env.XEN_TEST_MISSION012 === "1" ? "012" : process.env.XEN_TEST_MISSION011 === "1" ? "011" : process.env.XEN_TEST_MISSION010 === "1" ? "010" : process.env.XEN_TEST_COMPOSITION === "1" ? "009" : process.env.XEN_TEST_STUDIO === "1" ? "008" : "006";
+const testRoot = process.env.XEN_TEST_DESKTOP_ROOT || join(project, ".toolchain");
+const root = join(testRoot, "mission-" + mission + "-qa-" + Date.now());
 const output = join(root, "Téléchargements 雨 espace");
 await mkdir(output, { recursive: true });
 const source = "https://github.com/mdn/learning-area/raw/refs/heads/main/accessibility/multimedia/rabbit320.mp4";
 
 const portableEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   /^(SystemRoot|windir|SystemDrive|TEMP|TMP|USERPROFILE|APPDATA|LOCALAPPDATA|OS|ComSpec|PATHEXT|ProgramData|ProgramFiles(?:\(x86\))?|ProgramW6432|CommonProgramFiles(?:\(x86\))?|CommonProgramW6432|PUBLIC|ALLUSERSPROFILE|USERNAME|USERDOMAIN|HOMEDRIVE|HOMEPATH|PROCESSOR_ARCHITECTURE)$/i.test(key)));
-if (process.env.XEN_TEST_MISSION012 === "1" && process.env.XEN_STUDIO_APPCONTAINER === "1") {
+if ((["012", "013", "014", "015", "016"].includes(mission)) && process.env.XEN_STUDIO_APPCONTAINER === "1") {
   portableEnv.XEN_STUDIO_APPCONTAINER = "1";
 }
 portableEnv.PATH = join(process.env.SystemRoot, "System32") + ";" + process.env.SystemRoot;
 
 const freshSettings = process.env.XEN_TEST_FRESH_SETTINGS === "1";
-const settingsPath = join(process.env.LOCALAPPDATA, "local.xen.media-downloader", "settings.json");
+const updaterLane = ["Updater", "InstalledFaults"].includes(process.env.XEN_TEST_MISSION021_MODE);
+const productionInstalled = process.env.XEN_TEST_MISSION021B_INSTALLED === "1";
+const productionMigration = process.env.XEN_TEST_MISSION021_MODE === "ProductionMigration";
+const readOnlyProfile = updaterLane || productionMigration;
+const isolatedAppData = productionInstalled ? join(process.env.LOCALAPPDATA, "local.xen.media-downloader")
+  : updaterLane ? join(process.env.LOCALAPPDATA, "local.xen.media-downloader.pilot")
+  : ["013", "014", "015", "016"].includes(mission) ? join(root, "app-data") : null;
+if (productionInstalled) {
+  assert.equal((await lstat(isolatedAppData)).isSymbolicLink(), false);
+  const proof = (await readFile(join(isolatedAppData, ".mission-021b-disposable"), "utf8")).trim();
+  assert.ok(/^[a-f0-9]{32}$/.test(proof) && proof === process.env.XEN_TEST_MISSION021B_PROOF,
+    "Installed testing requires the disposable XEN profile.");
+} else if (isolatedAppData) {
+  await mkdir(isolatedAppData, { recursive: updaterLane });
+  portableEnv.XEN_DEV_APP_DATA_DIR = isolatedAppData;
+}
+const settingsPath = join(isolatedAppData ?? join(process.env.LOCALAPPDATA, "local.xen.media-downloader"), "settings.json");
 const settingsBackup = settingsPath + ".mission-006-recovery";
 
+let installedDebugPort;
 async function launch() {
   const reservation = createServer();
-  await new Promise((ready, reject) => {
-    reservation.once("error", reject);
-    reservation.listen(0, "127.0.0.1", ready);
-  });
-  const port = reservation.address().port;
-  await new Promise((ready) => reservation.close(ready));
+  let port = installedDebugPort;
+  if (!port) {
+    await new Promise((ready, reject) => {
+      reservation.once("error", reject);
+      reservation.listen(0, "127.0.0.1", ready);
+    });
+    port = reservation.address().port;
+    await new Promise((ready) => reservation.close(ready));
+    if (productionInstalled) installedDebugPort = port;
+  }
   const startedAt = performance.now();
   const child = spawn(exe, [], {
     cwd: dirname(exe), stdio: "ignore",
@@ -97,7 +123,7 @@ async function launch() {
       try {
         const targets = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
         target = targets.find((entry) => entry.type === "page" && (
-          entry.title === "XEN Media Downloader" || /^(http:\/\/tauri\.localhost|tauri:\/\/localhost)\//.test(entry.url)
+          ["XEN Media Downloader", "XEN Creator Studio"].includes(entry.title) || /^(http:\/\/tauri\.localhost|tauri:\/\/localhost)\//.test(entry.url)
         ));
       } catch {}
       if (!target) await delay(300);
@@ -162,7 +188,7 @@ const button = (name) => "Array.from(document.querySelectorAll('button')).find(b
 const call = (name, args = {}) => desktop.evaluate("window.__TAURI_INTERNALS__.invoke(" + encoded(name) + ", " + encoded(args) + ")");
 async function waitFor(expression, limit = 50_000, allowError = false) {
   for (const deadline = Date.now() + limit; Date.now() < deadline;) {
-    const result = await desktop.evaluate("({value: (" + expression + "), error:document.querySelector('[role=alert]')?.textContent})");
+    const result = await desktop.evaluate("({value: (" + expression + "), error:Array.from(document.querySelectorAll('[role=alert]')).find(el => el.textContent && !el.closest('[hidden]'))?.textContent})");
     if (result.error && !allowError) throw Error(result.error);
     if (result.value) return result.value;
     await delay(200);
@@ -212,8 +238,15 @@ try {
     restoreSettings = true;
   }
   desktop = await launch();
+  if (process.env.XEN_TEST_MISSION022_LIBRARY === "1") {
+    assert.ok(productionInstalled && freshSettings, "Media Library QA requires disposable installed-mode app data.");
+    await libraryQa({ root, exe, button, call, waitFor, evaluate: script => desktop.evaluate(script), restart: async () => {
+      await desktop.close(true, "library persistence");
+      desktop = await launch();
+    }});
+  } else {
   const initial = await waitFor("document.querySelector('.folder-text span[title]')?.getAttribute('title')");
-  previousFolder = process.env.XEN_TEST_RESTORE_FOLDER || initial;
+  if (!readOnlyProfile) previousFolder = process.env.XEN_TEST_RESTORE_FOLDER || initial;
   if (freshSettings) {
     assert.deepEqual((await call("snapshot")).history, []);
     if (process.env.XEN_TEST_EXPECTED_DEFAULT) {
@@ -221,13 +254,170 @@ try {
     }
     console.log("Fresh settings loaded the Windows Downloads default with empty history.");
   }
-  assert.equal(await call("set_folder", { folder: output }), output);
-  await desktop.evaluate("location.reload()");
-  await waitFor("document.querySelector('.folder-text span')?.getAttribute('title') === " + encoded(output));
+  if (!readOnlyProfile) {
+    assert.equal(await call("set_folder", { folder: output }), output);
+    await desktop.evaluate("location.reload()");
+    await waitFor("document.querySelector('.folder-text span')?.getAttribute('title') === " + encoded(output));
+  }
 
-  if (process.env.XEN_TEST_STUDIO === "1") {
-    assert.ok(freshSettings, "Studio QA needs isolated downloader settings.");
-    const runStudio = process.env.XEN_TEST_COMPOSITION === "1" ? compositionQa : studioQa;
+  if (process.env.XEN_TEST_WINDOWS_FILESYSTEM === "1") {
+    assert.ok(isolatedAppData && freshSettings, "Windows filesystem QA requires fresh isolated settings.");
+    const alternate = join(root, "second download folder");
+    await mkdir(alternate);
+    const results = [];
+    for (let index = 0; index < 24; index++) {
+      const folder = index % 2 === 0 ? alternate : output;
+      try {
+        assert.equal(await call("set_folder", { folder }), folder);
+        assert.equal(JSON.parse(await readFile(settingsPath, "utf8")).folder, folder);
+        results.push({ index, result: "committed" });
+      } catch (error) {
+        results.push({ index, result: String(error) });
+      }
+    }
+    assert.ok(results.every(row => row.result === "committed"), JSON.stringify(results));
+    const shell = join(portableEnv.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    async function withOpenSettings(action) {
+      const program = "$f=[IO.File]::Open($env:XEN_LOCKED_SETTINGS,'Open','Read',7);"
+        + "try{[Console]::WriteLine('ready');[Console]::Out.Flush();[void][Console]::ReadLine()}finally{$f.Dispose()}";
+      const reader = spawn(shell, ["-NoProfile", "-EncodedCommand", Buffer.from(program, "utf16le").toString("base64")], {
+        windowsHide: true, env: { ...portableEnv, XEN_LOCKED_SETTINGS: settingsPath },
+        stdio: ["pipe", "pipe", "inherit"],
+      });
+      const exited = new Promise(resolve => reader.once("exit", resolve));
+      try {
+        const ready = await Promise.race([
+          new Promise(resolve => reader.stdout.once("data", data => resolve(String(data).trim()))),
+          exited, delay(8_000, "timeout", { ref: false }),
+        ]);
+        assert.equal(ready, "ready", "The fixture settings reader failed to start.");
+        const release = () => { if (!reader.stdin.writableEnded) reader.stdin.end("\n"); };
+        await action(release);
+      } finally {
+        if (!reader.stdin.writableEnded) reader.stdin.end("\n");
+        await exited;
+      }
+    }
+    if (process.env.XEN_TEST_SETTINGS_LOCK === "1") {
+      const old = await readFile(settingsPath);
+      await withOpenSettings(async () => {
+        await assert.rejects(call("set_folder", { folder: alternate }), /Replace settings file:.*os error (5|32|33)/i);
+        assert.deepEqual(await readFile(settingsPath), old);
+        assert.equal((await call("snapshot")).folder, output);
+      });
+      await withOpenSettings(async release => {
+        const released = setTimeout(release, 100);
+        try {
+          assert.equal(await call("set_folder", { folder: alternate }), alternate);
+        } finally {
+          clearTimeout(released);
+        }
+      });
+      assert.equal(JSON.parse(await readFile(settingsPath, "utf8")).folder, alternate);
+      assert.equal(await call("set_folder", { folder: output }), output);
+      results.push({ locked: "write rejected without changing stored or in-memory state", transient: "committed after release" });
+    }
+    await writeFile(join(root, "settings-replacement-results.json"), JSON.stringify({
+      pid: desktop.child.pid, fixtureRoot: root, results,
+    }, null, 2));
+    console.log("24 exact application settings replacements committed and matched their written values in " + root);
+  }
+  if (process.env.XEN_TEST_CREATOR_LAYOUT === "1") {
+    assert.ok(freshSettings && isolatedAppData, "Layout checks require an isolated profile.");
+    await desktop.evaluate("document.querySelector('[data-workspace=Studio]').click()");
+    await waitFor("document.querySelector('[data-workspace=Studio]').getAttribute('aria-current') === 'page'");
+    const layout = () => desktop.evaluate(`({
+      width: innerWidth,
+      height: innerHeight,
+      available: screen.availWidth,
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      importHeight: document.querySelector('.studio-empty .primary').getBoundingClientRect().height,
+      importVisible: Boolean(document.querySelector('.studio-empty .primary').offsetWidth),
+      ratio: devicePixelRatio,
+    })`);
+    const normal = await layout();
+    console.log("Ready for native maximize: " + root);
+    await desktop.screenshot(join(root, "studio-normal.png"));
+    await waitFor("innerWidth >= screen.availWidth - 12", 240_000);
+    const maximized = await layout();
+    await desktop.screenshot(join(root, "studio-maximized.png"));
+    await desktop.evaluate("document.body.style.zoom = '125%'");
+    const zoomed = await layout();
+    assert.ok(zoomed.importVisible && zoomed.importHeight >= 40 && zoomed.overflow <= 1);
+    await desktop.screenshot(join(root, "studio-maximized-125-percent-webview.png"));
+    await desktop.evaluate("document.body.style.zoom = ''");
+    await writeFile(join(root, "layout-results.json"), JSON.stringify({ normal, maximized, zoomed }, null, 2));
+  } else if (process.env.XEN_TEST_PROMOTED_SMOKE === "1") {
+    assert.ok(freshSettings && isolatedAppData, "The promoted smoke test uses an isolated fixture.");
+    assert.equal(await analyze(source), "rabbit320");
+    console.log("Promoted launcher loaded Download and analyzed the authorized HTTPS fixture.");
+    await desktop.evaluate("document.querySelector('[data-workspace=Studio]').click()");
+    await waitFor("document.querySelector('[data-workspace=Studio]').getAttribute('aria-current') === 'page'");
+    await waitFor(button("Import video") + "?.disabled === false");
+    assert.equal(await desktop.evaluate("document.querySelector('.shell-footer').textContent.includes('0.1.13')"), true);
+    console.log("Promoted 0.1.13 launcher loaded Studio with Import video enabled.");
+  } else if (process.env.XEN_TEST_STUDIO === "1") {
+    assert.ok(freshSettings || readOnlyProfile, "Studio QA needs isolated downloader settings.");
+    const runStudio = {
+      Sequence: sequenceQa,
+      Export: sequenceExportQa,
+      Appearance: appearanceQa,
+      Updater: updaterQa,
+      InstalledFaults: installedFaultsQa,
+      InstalledSmoke: async (ctx) => {
+        const control = process.env.XEN_TEST_MISSION021B_PREVIEW_CONTROL === "1";
+        assert.ok(productionInstalled || (control && freshSettings && isolatedAppData));
+        if (!control) {
+          console.log("Awaiting native Help > Check for Updates.");
+          await waitFor("document.activeElement?.id === 'settings-updates-heading' && document.body.textContent.includes('A production update service is not configured')", 150_000);
+          await desktop.screenshot(join(root, "installed-native-updates.png"));
+        }
+        await desktop.evaluate("document.querySelector('[data-workspace=Studio]').click()");
+        await waitFor(button("Import video") + "?.disabled === false");
+        await desktop.evaluate(button("Import video") + ".click()");
+        const media = join(project, ".toolchain", "mission-018", "candidate", "mission-016-qa-1795451911256", "Audio.mkv");
+        await announceDialog(ctx, "Import video", media);
+        await waitFor("document.querySelector('video')?.readyState >= 2 && " + button("Play") + "?.disabled === false", 150_000, true);
+        const playback = () => desktop.evaluate("({ time: document.querySelector('video').currentTime, muted: document.querySelector('video').muted, paused: document.querySelector('video').paused, error: document.querySelector('video').error?.code ?? null, ready: document.querySelector('video').readyState })");
+        const initial = await playback();
+        await desktop.evaluate(button("Play") + ".click()");
+        let unmuted = await waitFor("document.querySelector('video')?.currentTime > 0.35 && !document.querySelector('video')?.muted", 13_000, true).then(() => true, () => false);
+        const audioOn = await playback();
+        let audioMuted, retried;
+        if (!unmuted) {
+          await desktop.evaluate(button("Mute") + ".click()");
+          await waitFor("document.querySelector('video')?.currentTime > 0.35", 13_000, true);
+          audioMuted = await playback();
+          await desktop.evaluate(button("Unmute") + ".click()");
+          unmuted = await waitFor("document.querySelector('video')?.currentTime > " + (audioMuted.time + 0.35), 13_000, true).then(() => true, () => false);
+          retried = await playback();
+        }
+        await writeFile(join(root, "installed-playback.json"), JSON.stringify({unmuted,initial,audioOn,audioMuted,retried},null,2));
+        assert.ok(unmuted, "Preview stalled with audio enabled in the current Windows audio environment.");
+        console.log(control ? "Control preview advanced with audio enabled." : "Installed preview advanced with audio enabled. Native Help opened the honest production Updates screen.");
+      },
+      ProductionMigration: async ({ call, current, root }) => {
+        assert.ok(productionInstalled);
+        const before = JSON.parse(await readFile(settingsPath, "utf8"));
+        const now = await call("snapshot");
+        assert.deepEqual(now.history, before.history.map(item => ({size:null, ...item})));
+        assert.equal(now.folder, before.folder);
+        assert.match((await call("studio_snapshot")).workerDiagnostic, /AppContainer enabled/);
+        const updates = await call("update_status");
+        assert.equal(updates.installed, "0.1.19");
+        assert.equal(updates.enabled, false);
+        assert.equal(updates.channel, "Local release");
+        assert.equal(updates.notes, null);
+        assert.equal(updates.staged, false);
+        assert.equal(updates.available, null);
+        await assert.rejects(call("update_check"), /unavailable|not configured/i);
+        await assert.rejects(call("update_install"), /unavailable|not configured/i);
+        await current().screenshot(join(root, "production-installed-migration.png"));
+        console.log("Copied owner settings and " + now.history.length + " history entries survived installed startup. AppContainer required and production updates disabled.");
+      },
+      Legacy: legacyProjectQa,
+      Composition: compositionQa,
+    }[process.env.XEN_TEST_MISSION021_MODE ?? process.env.XEN_TEST_MISSION020_MODE ?? process.env.XEN_TEST_MISSION019_MODE] ?? (process.env.XEN_TEST_COMPOSITION === "1" ? compositionQa : studioQa);
     await runStudio({
       root, output, exe, project, source, portableEnv, launch, button, call, waitFor, updateInput,
       evaluate: expression => desktop.evaluate(expression),
@@ -331,6 +521,17 @@ try {
   assert.equal((await call("snapshot")).history[0].id, entry.id);
   assert.equal((await call("snapshot")).folder, output);
   console.log("Process restart loaded the saved destination and verified history.");
+  if (productionInstalled) {
+    const before = (await call("snapshot")).history;
+    await analyze(source);
+    await desktop.evaluate(button("Download video") + ".click()");
+    await waitFor(button("Cancel") + "?.disabled === false", 5000);
+    await desktop.evaluate(button("Cancel") + ".click()");
+    await waitFor("document.body.innerText.includes('Download cancelled.') || Boolean(document.querySelector('.job[data-phase=Cancelled]'))", 25_000, true);
+    assert.deepEqual((await call("snapshot")).history, before);
+    assert.ok(!(await readdir(output)).some(name => name.startsWith(".xen-job-")));
+    console.log("Installed Download exposed active progress, cancelled, cleared staging, and preserved history.");
+  }
   if (process.env.XEN_TEST_MISSION006 === "1") {
     assert.ok(freshSettings, "Mission 006 QA needs isolated app settings.");
     await mission006({
@@ -574,7 +775,7 @@ try {
     const ready = Date.now() + 15000;
     while (!(await readdir(output)).some(name => name.startsWith(".xen-job-"))) {
       if (Date.now() >= ready) throw Error("Expected an active staging directory before shutdown.");
-      const error = await desktop.evaluate("document.querySelector('[role=alert]')?.textContent");
+      const error = await desktop.evaluate("document.querySelector('main[aria-labelledby=download-heading] [role=alert]')?.textContent");
       if (error) throw Error(error);
       await delay(50);
     }
@@ -608,6 +809,7 @@ try {
         console.log((reveal ? "Show in folder" : "Open file") + " failed: " + error.message);
       }
     }
+  }
   }
   }
 } finally {

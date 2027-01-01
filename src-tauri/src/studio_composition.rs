@@ -16,7 +16,7 @@ pub(crate) enum DisplayMode {
     Center,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Card {
     pub name: String,
@@ -29,7 +29,7 @@ impl Card {
     pub fn valid_duration(duration_ms: u32) -> bool {
         (100..=30_000).contains(&duration_ms)
     }
-    fn frames(&self) -> i64 {
+    pub(in crate::studio) fn frames(&self) -> i64 {
         (i64::from(self.duration_ms) * FPS + 500) / 1000
     }
 }
@@ -211,10 +211,39 @@ pub(crate) struct Segment {
 fn microseconds(frames: i64) -> i64 {
     (frames * 1_000_000 + FPS / 2) / FPS
 }
-fn video_frames(trim: Trim) -> i64 {
+pub(in crate::studio) fn video_frames(trim: Trim) -> i64 {
     ((trim.end_us - trim.start_us) * FPS + 500_000)
         .div_euclid(1_000_000)
         .max(1)
+}
+
+pub(super) fn append_card_input(args: &mut Vec<String>, image: &Image) {
+    args.extend(strings(&[
+        "-framerate",
+        "30",
+        "-f",
+        "image2",
+        "-pattern_type",
+        "none",
+    ]));
+    args.extend(still_input(&image.normalized, "image2"));
+}
+
+pub(super) fn card_filter(
+    mode: DisplayMode,
+    canvas: (u32, u32),
+    dimensions: (u32, u32),
+    frames: i64,
+) -> String {
+    let (canvas_w, canvas_h) = canvas;
+    let (width, height) = dimensions;
+    let repeat = frames - 1;
+    let geometry = match mode {
+        DisplayMode::Fit => format!("scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2"),
+        DisplayMode::Fill => format!("scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=increase,crop={canvas_w}:{canvas_h}"),
+        DisplayMode::Center => format!("crop=min(iw\\,{canvas_w}):min(ih\\,{canvas_h}),pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2"),
+    };
+    format!("loop=loop={repeat}:size=1:start=0,setpts=N/(30*TB),format=rgba,{geometry},scale={width}:{height},setsar=1,format=yuv420p")
 }
 
 impl Composition {
@@ -289,24 +318,10 @@ impl Composition {
             let Some((image, card)) = card else {
                 continue;
             };
-            args.extend(strings(&[
-                "-framerate",
-                "30",
-                "-f",
-                "image2",
-                "-pattern_type",
-                "none",
-            ]));
-            args.extend(still_input(&image.normalized, "image2"));
-            // Center works at the original display scale before the preview is reduced.
-            let geometry = match card.mode {
-                DisplayMode::Fit => format!("scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2"),
-                DisplayMode::Fill => format!("scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=increase,crop={canvas_w}:{canvas_h}"),
-                DisplayMode::Center => format!("crop=min(iw\\,{canvas_w}):min(ih\\,{canvas_h}),pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2"),
-            };
+            append_card_input(args, image);
             let count = card.frames();
-            let repeat = count - 1;
-            graph.push_str(&format!(";[{input}:v]loop=loop={repeat}:size=1:start=0,setpts=N/(30*TB),format=rgba,{geometry},scale={width}:{height},setsar=1,format=yuv420p[v{input}]"));
+            let filter = card_filter(card.mode, (canvas_w, canvas_h), (width, height), count);
+            graph.push_str(&format!(";[{input}:v]{filter}[v{input}]"));
             labels.push_str(&format!("[v{input}]"));
             if audio.is_some() {
                 graph.push_str(&format!(
@@ -330,7 +345,7 @@ pub(crate) struct Preview {
     pub id: Uuid,
     pub path: PathBuf,
     pub segments: Vec<Segment>,
-    _dir: TempDir,
+    pub(super) _dir: TempDir,
 }
 
 pub(in crate::studio) fn preview(

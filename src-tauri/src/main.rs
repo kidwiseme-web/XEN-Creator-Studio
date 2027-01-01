@@ -2,16 +2,19 @@
 
 mod engine;
 mod network;
+mod guardian;
+mod identity;
 mod process;
 mod queue_store;
 mod studio;
+mod capabilities;
 mod studio_menu;
 
 use engine::{Media, Mode, Progress, Tools};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::Write,
+    io::{self, Write},
     os::windows::fs::MetadataExt,
     path::{Component, Path, PathBuf, Prefix},
     sync::{
@@ -63,6 +66,8 @@ struct Settings {
     queue: Vec<queue_store::Job>,
     #[serde(default)]
     recovery: Option<queue_store::Recovery>,
+    #[serde(default)]
+    cookies: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -156,16 +161,22 @@ impl AppState {
             .settings_file
             .parent()
             .ok_or("Could not find the app data folder.")?;
-        let write = || -> Result<(), Box<dyn std::error::Error>> {
-            fs::create_dir_all(parent)?;
-            let mut file = tempfile::NamedTempFile::new_in(parent)?;
-            serde_json::to_writer(&mut file, settings)?;
-            file.flush()?;
-            file.as_file().sync_all()?;
-            file.persist(&self.settings_file)?;
-            Ok(())
-        };
-        write().map_err(|e| format!("Could not save local settings. {e}"))
+        fn save_error(action: &str, error: impl std::fmt::Display) -> String {
+            format!("Could not save local settings. {action}: {error}")
+        }
+        fs::create_dir_all(parent).map_err(|error| save_error("Open app-data directory", error))?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)
+            .map_err(|error| save_error("Create temporary settings file", error))?;
+        serde_json::to_writer(&mut file, settings)
+            .map_err(|error| save_error("Write temporary settings file", error))?;
+        file.flush()
+            .and_then(|_| file.as_file().sync_all())
+            .map_err(|error| save_error("Flush temporary settings file", error))?;
+        #[cfg(test)]
+        queue_store::intent_write_checkpoint(settings);
+        let temporary = file.into_temp_path();
+        retry_metadata_replace(|| engine::atomic_move(&temporary, &self.settings_file, true))
+            .map_err(|error| save_error("Replace settings file", error))
     }
 
     fn folder(&self) -> Result<PathBuf, String> {
@@ -179,6 +190,72 @@ impl AppState {
             .unwrap_or(&self.default_folder)
             .clone())
     }
+
+    fn cookies(&self) -> Option<PathBuf> {
+        self.settings
+            .lock()
+            .ok()
+            .and_then(|settings| settings.cookies.clone())
+    }
+}
+
+/// Retry a same-directory metadata replacement if a Windows handle briefly blocks it.
+fn retry_metadata_replace(mut replace: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+    };
+
+    for delay in [10, 20, 40, 80, 160] {
+        match replace() {
+            Err(error)
+                if error.raw_os_error().is_some_and(|code| {
+                    matches!(
+                        code as u32,
+                        ERROR_ACCESS_DENIED | ERROR_LOCK_VIOLATION | ERROR_SHARING_VIOLATION
+                    )
+                }) =>
+            {
+                std::thread::sleep(Duration::from_millis(delay))
+            }
+            result => return result,
+        }
+    }
+    replace()
+}
+
+#[cfg(test)]
+#[test]
+fn metadata_replacement_retries_a_real_open_target() {
+    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("next.json");
+    let destination = directory.path().join("settings.json");
+    fs::write(&source, b"new").unwrap();
+    fs::write(&destination, b"old").unwrap();
+    let mut reader = Some(
+        OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&destination)
+            .unwrap(),
+    );
+    let mut attempts = 0;
+    retry_metadata_replace(|| {
+        attempts += 1;
+        let result = engine::atomic_move(&source, &destination, true);
+        if attempts == 1 {
+            assert!(result.is_err());
+            assert_eq!(fs::read(&destination).unwrap(), b"old");
+            drop(reader.take());
+        }
+        result
+    })
+    .unwrap();
+    assert_eq!(attempts, 2);
+    assert_eq!(fs::read(&destination).unwrap(), b"new");
+    assert!(!source.exists());
 }
 
 #[tauri::command]
@@ -231,16 +308,61 @@ fn set_folder(folder: PathBuf, state: State<AppState>) -> Result<PathBuf, String
 }
 
 #[tauri::command]
+fn cookies_file(state: State<AppState>) -> Result<Option<PathBuf>, String> {
+    Ok(state.cookies())
+}
+
+fn validate_cookies_file(path: &Path) -> Result<PathBuf, String> {
+    if !is_normal_windows_path(path) || !path.is_file() {
+        return Err("Choose an existing cookies text file.".into());
+    }
+    let metadata = fs::metadata(path).map_err(|_| "The cookies file could not be read.")?;
+    if metadata.len() == 0 || metadata.len() > 512 * 1024 {
+        return Err("The cookies file must be between 1 byte and 512 KB.".into());
+    }
+    let bytes = fs::read(path).map_err(|_| "The cookies file could not be read.")?;
+    if !bytes.contains(&b'\t') {
+        return Err(
+            "This does not look like a Netscape cookies.txt file. Export cookies as a .txt file and try again."
+                .into(),
+        );
+    }
+    Ok(dunce::simplified(path).to_path_buf())
+}
+
+#[tauri::command]
+fn set_cookies_file(path: Option<PathBuf>, state: State<AppState>) -> Result<Option<PathBuf>, String> {
+    let next = match path {
+        Some(path) => Some(validate_cookies_file(&path)?),
+        None => None,
+    };
+    let mut settings = state
+        .settings
+        .lock()
+        .map_err(|_| "Local settings are unavailable.")?;
+    let mut updated = settings.clone();
+    updated.cookies = next.clone();
+    state.save(&updated)?;
+    *settings = updated;
+    Ok(next)
+}
+
+#[tauri::command]
 async fn analyze(
     url: String,
     operation_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Media, String> {
     engine::validate_url(&url)?;
+    let cookies = state.cookies();
     let (worker, operation) = state.begin_operation(operation_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _worker = worker;
-        engine::analyze(&Tools::detect()?, &url, &operation.cancelled)
+        engine::analyze(
+            &Tools::detect()?.with_cookies(cookies),
+            &url,
+            &operation.cancelled,
+        )
     })
     .await
     .map_err(|e| format!("Could not analyze the link. {e}"))?
@@ -252,10 +374,15 @@ async fn preview_playlist(
     operation_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<engine::Playlist, String> {
+    let cookies = state.cookies();
     let (worker, operation) = state.begin_operation(operation_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _worker = worker;
-        engine::preview_playlist(&Tools::detect()?, &url, &operation.cancelled)
+        engine::preview_playlist(
+            &Tools::detect()?.with_cookies(cookies),
+            &url,
+            &operation.cancelled,
+        )
     })
     .await
     .map_err(|error| format!("Could not preview the playlist. {error}"))?
@@ -285,11 +412,14 @@ async fn download(
         .unwrap_or_else(Uuid::new_v4);
     let (worker, operation) = state.begin_operation(operation_id)?;
 
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _worker = worker;
         let state = app.state::<AppState>();
+        queue_store::ensure_ready(&state)?;
+        let cookies = state.cookies();
         let result = (|| {
             engine::download_tracked(
-                &Tools::detect()?,
+                &Tools::detect()?.with_cookies(cookies),
                 &url,
                 mode,
                 height,
@@ -298,28 +428,24 @@ async fn download(
                 |update| {
                     let _ = progress.send(update);
                 },
-                &queue_store::stage_prefix(id),
-                |path| queue_store::record_stage(&state, id, path),
+                |directory| queue_store::create_stage(&state, id, directory),
                 |path, verified| queue_store::record_publish(&state, id, path, verified),
             )
         })();
-        if result.is_err() {
-            queue_store::forget_failed(&state, id);
-        }
-        (worker, operation, result)
+        let result = result.map(|verified| Entry::from_verified(id, &verified));
+        let warning = queue_store::settle_download(&state, id, result.as_ref().ok().cloned());
+        result
+            .map(|entry| Completed {
+                entry,
+                warning: warning.clone(),
+            })
+            .map_err(|error| match warning {
+                Some(warning) => format!("{error} {warning}"),
+                None => error,
+            })
     })
-    .await;
-    let (_worker, _operation, verified) =
-        result.map_err(|e| format!("The download stopped unexpectedly. {e}"))?;
-    let verified = verified?;
-    let entry = Entry::from_verified(id, &verified);
-    let mut settings = state
-        .settings
-        .lock()
-        .map_err(|_| "Local settings are unavailable.")?;
-    queue_store::finish(&mut settings, entry.clone());
-    let warning = state.save(&settings).err();
-    Ok(Completed { entry, warning })
+    .await
+    .map_err(|e| format!("The download stopped unexpectedly. {e}"))?
 }
 
 #[tauri::command]
@@ -386,6 +512,401 @@ fn read_clipboard() -> Result<String, String> {
     })();
     unsafe { CloseClipboard() };
     result
+}
+
+#[tauri::command]
+fn write_clipboard(text: String) -> Result<(), String> {
+    use windows_sys::Win32::{
+        Foundation::GlobalFree,
+        System::{
+            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+            Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
+        },
+    };
+    const UNICODE_TEXT: u32 = 13;
+    const MAX_CHARS: usize = 32 * 1024;
+    if text.is_empty() || text.chars().count() > MAX_CHARS {
+        return Err("The caption is empty or too long to copy.".into());
+    }
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * 2;
+    if unsafe { OpenClipboard(std::ptr::null_mut()) } == 0 {
+        return Err("The clipboard is busy. Try again.".into());
+    }
+    let result = (|| {
+        if unsafe { EmptyClipboard() } == 0 {
+            return Err("Could not clear the clipboard.".into());
+        }
+        let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes) };
+        if handle.is_null() {
+            return Err("Could not prepare the clipboard text.".into());
+        }
+        let pointer = unsafe { GlobalLock(handle) }.cast::<u16>();
+        if pointer.is_null() {
+            unsafe { GlobalFree(handle) };
+            return Err("Could not write the clipboard text.".into());
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), pointer, wide.len());
+            GlobalUnlock(handle);
+        }
+        if unsafe { SetClipboardData(UNICODE_TEXT, handle) }.is_null() {
+            unsafe { GlobalFree(handle) };
+            return Err("Could not copy the text.".into());
+        }
+        Ok(())
+    })();
+    unsafe { CloseClipboard() };
+    result
+}
+
+pub(crate) const POST_PAGES: [(&str, &str); 8] = [
+    ("youtube", "https://studio.youtube.com/"),
+    ("tiktok", "https://www.tiktok.com/tiktokstudio/upload"),
+    ("instagram", "https://www.instagram.com/"),
+    ("facebook", "https://www.facebook.com/reels/create"),
+    ("threads", "https://www.threads.com/"),
+    ("x", "https://x.com/compose/post"),
+    ("snapchat", "https://my.snapchat.com/"),
+    ("linkedin", "https://www.linkedin.com/feed/?shareActive=true"),
+];
+
+pub(crate) const POST_HOSTS: [(&str, &[&str]); 8] = [
+    ("youtube", &["studio.youtube.com", "www.youtube.com", "youtube.com", "m.youtube.com"]),
+    ("tiktok", &["www.tiktok.com", "tiktok.com"]),
+    ("instagram", &["www.instagram.com", "instagram.com"]),
+    ("facebook", &["www.facebook.com", "facebook.com", "m.facebook.com"]),
+    ("threads", &["www.threads.com", "threads.com", "www.threads.net", "threads.net"]),
+    ("x", &["x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"]),
+    ("snapchat", &["my.snapchat.com", "web.snapchat.com", "www.snapchat.com", "snapchat.com"]),
+    ("linkedin", &["www.linkedin.com", "linkedin.com"]),
+];
+
+pub(crate) fn post_page_url(platform: &str) -> Result<&'static str, String> {
+    POST_PAGES
+        .iter()
+        .find(|(id, _)| *id == platform)
+        .map(|(_, url)| *url)
+        .ok_or_else(|| "Choose a supported platform.".into())
+}
+
+fn post_segment_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '@'))
+}
+
+fn post_alias_ok(value: &str) -> bool {
+    let mut chars = value.chars();
+    matches!(chars.next(), Some(ch) if ch.is_ascii_alphanumeric())
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+}
+
+fn post_handle_path(segments: &[&str], reserved: &[&str]) -> bool {
+    let Some(first) = segments.first() else {
+        return false;
+    };
+    let Some(handle) = first.strip_prefix('@') else {
+        return false;
+    };
+    post_alias_ok(handle) && !reserved.contains(&handle.to_ascii_lowercase().as_str())
+}
+
+fn post_first_not_reserved(segments: &[&str], reserved: &[&str]) -> bool {
+    let Some(first) = segments.first() else {
+        return false;
+    };
+    let lower = first.to_ascii_lowercase();
+    post_alias_ok(first) && !reserved.contains(&lower.as_str())
+}
+
+const FACEBOOK_RESERVED: &[&str] = &[
+    "l.php", "sharer", "sharer.php", "dialog", "login", "login.php", "logout.php", "r.php",
+    "away.php", "redirect", "home.php", "plugins", "connect", "oauth", "settings",
+    "notifications", "messages", "bookmarks", "search", "hashtag", "share", "tr", "help",
+    "policies", "privacy", "terms", "groups", "events", "marketplace", "watch", "gaming",
+    "fundraisers", "ads", "business", "legal", "about", "photo.php", "story.php",
+    "permalink.php", "reel", "reels", "videos", "video", "stories", "story", "photos",
+    "photo", "people",
+];
+const INSTAGRAM_RESERVED: &[&str] = &[
+    "accounts", "direct", "explore", "reels", "reel", "stories", "story", "p", "tv", "share",
+    "sharearticle", "about", "developer", "legal", "session", "oauth", "challenge", "web",
+    "api", "graphql", "emails", "press", "blog", "help", "privacy", "terms", "directory",
+    "locations", "tags", "nametag", "camera", "create",
+];
+const X_RESERVED: &[&str] = &[
+    "home", "explore", "notifications", "messages", "i", "settings", "search", "share",
+    "intent", "login", "logout", "signup", "tos", "privacy", "account", "compose", "jobs",
+    "hashtag", "about", "download", "help", "terms", "communities", "lists", "bookmarks",
+];
+const THREADS_RESERVED: &[&str] = &[
+    "search", "login", "settings", "notifications", "messages", "intents", "share", "about",
+    "privacy", "terms", "help", "activity", "insights",
+];
+
+/// Checks that the URL path is a page, channel, profile or upload path for the platform.
+/// Redirect, share, login and dialog paths are not allowed.
+fn post_path_allowed(platform: &str, host: &str, path: &str) -> bool {
+    let Some(rest) = path.strip_prefix('/') else {
+        return false;
+    };
+    let trimmed = rest.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return matches!(
+            (platform, host),
+            ("youtube", "studio.youtube.com")
+                | ("snapchat", "my.snapchat.com" | "web.snapchat.com")
+        );
+    }
+    if trimmed.contains("//")
+        || trimmed.contains('\\')
+        || trimmed.contains('%')
+        || trimmed.contains("..")
+    {
+        return false;
+    }
+    let segments: Vec<&str> = trimmed.split('/').collect();
+    if segments.iter().any(|segment| !post_segment_ok(segment)) {
+        return false;
+    }
+    match platform {
+        "youtube" => match segments[0] {
+            "channel" => {
+                segments.iter().skip(1).all(|segment| post_segment_ok(segment))
+                    && segments.get(1).is_some_and(|id| {
+                        id.starts_with("UC")
+                            && id.len() >= 10
+                            && id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+                    })
+            }
+            "c" | "user" => segments.get(1).is_some_and(|name| post_alias_ok(name)),
+            first => post_handle_path(&segments, &[])
+                || (first.starts_with('@') && segments.get(1).is_none()),
+        },
+        "tiktok" => {
+            post_handle_path(&segments, &[])
+                || segments[0] == "tiktokstudio"
+        }
+        "instagram" => post_first_not_reserved(&segments, INSTAGRAM_RESERVED),
+        "facebook" => {
+            let first = segments[0].to_ascii_lowercase();
+            if first == "profile.php" {
+                return segments.len() == 1;
+            }
+            if first == "pages" {
+                return segments.len() >= 3
+                    && segments.last().is_some_and(|value| {
+                        value.chars().all(|ch| ch.is_ascii_digit()) && !value.is_empty()
+                    });
+            }
+            post_first_not_reserved(&segments, FACEBOOK_RESERVED) && !first.ends_with(".php")
+        }
+        "threads" => post_handle_path(&segments, THREADS_RESERVED),
+        "x" => {
+            segments.len() == 2 && segments[0] == "compose" && segments[1] == "post"
+                || post_first_not_reserved(&segments, X_RESERVED)
+        }
+        "snapchat" => {
+            post_handle_path(&segments, &[])
+                || (segments.len() == 2 && segments[0] == "add" && post_alias_ok(segments[1]))
+        }
+        "linkedin" => {
+            (segments.len() == 1 && segments[0] == "feed")
+                || (matches!(segments[0], "company" | "in" | "school" | "showcase")
+                    && segments.len() >= 2
+                    && segments[1..].iter().all(|segment| post_segment_ok(segment)))
+        }
+        _ => false,
+    }
+}
+
+/// Returns the default page for a platform, or the user's own page/channel link
+/// after checking the host and the path. Redirect links, query strings and
+/// fragments are removed so the link cannot send the browser to another site.
+pub(crate) fn post_destination_url(platform: &str, custom: Option<&str>) -> Result<String, String> {
+    let default = post_page_url(platform)?;
+    let Some(input) = custom.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(default.into());
+    };
+    if input.len() > 2048 || input.chars().any(char::is_control) {
+        return Err("Enter a valid page or channel link.".into());
+    }
+    let mut url = url::Url::parse(input)
+        .map_err(|_| "Enter a complete page or channel link that starts with https://.")?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some_and(|port| port != 443)
+    {
+        return Err("Use an https link from the platform's own website.".into());
+    }
+    let host = url
+        .host_str()
+        .ok_or("Enter a complete page or channel link that starts with https://.")?
+        .to_ascii_lowercase();
+    let hosts = POST_HOSTS
+        .iter()
+        .find(|(id, _)| *id == platform)
+        .map(|(_, hosts)| *hosts)
+        .ok_or("Choose a supported platform.")?;
+    if !hosts.contains(&host.as_str()) {
+        return Err("This link is not from that platform. Use a link from the platform's own website.".into());
+    }
+    let path = url.path().to_string();
+    if !post_path_allowed(platform, &host, &path) {
+        return Err("This link is not a page, channel or upload link for this platform. Remove redirect, login or share links.".into());
+    }
+    // Facebook numeric Pages use profile.php?id=<digits>. Only that one numeric id may be present.
+    let bad_link = "This link is not a page, channel or upload link for this platform. Remove redirect, login or share links.";
+    let profile_page = platform == "facebook" && path.trim_end_matches('/') == "/profile.php";
+    let profile_id = if profile_page {
+        let mut id = None;
+        for (name, value) in url.query_pairs() {
+            if name != "id"
+                || id.is_some()
+                || value.is_empty()
+                || !value.chars().all(|ch| ch.is_ascii_digit())
+            {
+                return Err(bad_link.into());
+            }
+            id = Some(value.into_owned());
+        }
+        id
+    } else {
+        None
+    };
+    if profile_page && profile_id.is_none() {
+        return Err(bad_link.into());
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    if let Some(id) = profile_id {
+        url.set_query(Some(&format!("id={id}")));
+    }
+    Ok(url.to_string())
+}
+
+#[tauri::command]
+async fn post_open_page(
+    platform: String,
+    url: Option<String>,
+    app: AppHandle,
+) -> Result<String, String> {
+    let target = post_destination_url(&platform, url.as_deref())?;
+    app.opener()
+        .open_url(target.clone(), None::<&str>)
+        .map_err(|e| format!("Windows could not open the browser. {e}"))?;
+    Ok(target)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FacebookCookieStatus {
+    state: &'static str,
+    detail: String,
+    user_id: Option<String>,
+    expires_at: Option<u64>,
+}
+
+/// Offline check of a Netscape cookies.txt file for a Facebook login.
+pub(crate) fn facebook_cookie_status(path: Option<&Path>) -> FacebookCookieStatus {
+    let status = |state, detail: String, user_id, expires_at| FacebookCookieStatus {
+        state,
+        detail,
+        user_id,
+        expires_at,
+    };
+    let Some(path) = path else {
+        return status(
+            "missing",
+            "No cookies file is selected. Choose a cookies.txt file in Settings, then check again."
+                .into(),
+            None,
+            None,
+        );
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return status(
+            "unreadable",
+            "The cookies file could not be read. Choose the cookies file again in Settings.".into(),
+            None,
+            None,
+        );
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut user: Option<String> = None;
+    let mut xs_alive: Option<u64> = None;
+    let mut xs_expired: Option<u64> = None;
+    for line in text.lines() {
+        let line = line.strip_prefix("#HttpOnly_").unwrap_or(line);
+        if line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split('\t');
+        let domain = parts.next().unwrap_or("");
+        let _subdomains = parts.next();
+        let _path = parts.next();
+        let _secure = parts.next();
+        let expiry = parts
+            .next()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        let name = parts.next().unwrap_or("");
+        let value = parts.next().unwrap_or("");
+        let domain = domain.trim_start_matches('.').to_ascii_lowercase();
+        if !(domain == "facebook.com" || domain.ends_with(".facebook.com")) {
+            continue;
+        }
+        if name == "c_user" && !value.is_empty() {
+            user = Some(value.to_string());
+        } else if name == "xs" && !value.is_empty() {
+            if expiry > 0 && expiry <= now {
+                xs_expired = Some(expiry);
+            } else {
+                xs_alive = Some(expiry);
+            }
+        }
+    }
+    match (user, xs_alive, xs_expired) {
+        (None, _, _) => status(
+            "signedOut",
+            "The cookies file has no Facebook login. Export fresh cookies while signed in to Facebook."
+                .into(),
+            None,
+            None,
+        ),
+        (Some(_), None, Some(_expired_at)) => status(
+            "expired",
+            "The Facebook sign-in in the cookies file has expired. Export fresh cookies and choose them in Settings."
+                .into(),
+            None,
+            None,
+        ),
+        (Some(user), alive, _) => {
+            let detail = match alive {
+                Some(expiry) if expiry > 0 => format!(
+                    "The cookies file has a Facebook login for user ID {user}. The sign-in cookie is valid for about {} more day(s).",
+                    (expiry.saturating_sub(now)) / 86400
+                ),
+                _ => format!(
+                    "The cookies file has a Facebook login for user ID {user}. The sign-in cookie has no expiry date."
+                ),
+            };
+            status("ok", detail, Some(user), alive.filter(|value| *value > 0))
+        }
+    }
+}
+
+#[tauri::command]
+fn post_facebook_cookie_status(state: State<AppState>) -> Result<FacebookCookieStatus, String> {
+    Ok(facebook_cookie_status(state.cookies().as_deref()))
 }
 
 #[tauri::command]
@@ -477,8 +998,13 @@ fn load_settings(path: &Path) -> (Settings, Option<String>) {
     }
 }
 
+mod updates;
+
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(feature = "release-pilot")]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
@@ -488,7 +1014,22 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let settings_file = app.path().app_local_data_dir()?.join("settings.json");
+            let root = app.path().app_local_data_dir()?;
+            #[cfg(all(debug_assertions, feature = "studio-appcontainer"))]
+            let root = match std::env::var_os("XEN_DEV_APP_DATA_DIR") {
+                Some(path) => {
+                    let path = PathBuf::from(path);
+                    if !is_normal_windows_path(&path) || !studio::ordinary_dir(&path) {
+                        return Err(
+                            "XEN_DEV_APP_DATA_DIR must be an existing ordinary local directory"
+                                .into(),
+                        );
+                    }
+                    dunce::canonicalize(path)?
+                }
+                None => root,
+            };
+            let settings_file = root.join("settings.json");
             let default_folder = app.path().download_dir()?;
             let (mut settings, load_warning) = load_settings(&settings_file);
             let (recovered, recovery_warning) = queue_store::recover(&mut settings);
@@ -508,8 +1049,10 @@ fn main() {
                 }
             }
             app.manage(state);
-            let root = app.path().app_local_data_dir()?;
+            app.manage(identity::Identity::new(root.clone()));
+            app.manage(updates::Updates::default());
             app.manage(studio::Studio::new(&root));
+            app.manage(studio::library::Library::new(&root));
             studio_menu::install(app.handle())?;
             Ok(())
         })
@@ -537,6 +1080,7 @@ fn main() {
             }
             state.shutdown.store(true, Ordering::SeqCst);
             studio.cancel();
+            window.state::<studio::library::Library>().cancel();
             if let Ok(active) = state.active.lock() {
                 if let Some(cancel) = active.as_ref() {
                     cancel.cancelled.store(true, Ordering::Release);
@@ -556,7 +1100,15 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            capabilities::xen_capabilities,
             snapshot,
+            guardian::guardian_worker_snapshot,
+            identity::identity_snapshot,
+            identity::identity_action,
+            updates::update_status,
+            updates::update_check,
+            updates::update_download,
+            updates::update_install,
             save_queue,
             set_folder,
             analyze,
@@ -565,12 +1117,134 @@ fn main() {
             cancel_download,
             clear_history,
             read_clipboard,
+            write_clipboard,
+            cookies_file,
+            set_cookies_file,
+            post_facebook_cookie_status,
+            post_open_page,
             open_download,
             studio::studio_snapshot,
             studio::studio_draft_dirty,
             studio::studio_new,
+            studio::templates::studio_templates,
+            studio::custom_templates::studio_custom_templates,
+            studio::custom_templates::studio_save_as_template,
+            studio::custom_templates::studio_instantiate_custom,
+            studio::custom_templates::studio_duplicate_template,
+            studio::custom_templates::studio_template_file,
+            studio::templates::studio_new_from_template,
+            studio::templates::studio_template_variance,
             studio::studio_import,
+            studio::studio_add_clips,
+            studio::studio_add_library_clips,
+            studio::studio_add_download,
+            studio::thumbnail::thumbnail_video_frame,
+            studio::thumbnail::thumbnail_import_image,
+            studio::thumbnail::thumbnail_pick_image,
+            studio::thumbnail::thumbnail_pick_video,
+            studio::thumbnail::studio_thumbnail_frame,
+            studio::thumbnail::thumbnail_save_overlay,
+            studio::package::post_pick_video,
+            studio::package::post_check_video,
+            studio::clipfinder::studio_clip_export,
+            studio::textedit::studio_transcript_cut,
+            studio::textedit::studio_pause_cut,
+            studio::library::library_catalog,
+            studio::library::library_scan,
+            studio::library::library_cancel,
+            studio::library::library_edit,
+            studio::library::library_collection,
+            studio::library::library_import_files,
+            studio::library::library_remove,
+            studio::library::library_relink,
+            studio::library::library_tag_selected,
+            studio::library::library_clear_thumbnails,
+            studio::library::library_preview,
+            studio::library::library_analyze,
+            studio::library::library_duplicates,
+            studio::library::library_clear_preview,
+            studio::studio_edit_sequence,
+            studio::studio_timeline_history,
+            studio::studio_prepare_preview,
+            studio::audio::studio_audio_pick,
+            studio::audio::studio_audio_edit,
+            studio::audio::studio_audio_waveform,
+            studio::captions::studio_caption_edit,
+            studio::captions::studio_caption_style,
+            studio::captions::studio_title_edit,
+            studio::logo::studio_logo_pick,
+            studio::logo::studio_logo_edit,
+            studio::redact::studio_redaction_edit,
+            studio::captions::studio_caption_file,
+            studio::studio_set_production_format,
+            studio::transitions::studio_transition_edit,
+            #[cfg(all(
+                feature = "studio-appcontainer",
+                any(debug_assertions, feature = "installed")
+            ))]
+            studio::transcription::studio_transcription_status,
+            #[cfg(all(
+                feature = "studio-appcontainer",
+                any(debug_assertions, feature = "installed")
+            ))]
+            studio::transcription::studio_transcription_install,
+            #[cfg(all(
+                feature = "studio-appcontainer",
+                any(debug_assertions, feature = "installed")
+            ))]
+            studio::transcription::studio_transcribe_file,
+            #[cfg(all(
+                feature = "studio-appcontainer",
+                any(debug_assertions, feature = "installed")
+            ))]
+            studio::transcription::studio_transcribe_production,
+            #[cfg(all(
+                feature = "studio-appcontainer",
+                any(debug_assertions, feature = "installed")
+            ))]
+            studio::transcription::studio_transcription_place,
+            #[cfg(all(
+                feature = "studio-appcontainer",
+                any(debug_assertions, feature = "installed")
+            ))]
+            studio::voice::studio_voice_status,
+            #[cfg(all(
+                feature = "studio-appcontainer",
+                any(debug_assertions, feature = "installed")
+            ))]
+            studio::voice::studio_voice_install,
+            #[cfg(all(
+                feature = "studio-appcontainer",
+                any(debug_assertions, feature = "installed")
+            ))]
+            studio::voice::studio_voice_remove,
+            #[cfg(all(
+                feature = "studio-appcontainer",
+                any(debug_assertions, feature = "installed")
+            ))]
+            studio::voice::studio_voice_generate,
+            #[cfg(all(
+                feature = "studio-appcontainer",
+                any(debug_assertions, feature = "installed")
+            ))]
+            studio::voice::studio_voice_register,
+            #[cfg(all(
+                feature = "studio-appcontainer",
+                any(debug_assertions, feature = "installed")
+            ))]
+            studio::voice::studio_voice_save,
             studio::studio_open,
+            studio::studio_open_recent,
+            studio::studio_duplicate,
+            studio::portability::studio_package_export,
+            studio::portability::studio_package_import,
+            studio::history::studio_history_list,
+            studio::history::studio_history_checkpoint,
+            studio::history::studio_history_restore,
+            studio::catalog::studio_catalog,
+            studio::catalog::studio_catalog_edit,
+            studio::catalog::studio_catalog_forget,
+            studio::catalog::studio_artifact_show,
             studio::studio_save,
             studio::studio_trim,
             studio::studio_step,
@@ -589,6 +1263,187 @@ fn main() {
 #[cfg(test)]
 mod path_tests {
     use super::*;
+
+    #[test]
+    fn post_destinations_only_allow_the_platform_own_https_sites() {
+        assert_eq!(
+            post_destination_url("facebook", None).unwrap(),
+            "https://www.facebook.com/reels/create"
+        );
+        assert_eq!(
+            post_destination_url("facebook", Some("https://www.facebook.com/MyPage/reels/create"))
+                .unwrap(),
+            "https://www.facebook.com/MyPage/reels/create"
+        );
+        assert_eq!(
+            post_destination_url("youtube", Some("https://studio.youtube.com/channel/UC1234567890/videos/upload"))
+                .unwrap(),
+            "https://studio.youtube.com/channel/UC1234567890/videos/upload"
+        );
+        for bad in [
+            "http://www.facebook.com/page",
+            "javascript:alert(1)",
+            "https://www.facebook.com.evil.example/page",
+            "https://evil.example/?www.facebook.com",
+            "https://user:pass@www.facebook.com/page",
+            "https://www.facebook.com:8443/page",
+            "https://business.facebook.com/latest/home",
+            "https://accounts.snapchat.com/accounts/login",
+        ] {
+            assert!(post_destination_url("facebook", Some(bad)).is_err(), "{bad}");
+        }
+        assert!(post_destination_url("facebook", Some("https://www.youtube.com/@page")).is_err());
+        assert!(post_destination_url("unknown", None).is_err());
+    }
+
+    #[test]
+    fn post_destinations_allow_page_and_channel_links() {
+        for (platform, url) in [
+            ("facebook", "https://www.facebook.com/MyPage"),
+            ("facebook", "https://m.facebook.com/MyPage/reels/create"),
+            ("facebook", "https://www.facebook.com/profile.php?id=100012345678"),
+            ("facebook", "https://www.facebook.com/pages/My-Page/123456789"),
+            ("youtube", "https://www.youtube.com/@MyChannel"),
+            ("youtube", "https://studio.youtube.com/channel/UC1234567890"),
+            ("tiktok", "https://www.tiktok.com/@mychannel"),
+            ("tiktok", "https://www.tiktok.com/tiktokstudio/upload"),
+            ("instagram", "https://www.instagram.com/my.channel"),
+            ("threads", "https://www.threads.com/@mychannel"),
+            ("x", "https://x.com/mychannel"),
+            ("x", "https://twitter.com/mychannel"),
+            ("snapchat", "https://www.snapchat.com/@mychannel"),
+            ("linkedin", "https://www.linkedin.com/company/my-company"),
+            ("linkedin", "https://www.linkedin.com/in/name"),
+            ("linkedin", "https://www.linkedin.com/feed/"),
+        ] {
+            assert!(post_destination_url(platform, Some(url)).is_ok(), "{platform} {url}");
+        }
+        assert_eq!(
+            post_destination_url("facebook", Some("https://www.facebook.com/profile.php?id=100012345678"))
+                .unwrap(),
+            "https://www.facebook.com/profile.php?id=100012345678"
+        );
+    }
+
+    #[test]
+    fn post_destinations_strip_queries_and_reject_redirect_links() {
+        // Query strings and fragments are removed so a page link cannot redirect elsewhere.
+        assert_eq!(
+            post_destination_url("facebook", Some("https://www.facebook.com/MyPage?next=https://evil.example/#x"))
+                .unwrap(),
+            "https://www.facebook.com/MyPage"
+        );
+        assert_eq!(
+            post_destination_url("youtube", Some("https://www.youtube.com/@MyChannel?si=abc"))
+                .unwrap(),
+            "https://www.youtube.com/@MyChannel"
+        );
+        assert_eq!(
+            post_destination_url("linkedin", Some("https://www.linkedin.com/company/name/?trk=abc"))
+                .unwrap(),
+            "https://www.linkedin.com/company/name/"
+        );
+        for (platform, bad) in [
+            ("facebook", "https://www.facebook.com/l.php?u=https://evil.example"),
+            ("facebook", "https://www.facebook.com/l.php"),
+            ("facebook", "https://www.facebook.com/sharer/sharer.php?u=https://evil.example"),
+            ("facebook", "https://www.facebook.com/sharer.php?u=https://evil.example"),
+            ("facebook", "https://www.facebook.com/dialog/share?app_id=1&href=https://evil.example"),
+            ("facebook", "https://www.facebook.com/login.php?next=https://evil.example"),
+            ("facebook", "https://www.facebook.com/logout.php?next=https://evil.example"),
+            ("facebook", "https://www.facebook.com/r.php?u=https://evil.example"),
+            ("facebook", "https://www.facebook.com/away.php?to=https://evil.example"),
+            ("facebook", "https://www.facebook.com/redirect?url=https://evil.example"),
+            ("facebook", "https://www.facebook.com/MyPage/..%2f..%2fl.php"),
+            ("facebook", "https://www.facebook.com/%6c.php?u=https://evil.example"),
+            ("facebook", "https://www.facebook.com//evil.example"),
+            ("facebook", "https://www.facebook.com/profile.php?next=https://evil.example"),
+            ("facebook", "https://www.facebook.com/profile.php?id=1&next=https://evil.example"),
+            ("facebook", "https://www.facebook.com/profile.php?id=../evil"),
+            ("facebook", "https://www.facebook.com/MyPage.php?next=x"),
+            ("facebook", "https://www.facebook.com/photo.php?fbid=1"),
+            ("youtube", "https://www.youtube.com/redirect?q=https://evil.example"),
+            ("youtube", "https://www.youtube.com/attribution_link?u=https://evil.example"),
+            ("youtube", "https://studio.youtube.com/channel/UC123"),
+            ("youtube", "https://www.youtube.com/playlist?list=PL1"),
+            ("tiktok", "https://www.tiktok.com/link/v2?url=https://evil.example"),
+            ("tiktok", "https://www.tiktok.com/foryou"),
+            ("instagram", "https://www.instagram.com/share/_abc?url=https://evil.example"),
+            ("instagram", "https://www.instagram.com/accounts/login/?next=https://evil.example"),
+            ("instagram", "https://www.instagram.com/direct/inbox/"),
+            ("threads", "https://www.threads.com/login?next=https://evil.example"),
+            ("threads", "https://www.threads.com/intents/post?url=https://evil.example"),
+            ("x", "https://x.com/intent/post?text=https://evil.example"),
+            ("x", "https://twitter.com/intent/tweet?url=https://evil.example"),
+            ("x", "https://x.com/i/flow/login?next=https://evil.example"),
+            ("x", "https://x.com/share?url=https://evil.example"),
+            ("snapchat", "https://accounts.snapchat.com/login"),
+            ("snapchat", "https://www.snapchat.com/discover"),
+            ("linkedin", "https://www.linkedin.com/redir/redirect?url=https://evil.example"),
+            ("linkedin", "https://www.linkedin.com/feed/update/urn:li:activity:1"),
+            ("linkedin", "https://www.linkedin.com/shareArticle?url=https://evil.example"),
+        ] {
+            assert!(post_destination_url(platform, Some(bad)).is_err(), "{platform} {bad}");
+        }
+    }
+
+    #[test]
+    fn facebook_cookie_status_reads_login_and_expiry() {
+        let directory = tempfile::tempdir().unwrap();
+        let future = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 86400;
+        let good = directory.path().join("good.txt");
+        fs::write(
+            &good,
+            format!("# Netscape HTTP Cookie File\n#HttpOnly_.facebook.com\tTRUE\t/\tTRUE\t{future}\tc_user\t10001\n#HttpOnly_.facebook.com\tTRUE\t/\tTRUE\t{future}\txs\tabc\n"),
+        )
+        .unwrap();
+        let ok = facebook_cookie_status(Some(&good));
+        assert_eq!(ok.state, "ok");
+        assert_eq!(ok.user_id.as_deref(), Some("10001"));
+        let expired = directory.path().join("expired.txt");
+        fs::write(
+            &expired,
+            "# Netscape HTTP Cookie File\n.facebook.com\tTRUE\t/\tTRUE\t1000\tc_user\t10001\n#HttpOnly_.facebook.com\tTRUE\t/\tTRUE\t1000\txs\tabc\n",
+        )
+        .unwrap();
+        assert_eq!(facebook_cookie_status(Some(&expired)).state, "expired");
+        let signed_out = directory.path().join("out.txt");
+        fs::write(&signed_out, "# Netscape HTTP Cookie File\n.facebook.com\tTRUE\t/\tTRUE\t0\tdatr\tabc\n").unwrap();
+        assert_eq!(facebook_cookie_status(Some(&signed_out)).state, "signedOut");
+        assert_eq!(facebook_cookie_status(None).state, "missing");
+        assert_eq!(
+            facebook_cookie_status(Some(&directory.path().join("none.txt"))).state,
+            "unreadable"
+        );
+    }
+
+    #[test]
+    fn cookies_file_must_be_a_small_netscape_text_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let good = directory.path().join("cookies.txt");
+        fs::write(&good, "# Netscape HTTP Cookie File\n.facebook.com\tTRUE\t/\tTRUE\t0\tc_user\t1\n").unwrap();
+        assert_eq!(validate_cookies_file(&good).unwrap(), dunce::simplified(&good));
+        let bad = directory.path().join("bad.txt");
+        fs::write(&bad, "not a cookies file").unwrap();
+        assert!(validate_cookies_file(&bad).is_err());
+        let empty = directory.path().join("empty.txt");
+        fs::write(&empty, "").unwrap();
+        assert!(validate_cookies_file(&empty).is_err());
+        assert!(validate_cookies_file(&directory.path().join("missing.txt")).is_err());
+    }
+
+    #[test]
+    fn post_pages_are_fixed_https_links_for_supported_platforms() {
+        for (id, url) in POST_PAGES {
+            assert_eq!(post_page_url(id).unwrap(), url);
+            let parsed = url::Url::parse(url).unwrap();
+            assert_eq!(parsed.scheme(), "https", "{id}");
+            assert!(parsed.host_str().is_some_and(|host| host.ends_with(".com")), "{id}");
+        }
+        assert!(post_page_url("https://evil.example/").is_err());
+        assert!(post_page_url("").is_err());
+        assert_eq!(POST_PAGES.len(), 8);
+    }
 
     #[test]
     fn output_paths_allow_windows_drive_and_share_paths() {

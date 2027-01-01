@@ -14,10 +14,13 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
+#[cfg(test)]
 use tempfile::TempDir;
 use url::Url;
 use uuid::Uuid;
-use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+use windows_sys::Win32::Storage::FileSystem::{
+    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+};
 
 const LOCAL_MEDIA_FORMATS: &str =
     "mov,matroska,webm,avi,ogg,mpegts,mpeg,mpegvideo,asf,flv,live_flv,mp3,wav,flac,aac,ac3,aiff";
@@ -29,9 +32,17 @@ pub(crate) struct Tools {
     pub root: PathBuf,
     #[cfg(test)]
     allow_fixture: bool,
+    pub cookies: Option<PathBuf>,
 }
 
 impl Tools {
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Result<Self, String> {
+        let mut tools = Self::detect()?;
+        tools.allow_fixture = true;
+        Ok(tools)
+    }
+
     pub fn detect() -> Result<Self, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let sibling = exe
@@ -43,7 +54,7 @@ impl Tools {
             .join("tools");
         let required = ["yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe", "deno.exe"];
         let mut locations = vec![sibling];
-        if cfg!(debug_assertions) {
+        if cfg!(debug_assertions) && !cfg!(feature = "installed") {
             locations.push(source);
         }
         let root = locations.into_iter()
@@ -55,7 +66,13 @@ impl Tools {
             root,
             #[cfg(test)]
             allow_fixture: false,
+            cookies: None,
         })
+    }
+
+    pub(crate) fn with_cookies(mut self, cookies: Option<PathBuf>) -> Self {
+        self.cookies = cookies;
+        self
     }
 
     fn gateway(&self, url: &Url) -> Result<Option<Gateway>, String> {
@@ -101,6 +118,12 @@ impl Tools {
             "--ffmpeg-location",
         ]);
         args.push(self.root.to_string_lossy().into_owned());
+        if let Some(cookies) = &self.cookies {
+            args.extend([
+                "--cookies".into(),
+                cookies.to_string_lossy().into_owned(),
+            ]);
+        }
         if let Some(gateway) = gateway {
             args.extend(["--proxy".into(), gateway.proxy_url()]);
             args.extend([
@@ -456,13 +479,16 @@ pub(crate) fn download(
         directory,
         cancel,
         notify,
-        ".xen-",
-        |_| Ok(()),
+        |directory| {
+            TempDir::with_prefix_in(".xen-", directory).map_err(|error| {
+                storage_error("Could not create temporary download storage.", error)
+            })
+        },
         |_, _| Ok(()),
     )
 }
 
-pub(crate) fn download_tracked(
+pub(crate) fn download_tracked<S: AsRef<Path>>(
     tools: &Tools,
     input: &str,
     mode: Mode,
@@ -470,8 +496,7 @@ pub(crate) fn download_tracked(
     directory: &Path,
     cancel: &AtomicBool,
     notify: impl Fn(Progress),
-    staging_prefix: &str,
-    track_stage: impl FnOnce(&Path) -> Result<(), String>,
+    create_stage: impl FnOnce(&Path) -> Result<S, String>,
     before_publish: impl FnOnce(&Path, &Verified) -> Result<(), String>,
 ) -> Result<Verified, String> {
     let url = validate_url(input)?;
@@ -490,13 +515,8 @@ pub(crate) fn download_tracked(
         Some(_) => return Err("Choose a listed resolution.".into()),
         None => String::new(),
     };
-    let staging = TempDir::with_prefix_in(staging_prefix, &directory).map_err(|e| {
-        storage_error(
-            "Could not create a temporary download in the selected folder.",
-            e,
-        )
-    })?;
-    track_stage(staging.path())?;
+    let staging = create_stage(&directory)?;
+    let staging_path = staging.as_ref();
     let mut args = tools.arguments(gateway.as_ref());
     args.extend(strings(&[
         "--newline", "--progress", "--progress-delta", "0.25", "--no-simulate", "--windows-filenames",
@@ -506,7 +526,7 @@ pub(crate) fn download_tracked(
         "--output",
     ]));
     args.push("media.%(ext)s".into());
-    args.extend(["--paths".into(), staging.path().display().to_string()]);
+    args.extend(["--paths".into(), staging_path.display().to_string()]);
     args.push("--format".into());
     let protocol = if gateway.is_some() {
         "[protocol~='^(https|m3u8_native|http_dash_segments)$']"
@@ -543,6 +563,10 @@ pub(crate) fn download_tracked(
     args.push("--".into());
     args.push(url.to_string());
     let mut completion = None;
+    #[cfg(test)]
+    let transferring = crate::queue_store::tests::tool_checkpoint("during-download");
+    #[cfg(test)]
+    crate::queue_store::tests::checkpoint("before-worker", 0);
     run(
         &tools.root.join("yt-dlp.exe"),
         &args,
@@ -560,6 +584,10 @@ pub(crate) fn download_tracked(
             } else if let Some(data) = line.strip_prefix("XEN|") {
                 let mut fields = data.split('|');
                 let downloaded = fields.next().and_then(|s| s.parse().ok());
+                #[cfg(test)]
+                if downloaded.is_some_and(|bytes| bytes > 0) {
+                    crate::queue_store::tests::transferred_bytes();
+                }
                 let total = fields.next().and_then(|s| s.parse().ok());
                 let estimate = fields.next().and_then(|s| s.parse().ok());
                 let speed = fields.next().and_then(|s| s.parse().ok());
@@ -579,15 +607,20 @@ pub(crate) fn download_tracked(
         },
     )
     .map_err(|error| network_error(error, gateway.as_ref()))?;
+    #[cfg(test)]
+    {
+        drop(transferring);
+        crate::queue_store::tests::checkpoint("worker-exited", 0);
+    }
     let (title, expected_duration) =
         completion.ok_or("The download did not produce a completed file.")?;
     notify(stage("Verifying"));
-    let staging_metadata = fs::symlink_metadata(staging.path())
+    let staging_metadata = fs::symlink_metadata(staging_path)
         .map_err(|e| format!("Could not inspect temporary download storage. {e}"))?;
     if !staging_metadata.is_dir() || staging_metadata.file_attributes() & 0x400 != 0 {
         return Err("The temporary download path changed. No completed file was saved.".into());
     }
-    let mut files = fs::read_dir(staging.path())
+    let mut files = fs::read_dir(staging_path)
         .map_err(|e| format!("Could not read download output. {e}"))?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
@@ -612,7 +645,11 @@ pub(crate) fn download_tracked(
     if !safe_media_extension(&file) {
         return Err("The download returned an unsupported media file type.".into());
     }
+    #[cfg(test)]
+    let verifying = crate::queue_store::tests::tool_checkpoint("during-verification");
     let duration = verify(tools, &file, metadata.len(), mode, cancel)?;
+    #[cfg(test)]
+    drop(verifying);
     if expected_duration.is_some_and(|expected| is_shorter_than_source(duration, expected)) {
         return Err(
             "The downloaded media is shorter than the source. No completed file was saved.".into(),
@@ -631,7 +668,14 @@ pub(crate) fn download_tracked(
         size: metadata.len(),
     };
     before_publish(&file, &verified)?;
+    #[cfg(test)]
+    crate::queue_store::tests::checkpoint("before-publication", 0);
+    if cancel.load(Ordering::Acquire) {
+        return Err(CANCELLED.into());
+    }
     move_without_replacing(&file, &verified.path)?;
+    #[cfg(test)]
+    crate::queue_store::tests::checkpoint("published", 0);
     Ok(verified)
 }
 
@@ -753,17 +797,25 @@ fn storage_error(context: &str, error: std::io::Error) -> String {
 }
 
 pub(crate) fn move_without_replacing(from: &Path, to: &Path) -> Result<(), String> {
+    atomic_move(from, to, false)
+        .map_err(|error| storage_error("Could not save the verified download.", error))
+}
+
+pub(crate) fn atomic_move(from: &Path, to: &Path, replace: bool) -> std::io::Result<()> {
     let wide = |name: &Path| {
         name.as_os_str()
             .encode_wide()
             .chain([0])
             .collect::<Vec<u16>>()
     };
-    if unsafe { MoveFileW(wide(from).as_ptr(), wide(to).as_ptr()) } == 0 {
-        return Err(storage_error(
-            "Could not save the verified download.",
-            std::io::Error::last_os_error(),
-        ));
+    let flags = MOVEFILE_WRITE_THROUGH
+        | if replace {
+            MOVEFILE_REPLACE_EXISTING
+        } else {
+            0
+        };
+    if unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), flags) } == 0 {
+        return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }
@@ -821,15 +873,23 @@ pub(crate) fn tool_error(tool: &str, detail: &str, status: ExitStatus) -> String
     } else if lower.contains("429") || lower.contains("rate-limit") || lower.contains("rate limit")
     {
         "The site is limiting requests. Wait and try again later."
+    } else if lower.contains("cookies file") || lower.contains("cookie file")
+        || lower.contains("netscape format")
+    {
+        "The cookies file could not be read. Choose a valid cookies.txt file in Settings, or remove it."
     } else if lower.contains("drm")
         || lower.contains("sign in")
         || lower.contains("private video")
         || lower.contains("authentication is required")
+        || lower.contains("requires authentication")
+        || lower.contains("age-restricted")
+        || lower.contains("cookies-from-browser")
+        || lower.contains("--cookies")
         || lower.contains("login required")
         || lower.contains("redirected to the login page")
         || lower.contains("log in to access")
     {
-        "The source restricts access to this media. Try a public, unrestricted link."
+        "The source restricts access to this media. Try a public, unrestricted link. Sign-in-only or age-restricted posts are not supported."
     } else if lower.contains("fragment")
         && (lower.contains("not found") || lower.contains("unavailable"))
     {
@@ -879,7 +939,15 @@ mod tests {
         );
         assert_eq!(
             tool_error("yt-dlp", "Redirected to the login page.", failed),
-            "The source restricts access to this media. Try a public, unrestricted link."
+            "The source restricts access to this media. Try a public, unrestricted link. Sign-in-only or age-restricted posts are not supported."
+        );
+        assert_eq!(
+            tool_error(
+                "yt-dlp",
+                "ERROR: [facebook] 123: This video is age-restricted and requires authentication. Use --cookies-from-browser or --cookies for the authentication.",
+                failed
+            ),
+            "The source restricts access to this media. Try a public, unrestricted link. Sign-in-only or age-restricted posts are not supported."
         );
     }
 
@@ -1116,6 +1184,7 @@ mod tests {
         let missing_merger_tools = Tools {
             root: missing_merger.path().to_owned(),
             allow_fixture: true,
+            cookies: None,
         };
         let merge_error = download(
             &missing_merger_tools,

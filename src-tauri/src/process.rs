@@ -1,3 +1,4 @@
+use crate::guardian::{Outcome, WorkerObservation};
 use std::{
     ffi::c_void,
     io::{BufRead, BufReader, Read},
@@ -12,7 +13,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE},
     System::JobObjects::{
-        CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        CreateJobObjectW, JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     },
 };
@@ -48,6 +49,20 @@ impl Job {
         }
         Ok(job)
     }
+
+    fn peak_commit_bytes(&self) -> Option<u64> {
+        let mut information = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.0,
+                JobObjectExtendedLimitInformation,
+                (&mut information as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
+                std::mem::size_of_val(&information) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(information.PeakJobMemoryUsed as u64)
+    }
 }
 
 impl Drop for Job {
@@ -66,7 +81,7 @@ pub(crate) fn run(
     run_with(exe, args, cancelled, timeout, line_handler, None)
 }
 
-#[cfg(all(debug_assertions, feature = "studio-appcontainer"))]
+#[cfg(feature = "studio-appcontainer")]
 pub(crate) struct Isolation<'a> {
     pub sid: windows_sys::Win32::Security::PSID,
     pub scratch: &'a Path,
@@ -79,12 +94,12 @@ pub(crate) fn run_with(
     cancelled: &AtomicBool,
     timeout: Option<Duration>,
     mut line_handler: impl FnMut(&str),
-    #[cfg(all(debug_assertions, feature = "studio-appcontainer"))] mut isolation: Option<
-        Isolation<'_>,
-    >,
-    #[cfg(not(all(debug_assertions, feature = "studio-appcontainer")))] _isolation: Option<()>,
+    #[cfg(feature = "studio-appcontainer")] mut isolation: Option<Isolation<'_>>,
+    #[cfg(not(feature = "studio-appcontainer"))] _isolation: Option<()>,
 ) -> Result<(), String> {
+    let mut observation = WorkerObservation::start(exe);
     if cancelled.load(Ordering::Acquire) {
+        observation.outcome = Outcome::Cancelled;
         return Err(CANCELLED.into());
     }
     #[cfg(test)]
@@ -101,7 +116,7 @@ pub(crate) fn run_with(
         .as_ref()
         .map(|route| route.scratch.as_path())
         .or(scratch_root);
-    #[cfg(all(debug_assertions, feature = "studio-appcontainer"))]
+    #[cfg(feature = "studio-appcontainer")]
     let scratch_root = isolation.as_ref().map(|plan| plan.scratch).or(scratch_root);
     let scratch = match scratch_root {
         Some(root) => temporary.tempdir_in(root),
@@ -115,11 +130,11 @@ pub(crate) fn run_with(
     let sid: Option<windows_sys::Win32::Security::PSID> = None;
     #[cfg(test)]
     let sid = crate::studio::isolation_qa::sid().or(sid);
-    #[cfg(all(debug_assertions, feature = "studio-appcontainer"))]
+    #[cfg(feature = "studio-appcontainer")]
     let sid = isolation.as_ref().map(|plan| plan.sid).or(sid);
     let (child, stdout, stderr) = windows::spawn(exe, args, &cwd, job.0, sid)
         .map_err(|e| format!("Could not start {label} inside the Windows process job. {e}"))?;
-    #[cfg(all(debug_assertions, feature = "studio-appcontainer"))]
+    #[cfg(feature = "studio-appcontainer")]
     if let Some(plan) = isolation.as_mut() {
         if let Err(error) = (plan.launched)(child.id()) {
             drop(job);
@@ -129,9 +144,11 @@ pub(crate) fn run_with(
     }
     #[cfg(test)]
     {
+        crate::queue_store::tests::observe_tool(child.id());
         crate::studio::recovery_qa::after_tool_spawn(child.id())?;
         crate::studio::isolation_qa::record_pid(child.id());
     }
+    observation.outcome = Outcome::Interrupted;
     let (sender, receiver) = mpsc::sync_channel::<String>(16);
     let output = thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -161,8 +178,10 @@ pub(crate) fn run_with(
         let mut last = Vec::new();
         let mut line = Vec::new();
         let mut found_error = false;
+        let mut memory_failed = false;
         for byte in BufReader::new(stderr).bytes().map_while(Result::ok) {
             if byte == b'\n' {
+                memory_failed |= media_memory_error(&line);
                 if line.starts_with(b"ERROR:") || (!found_error && !line.is_empty()) {
                     found_error |= line.starts_with(b"ERROR:");
                     std::mem::swap(&mut last, &mut line);
@@ -172,18 +191,22 @@ pub(crate) fn run_with(
                 line.push(byte);
             }
         }
-        if line.starts_with(b"ERROR:") || (!found_error && !line.is_empty()) {
+        memory_failed |= media_memory_error(&line);
+        let detail = if line.starts_with(b"ERROR:") || (!found_error && !line.is_empty()) {
             line
         } else {
             last
-        }
+        };
+        (detail, memory_failed)
     });
     let start = Instant::now();
     let result = loop {
         if cancelled.load(Ordering::Acquire) {
+            observation.outcome = Outcome::Cancelled;
             break Err(CANCELLED.to_string());
         }
         if timeout.is_some_and(|limit| start.elapsed() >= limit) {
+            observation.outcome = Outcome::TimedOut;
             break Err(format!(
                 "{label} timed out. Check your connection and retry."
             ));
@@ -198,9 +221,13 @@ pub(crate) fn run_with(
                     thread::sleep(POLL);
                 }
             }
-            Err(error) => break Err(format!("Could not check {label} status. {error}")),
+            Err(error) => {
+                observation.outcome = Outcome::StatusUnavailable;
+                break Err(format!("Could not check {label} status. {error}"));
+            }
         }
     };
+    observation.peak_job_commit_bytes = job.peak_commit_bytes();
     drop(job);
     child.wait();
     if result.is_ok() {
@@ -209,17 +236,31 @@ pub(crate) fn run_with(
         }
     }
     drop(receiver);
+    if result.is_ok() {
+        observation.outcome = Outcome::OutputFailed;
+    }
     let output = output.join().map_err(|_| "Could not read tool output.")?;
-    let errors = errors
+    let (errors, memory_failed) = errors
         .join()
         .map_err(|_| "Could not read tool diagnostics.")?;
     let status = result?;
     output.map_err(|e| format!("Could not read {label} output. {e}"))?;
     if status.success() && (label != "ffprobe" || errors.is_empty()) {
+        observation.outcome = Outcome::Completed;
         return Ok(());
     }
+    if label == "ffmpeg" && memory_failed {
+        observation.outcome = Outcome::ResourceLimit;
+        return Err("Media processing reached a memory limit. Close other heavy tasks or reduce the export resolution, then retry.".into());
+    }
+    observation.outcome = Outcome::ExitFailed;
     let detail = String::from_utf8_lossy(&errors);
     Err(super::engine::tool_error(&label, detail.trim(), status))
+}
+
+fn media_memory_error(line: &[u8]) -> bool {
+    let message = String::from_utf8_lossy(line);
+    message.contains("Exhausted frame queue capacity") || message.contains("Cannot allocate memory")
 }
 
 #[cfg(test)]
@@ -275,6 +316,32 @@ mod tests {
     fn nested_child() {
         println!("CHILD={}", std::process::id());
         thread::sleep(Duration::from_secs(30));
+    }
+
+    #[test]
+    fn guardian_observes_the_existing_deadline_without_reporting_contents() {
+        let deadline = Duration::from_millis(350);
+        let before = crate::guardian::guardian_worker_snapshot()
+            .unwrap()
+            .latest_id();
+        let mut scratch = None;
+        let result = run(
+            &std::env::current_exe().unwrap(),
+            &fixture("nested_parent"),
+            &AtomicBool::new(false),
+            Some(deadline),
+            |line| {
+                if let Some(path) = line.strip_prefix("SCRATCH=") {
+                    scratch = Some(PathBuf::from(path));
+                }
+            },
+        );
+        assert!(result.unwrap_err().contains("timed out"));
+        if let Some(path) = scratch {
+            assert!(!path.exists());
+        }
+        let snapshot = crate::guardian::guardian_worker_snapshot().unwrap();
+        assert!(snapshot.contains_outcome_after(before, Outcome::TimedOut));
     }
 
     #[test]

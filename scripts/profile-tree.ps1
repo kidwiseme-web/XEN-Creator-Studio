@@ -54,7 +54,8 @@ while ($true) {
                     $process = Get-Process -Id $processId -ErrorAction Stop
                     try {
                         @{ pid = $process.Id; name = $process.ProcessName; cpu = $process.TotalProcessorTime.TotalMilliseconds;
-                           ws = $process.WorkingSet64; private = $process.PrivateMemorySize64 }
+                           ws = $process.WorkingSet64; private = $process.PrivateMemorySize64;
+                           studioWorker = $process.Path -match '[\\/]studio-worker-v1[\\/]' }
                     } finally { $process.Dispose() }
                 } catch [Microsoft.PowerShell.Commands.ProcessCommandException] {}
                 catch [InvalidOperationException] {}

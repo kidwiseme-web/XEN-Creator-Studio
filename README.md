@@ -72,6 +72,7 @@ Mission 007 evaluated Studio against the 0.1.4 downloader and preserved a separa
 - [Architecture and product requirements](docs/xen-studio/MASTER_ARCHITECTURE.md)
 - [Desktop design](docs/xen-studio/UX_DESIGN_SYSTEM.md) and [accessibility criteria](docs/xen-studio/ACCESSIBILITY_REQUIREMENTS.md)
 - [Repository evaluation](docs/xen-studio/OPEN_SOURCE_EVALUATION.md) and [optional AI](docs/xen-studio/AI_ENGINE_RESEARCH.md)
+- [How to export a cookies.txt file](docs/COOKIES.md)
 - [Surface Pro X tests](docs/xen-studio/PROOF_OF_CONCEPT_RESULTS.md) and [threat model](docs/xen-studio/SECURITY_THREAT_MODEL.md)
 - [Publishing research](docs/xen-studio/PUBLISHING_RESEARCH.md) and [implementation roadmap](docs/xen-studio/IMPLEMENTATION_ROADMAP.md)
 
@@ -93,3 +94,32 @@ Save or Save As stores a local .xenproj. On reopen, locate each original through
 ## Studio recovery and shortcuts in 0.1.7
 
 Use Ctrl+Shift+S from Studio to open the native Save As dialog. The visible Save As button and File menu command remain available. If an interrupted export needs attention, Studio leaves a local recovery notice. Retry is manual. The original committed .xenproj remains usable when an interrupted save never reached replacement. See the [QA report](docs/QA_REPORT.md) for recovery boundaries and the reproducible ARM64 fixture commands.
+
+
+## XEN Creator Studio 0.1.16 development candidate
+
+The branded ARM64 development archive contains the existing Download workspace and adds ordered multi-clip MP4 export in Studio. Enable the existing AppContainer development opt-in before using sequences. Import clips, select and trim each, arrange the order, and export to a new name. In Settings, choose Light, Dark, or Auto. The 0.1.13 root launcher continues to be the active installation. [Development package and replay](docs/RELEASE_READINESS.md) · [Help and notices](docs/engineering/XEN_LEGAL_AND_PRODUCT_DRAFTS.md)
+
+## Windows installer and update pilot
+
+XEN Creator Studio uses a per-user ARM64 NSIS installer. The local development updater has a distinct identity and package-signing key. See [installation, migration and recovery](docs/engineering/XEN_WINDOWS_INSTALLATION_UPDATES.md) and the [master requirements](docs/engineering/XEN_MASTER_PRODUCT_REQUIREMENTS.md).
+
+## Mission 021B
+
+The local ARM64 release candidate is XEN Creator Studio 0.1.19. Normal installed launch uses the signed-off Desktop shortcut after activation. See the [Windows lifecycle runbook](docs/engineering/XEN_WINDOWS_INSTALLATION_UPDATES.md) for the active build, hashes, backup, and qualification.
+
+### Using the installed Studio
+
+Open **XEN Creator Studio** from the primary Desktop shortcut after activation. In **Studio**, import one or more videos, select a clip, set the trim boundaries, and choose **Apply trim**. Use **Move earlier** or **Move later** to arrange the sequence. **Save project** creates a .xenproj file. **Export MP4** renders a verified output to a new destination. Choose **Light**, **Dark**, or **Auto (Windows)** in Settings. The native **Help → Check for Updates** command opens the local release status.
+
+## Mission 021C
+
+The current local release is 0.1.19. Open XEN Creator Studio from the primary Desktop shortcut. [Activation and recovery record](docs/engineering/XEN_WINDOWS_INSTALLATION_UPDATES.md) · [Preview audio limitation](docs/engineering/XEN_PLAYBACK_INVESTIGATION.md)
+
+## Projects and production templates
+
+Projects lists previously opened and saved Studio projects. Change a catalog display name or use Favorites to organize it. Duplicate or restore a checkpoint to create a separate editable file. Studio still uses the native Open, Save and Relink dialogs.
+
+The six production templates create actual clip plans and preset output format, caption style and mix levels. Add authorized Library or local media. Trim clips to the target plan or explicitly accept the existing timing.
+
+Verified Studio MP4 exports appear under Exported artifacts. Save a portable package for a project with linked videos and inline settings. Use a linked .xenproj when separate audio, logos or image cards are needed. [Project and package documentation](docs/engineering/XEN_MISSION_026B_ARCHITECTURE.md)

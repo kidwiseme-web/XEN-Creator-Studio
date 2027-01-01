@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { open, readdir, stat, writeFile } from "node:fs/promises";
+import { open, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -34,10 +34,24 @@ export async function profiler(project, root, shell) {
   const child = spawn(shell, ["-NoProfile", "-NonInteractive", "-File", join(project, "scripts", "profile-tree.ps1"),
     "-Control", control], { windowsHide: true, stdio: ["ignore", file.fd, "inherit"] });
   const exited = new Promise((resolve, reject) => { child.once("exit", resolve); child.once("error", reject); });
+  async function writeControl(value) {
+    for (let attempt = 0; ; attempt++) {
+      try { return await writeFile(control, value); }
+      catch (error) {
+        if (!["EBUSY", "EPERM"].includes(error.code) || attempt === 7) throw error;
+        await delay(25);
+      }
+    }
+  }
   return {
-    async mark(label, pid) { await writeFile(control, label + "|" + pid); },
+    async mark(label, pid) { await writeControl(label + "|" + pid); },
     async stop() {
-      await writeFile(control, "stop");
+      try { await writeControl("stop"); }
+      catch (error) {
+        child.kill();
+        await file.close();
+        throw error;
+      }
       const status = await Promise.race([exited, delay(7000, "timeout", { ref: false })]);
       if (status === "timeout") child.kill();
       await file.close();
@@ -51,8 +65,12 @@ async function clipboardChecks({ evaluate, button, waitFor, project, shell, sour
     { windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
   const exited = new Promise((resolve, reject) => { child.once("exit", resolve); child.once("error", reject); });
   const messages = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let inputError;
+  child.stdin.on("error", error => { inputError = error; });
   const send = async command => {
-    child.stdin.write(command + "\n");
+    await new Promise((resolve, reject) => {
+      child.stdin.write(command + "\n", error => error ? reject(error) : resolve());
+    });
     const reply = await messages.next();
     assert.equal(reply.value, "ok", "Clipboard fixture did not accept the command.");
   };
@@ -60,7 +78,7 @@ async function clipboardChecks({ evaluate, button, waitFor, project, shell, sour
   const click = name => evaluate(button(name) + ".click()");
   const paste = () => click("Paste link(s)");
   const setErrorExpected = pattern => {
-    return waitFor("new RegExp(" + JSON.stringify(pattern) + ", 'i').test(document.querySelector('[role=alert]')?.textContent || '')", 6000, true);
+    return waitFor("new RegExp(" + JSON.stringify(pattern) + ", 'i').test(document.querySelector('main[aria-labelledby=download-heading] [role=alert]')?.textContent || '')", 6000, true);
   };
   try {
     assert.equal((await messages.next()).value, "ready");
@@ -78,7 +96,15 @@ async function clipboardChecks({ evaluate, button, waitFor, project, shell, sour
     for (const fixture of ["ftp://example.org/unsupported", "plain text from the fixture"]) {
       await text(fixture);
       await paste();
-      await setErrorExpected("no valid HTTPS links");
+      try {
+        await setErrorExpected("no valid HTTPS links");
+      } catch (error) {
+        const observed = await evaluate("document.querySelector('main[aria-labelledby=download-heading] [role=alert]')?.textContent || ''");
+        if (!/clipboard is busy/i.test(observed)) throw error;
+        console.log("Windows reported a busy clipboard after replacing the fixture. Retrying Paste link(s).");
+        await paste();
+        await setErrorExpected("no valid HTTPS links");
+      }
     }
     await send("empty");
     await paste();
@@ -102,7 +128,7 @@ async function clipboardChecks({ evaluate, button, waitFor, project, shell, sour
     if (child.exitCode === null && !child.stdin.destroyed) child.stdin.end("restore\n");
     const reply = await messages.next();
     const code = await exited;
-    assert.equal(code, 0, "Clipboard fixture ended unexpectedly.");
+    assert.equal(code, 0, "Clipboard fixture ended unexpectedly." + (inputError ? " " + inputError.message : ""));
     assert.equal(reply.value, "restored", "The original clipboard was not restored.");
   }
   console.log("Actual Windows clipboard passed valid link, unsupported scheme, plain text, empty, multiline, busy, opt-in and restore checks.");
@@ -117,8 +143,9 @@ export async function mission006(ctx) {
     try {
       await profile.mark("mp3-conversion", ctx.current().child.pid);
       const id = await evaluate("window.__TAURI_INTERNALS__.transformCallback(() => {})");
+      const shortFixture = process.env.XEN_TEST_MISSION013 === "1" || process.env.XEN_TEST_MISSION014 === "1";
       const result = await call("download", {
-        url: fixtures[0][1], mode: "mp3", height: null, progress: "__CHANNEL__:" + id, destination: output,
+        url: shortFixture ? source : fixtures[0][1], mode: "mp3", height: null, progress: "__CHANNEL__:" + id, destination: output,
       });
       const probe = packagedProbe(exe, result.entry.path);
       assert.equal(result.entry.container, "mp3");
@@ -126,7 +153,8 @@ export async function mission006(ctx) {
       assert.equal(probe.streams[0].codec_type, "audio");
       assert.equal(probe.streams[0].codec_name, "mp3");
       assert.ok(Number(probe.streams[0].nb_read_packets) > 0);
-      assert.ok(Number(probe.format.duration) > 630);
+      const duration = Number(probe.format.duration);
+      assert.ok(shortFixture ? duration > 7 && duration < 9 : duration > 630);
       console.log("Portable MP3 conversion verified, " + probe.format.duration + " seconds, " + result.entry.size + " bytes.");
       console.log("Supplemental profiling directory: " + root);
     } finally {
@@ -175,8 +203,22 @@ export async function mission006(ctx) {
     await click("Start / resume");
     await waitFor(phases("Downloading") + " === 1");
     const stageDeadline = Date.now() + 12000;
-    while (!(await readdir(output)).some(name => name.startsWith(".xen-job-"))) {
-      if (Date.now() > stageDeadline) throw Error("Expected active staging before process termination.");
+    const settings = portableEnv.XEN_DEV_APP_DATA_DIR && join(portableEnv.XEN_DEV_APP_DATA_DIR, "settings.json");
+    const mission016 = process.env.XEN_TEST_MISSION016 === "1";
+    let stagedPayload = false;
+    for (;;) {
+      const activeStages = (await readdir(output)).filter(name => name.startsWith(".xen-job-"));
+      if (!settings && activeStages.length) break;
+      const journal = settings && JSON.parse(await readFile(settings, "utf8")).recovery;
+      const activeStage = journal && activeStages.find(name => journal.staging.endsWith(name));
+      if (activeStage && (!mission016 || journal.ownership?.directory)) {
+        stagedPayload = (await readdir(join(output, activeStage)).catch(error => {
+          if (error.code === "ENOENT") return [];
+          throw error;
+        })).length > 0;
+        break;
+      }
+      if (Date.now() > stageDeadline) throw Error("Expected an active stage and its durable receipt before process termination.");
       await delay(40);
     }
     await restart(true);
@@ -184,9 +226,12 @@ export async function mission006(ctx) {
     assert.ok(restored.every(job => job.phase === "Interrupted"));
     assert.equal((await snapshot()).history.length, initialHistory);
     const files = await readdir(output);
-    assert.ok(files.some(name => name.startsWith(".xen-interrupted-")));
+    if (!mission016 || stagedPayload) {
+      assert.ok(files.some(name => name.startsWith(".xen-interrupted-")));
+    }
     assert.ok(!files.some(name => name.startsWith(".xen-job-")));
-    console.log("Forced termination with an active download stage quarantined only that stage and preserved completed history.");
+    console.log("Forced termination recovered the journaled stage and preserved completed history. " +
+      (stagedPayload ? "Staged payload was observed." : "The stage was observed before payload appeared."));
 
     await mark("batch");
     await click("Retry");

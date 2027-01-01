@@ -77,3 +77,11 @@ Surface Pro X, Windows 11 25H2 build 26200.9457, Visual Studio 2022 Build Tools 
 ## Mission 012 Windows ARM64 development scope
 
 The opt-in broker was compiled for ARM64 and exercised on a Surface Pro X with Windows 11 25H2 build 26200.9457. Native test paths exercised the actual Windows profile, ACL, launch, job and filesystem operations. The root launcher and historical archives were checked against the existing release record. Independent Windows ARM64 and x64 runs remain tracked in the [engineering backlog](engineering/MASTER_BACKLOG.md).
+
+## Mission 013
+
+Portable QA used Windows 11 25H2 on the existing native ARM64 Surface Pro X account, with a fresh XEN app-data directory and WebView2 profile. Revision 1 verified app startup, a synthetic Studio composition, and Download concurrency. See the [QA report](QA_REPORT.md) for revision 2 live service and desktop results. The app-data alternative leaves separate-account portability and independent hardware open.
+
+## Mission 014 environment
+
+0.1.10 is tested as an extracted ARM64 development package with pinned sibling tools. The extracted tests use fresh app data and WebView2 storage under the existing account. The archived 0.1.9 baseline displayed a Windows Firewall prompt after importing the synthetic clip during a separate launch. Record any prompt during clean-account replay and capture the responsible path before changing distribution guidance. No firewall rule was granted by the test. [Actual desktop observations](engineering/UX_PRODUCT_AUDIT.md) · [Standard-account procedure](engineering/HUMAN_VERIFICATION_GUIDE.md)

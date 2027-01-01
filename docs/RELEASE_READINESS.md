@@ -130,3 +130,191 @@ The new archive has a distinct filename and the previous 0.1.8 artifact retains 
 
 
 The archived payload passed the actual extracted downloader regression and the isolated Studio active-export replay. Promotion remains pending the open engineering gates. Keep the active launcher and recovery records under their existing artifact identities.
+
+## Mission 013 Windows ARM64 development package
+
+**PARTIALLY VERIFIED.** All three development archives are local and unsigned. Revision 2 includes the final junction cleanup and consolidated Studio status element. The archive round-trip verified nine files and five native ARM64 PE headers. The four bundled executable digests match the pinned inventory above.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `.toolchain/XEN-Media-Downloader-0.1.9-mission-013-r2-dev-win-arm64.zip` | 5190B70B11E931D2CF058F893B4C16338E13A75E011B0E6539A680B09D065E67 |
+| Revision 2 extracted executable | 4FB5D4B0B85D382199C9CF639D12FE3663874B6BD31733BEBAD1C2039F07F489 |
+| `.toolchain/XEN-Media-Downloader-0.1.9-mission-013-dev-win-arm64.zip` | D3326BACB509F3EC9956988CBEC0857B60CEA5C98FD626454C3413134088F68E |
+| Revision 1 extracted executable | 0A922B8CCE6849D5CBCD0D5291641747DB61F6477F2F35E63665CE5F1E5B4791 |
+
+The 0.1.7 launcher and 0.1.8 recovery archives retain their identities above. See the [QA report](QA_REPORT.md) for revision-specific results and the [release blockers](engineering/RELEASE_BLOCKERS.md) for promotion criteria.
+
+### Mission 013 revision 3
+
+Revision 3 adds the Studio WebView Ctrl+S binding. It was extracted and nine SHA-256 file digests and five native ARM64 PE headers matched. Revision 1 and revision 2 remain available under their own filenames. The active 0.1.7 launcher remains the release decision.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `.toolchain/XEN-Media-Downloader-0.1.9-mission-013-r3-dev-win-arm64.zip` | 3714F3C977FFFD46360B4F73CE163C4070A22791F5CF5BEA60DA2ED6179883EE |
+| Revision 3 extracted executable | 570D97BCC24C38A92D9530DBBBDBBA53EA763B430554277A7867ED704A948E78 |
+
+## Mission 014 frozen 0.1.10 candidate
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `.toolchain/XEN-Media-Downloader-0.1.10-mission-014-dev-win-arm64.zip` | 81D71E6D7246DCF94D97740197A0928A90763347F1C871DC8B2FF769791A650C |
+| Extracted 0.1.10 executable | E2C7C99C7C5593859990AA466C2EBD2CD59AAFE5F9009B216CCA377717E1A864 |
+| Preserved 0.1.9 revision 3 ZIP | 3714F3C977FFFD46360B4F73CE163C4070A22791F5CF5BEA60DA2ED6179883EE |
+| Active 0.1.7 executable | E7400979EA504009CB55632071851E545A36496A893EA8A1BF12261DB3C338D5 |
+
+The local, unsigned archive round-trip checked nine digests and five ARM64 executable headers. Four tool digests match the pinned inventory. The AppContainer and fresh app-data override require the explicit development build. See [exact-candidate QA](QA_REPORT.md) and the [three promotion stages](engineering/RELEASE_BLOCKERS.md).
+
+### Mission 014 decision
+
+**PARTIALLY VERIFIED.** The same frozen 0.1.10 executable completed the Download, composition, simultaneous Studio render, and active shutdown fixtures. Ctrl+E worked in the sampled Studio conditions. Narrator still announced one Save twice, and cancelling during Studio preparation exposed incorrect feedback. Keep 0.1.7 active until the affected local gates are satisfied. Retain 0.1.10 as a local, unsigned development archive. Private-beta and commercial gates are tracked independently. [QA report](QA_REPORT.md) · [Release blockers](engineering/RELEASE_BLOCKERS.md)
+
+
+## Mission 015 frozen 0.1.11 candidate
+
+| Artifact | SHA-256 |
+| --- | --- |
+| XEN Media Downloader 0.1.11 development ZIP | F8B1FFEDA80B6CABAB87DFC2952A12FC4DD8FEC022A463D3E558ADE9CE18246D |
+| Extracted 0.1.11 executable | A966165A0BA4B39862617506A93DE79C0ACDD75693847228E754ED042B26CA9F |
+| Active 0.1.7 executable | E7400979EA504009CB55632071851E545A36496A893EA8A1BF12261DB3C338D5 |
+| Preserved 0.1.7 ZIP | 69EB6E70EF926707D4C95240102E18014E578FE5EE8DADD51DF50157EA9C136F |
+
+[Candidate ZIP](../.toolchain/XEN-Media-Downloader-0.1.11-mission-015-dev-win-arm64.zip) · [Nine-file manifest and ARM64 headers](../.toolchain/mission-015-candidate-manifest.json)
+
+**PARTIALLY VERIFIED. Keep 0.1.7 active.** The exact 0.1.11 archive passed core Studio, sampled Narrator Save and simultaneous Download/Studio tests. A pre-journal Download interruption left an unowned-by-recovery stage under the disposable destination. The post-journal replay recovered the interrupted job and preserved completed history. Narrator also repeated the cancellation announcement twice. The local recovery and accessibility issues hold promotion. First-use Windows prompting remains tracked. The continued separate-account, hardware and commercial gates retain their existing scope. [QA evidence](QA_REPORT.md) · [Promotion gates](engineering/RELEASE_BLOCKERS.md)
+
+
+## Mission 016 frozen 0.1.12 revision 2
+
+**Local decision** Keep 0.1.7 active. Revision 2 repaired the process-loss Download staging defect and passed the native regression suites. Exact candidate runs proved the key Download formats, queue and recovery paths, Studio composition and recovery, and independent concurrent operation. A OneDrive-backed settings write and Studio import failed with Windows error 5. Studio and active Download close passed with local temporary data, and the causes of the denials remain unconfirmed. Three settled Windows Narrator cancellations spoke once each. One earlier sample captured no phrase. Release closure requires resolving the affected environments and proving dependable speech across the relevant focus transitions. Keep both 0.1.12 revisions and the 0.1.11 archive. Revision 1 failed its staging timestamp test on the desktop.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Active 0.1.7 executable | `E7400979EA504009CB55632071851E545A36496A893EA8A1BF12261DB3C338D5` |
+| 0.1.7 rollback ZIP | `69EB6E70EF926707D4C95240102E18014E578FE5EE8DADD51DF50157EA9C136F` |
+| Archived 0.1.11 Mission 015 ZIP | `F8B1FFEDA80B6CABAB87DFC2952A12FC4DD8FEC022A463D3E558ADE9CE18246D` |
+| Frozen 0.1.12 revision 2 ZIP | `763488D4827695E5CEC614F3576C6512C0C3EA02D24D48D0D6820287A3D043DA` |
+| Frozen 0.1.12 revision 2 executable | `723FBCB0D4DE4D4CEE8E1D1578C8C58BC89E27D9A715575C15FD437DD4094589` |
+
+The ARM64 package was cleanly extracted and verified by manifest. Private-beta and public-release gates remain open, including separate account, hardware, signing, distribution and update work. The owner account used fresh isolated app data. No Windows Firewall exception was granted. [QA details](QA_REPORT.md) · [Frozen manifest](../.toolchain/mission-016-r2-candidate-manifest.json) · [Release blockers](engineering/RELEASE_BLOCKERS.md)
+
+
+## Mission 017 local launch decision
+
+**Owner's Surface Pro X — qualified and promoted.** The project-root launcher is 0.1.13. The exact frozen executable passed the core Download, Studio, concurrent operation and recovery checks. Expect ordinary, locally available sources and writable local app-data and destination files. The two reproduced settings-lock controls demonstrated safe behavior with short and sustained locks. An older Studio prelaunch denial remains unattributed. The composition and relink passed with the current candidate in the same type of OneDrive-backed test location. The operating system protections and grants stay intact.
+
+The owner directly heard and followed Narrator in XEN. Application traces verified the critical terminal state and focus paths. One exact cancellation Recap sample omitted the phrase. This capture result does not block the local release. Per-action human observations, native accessibility event counts, continuous physical keyboard and touch remain open. Preserve separate-account, independent hardware, first-use behavior, signing and distribution checks for external qualification.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Active 0.1.13 executable | `72D643C7C9375BD0A81E29754004E57DAB8B3D09C9D553B0601DD8B2D31DD221` |
+| Qualified ARM64 development ZIP | `192927D9F520E3CD7614E1DA87507BE34C4D5C4F92DBE592609AEA5BE514BEAF` |
+| Preserved 0.1.7 executable | `E7400979EA504009CB55632071851E545A36496A893EA8A1BF12261DB3C338D5` |
+| Preserved 0.1.7 rollback ZIP | `69EB6E70EF926707D4C95240102E18014E578FE5EE8DADD51DF50157EA9C136F` |
+
+The 0.1.7 rollback executable now lives under `.toolchain/mission-017/rollback-0.1.7`. Reference it when rechecking the historic root launcher hash. Rollback replaces the executable after closing XEN and verifying the archived hash. Tool binaries match. The original settings remain in use, with a private backup in LocalAppData. The promoted executable passed its workspace smoke and reopened normally. [Frozen manifest](../.toolchain/mission-017/frozen-manifest.json) · [Local release log](../.toolchain/mission-017/local-release.log) · [QA](QA_REPORT.md)
+
+
+## Mission 018 development candidate
+
+Active local release remains 0.1.13 with the verified 0.1.7 rollback. Candidate 0.1.14 is a frozen development ZIP with a freshly extracted ARM64 executable. ZIP SHA-256 `842753CC8742B1B67678C22C206B8F28CCB94391AA87AB52FBA647DEED88BEE7`. EXE SHA-256 `9CC7CD052D14E218C6648BF3D5C043563F807934884B5DD6CB79BF3CA6835724`. Retain both versions and their separate evidence. Promotion of 0.1.14 requires a separate decision and explicit authorization under the existing procedure. [Candidate manifest](../.toolchain/mission-018/frozen-manifest.json) · [Mission 018 evidence](QA_REPORT.md)
+
+
+## Mission 019 local decision and development freeze
+
+0.1.13 remains the active launcher. Exact 0.1.14 automated qualification is verified with the preserved Windows ARM64 artifact and Mission 018 evidence. The owner deferred the supervised workflow and individual Narrator announcements. 0.1.14 promotion remains **AWAITING OWNER VERIFICATION** and explicit authorization. The exact candidates and 0.1.7 rollback remain available locally.
+
+0.1.15 is a frozen local development build with nine verified files and five ARM64 PE headers. ZIP SHA-256 `FD975046004DC55E36CD5589C8807B52D710603A813A9E89F3E78F51E829EBDA`. EXE SHA-256 `DCB35402CCD83313E55950600AE38C7397399956D0690F890877BDC2C60936DD`. Multi-clip media processing requires the existing development AppContainer opt-in. Sequence MP4 export remains open. No public package was published. [Manifest](../.toolchain/mission-019/frozen-manifest.json) · [QA report](QA_REPORT.md)
+
+
+## Mission 020 Creator Studio development freeze
+
+The qualified 0.1.13 executable remains active. Existing 0.1.14 and 0.1.15 packages and 0.1.7 rollback remain in place. The separately frozen 0.1.16 Windows ARM64 development ZIP retains the Tauri identifier and contains nine hash-verified files, including five ARM64 PE binaries. The 0.1.16 EXE uses the XEN Creator Studio display identity. Use the existing AppContainer development opt-in for sequence export.
+
+ZIP SHA-256 `67DA5F4FFB20B5E9AC05361636EDDDE3EF63FC54AABA9D40C0DB05D3154F141C`. EXE SHA-256 `19ECF828C1F1060A5BDD4CBED505E65FC8B0F08D88560169831ADB9B8C5CFF4D`. Desktop behavior, sampled isolation, sequence recovery, and released artifact preservation were tested locally. Owner verification and promotion authorization remain pending. No public installer or update channel was activated. [Manifest](../.toolchain/mission-020/frozen-manifest.json) · [QA evidence](QA_REPORT.md) · [Windows architecture](engineering/XEN_WINDOWS_INSTALLATION_UPDATES.md)
+
+## Mission 021 promotion
+
+The active release remains 0.1.13. Production promotion requires exact-artifact Download, Studio, security, per-user installation, data compatibility and rollback evidence, plus explicit owner authorization. Keep the signed local tested release workflow and future Authenticode and public distribution requirements distinct.
+
+### Release disposition
+
+| Gate | Mission 021 disposition |
+| --- | --- |
+| Exact archive, single-clip legacy and multi-clip Studio, Download, formatting and native gates | VERIFIED |
+| Separate per-user development installation, shortcuts and version-bound local signed update | VERIFIED |
+| Separate development settings, history, rollback, incompatible settings and missing runtime tool | VERIFIED |
+| Production-identity setup | PARTIALLY VERIFIED. Branded exact wizard and destination checked. Complete a separate standard-account install and data replay before approval. |
+| Human walkthrough, operation-specific Narrator speech and physical interaction | DEFERRED. General Narrator use remains human-observed. |
+| Physical disk exhaustion, interruption during installer writes and power loss | NOT TESTED. Simulated insufficient-capacity check and interrupted package transfer passed. |
+| Authenticode and production update distribution | DEFERRED. No publisher-trust claim for local updater signatures. |
+| Active production promotion | Gated by exact production-identity qualification and explicit owner authorization. The active version remains portable 0.1.13. |
+
+Evidence is under .toolchain/mission-021. The Windows lifecycle runbook carries the executable and installer digests and verification details. Mission 022 remains a roadmap entry.
+
+## Mission 021B
+
+Mission 021B separates personal installation from external distribution. Debug-only app-data selection and release-mode worker feature gating prevented approval of 0.1.17. The hardened local candidate uses 0.1.19. Owner activation is a separate approval.
+
+The exact installed native Help action opened production Updates and displayed the unavailable status. Audio-on preview playback stopped at 0.02 seconds with no HTML media error. Muted playback advanced. The same result reproduced in frozen 0.1.17 using ordinary Windows known-folder paths and a disposable application profile. Independent Windows media playback of the verified MP4 opened the media and stayed at zero in both environments. This establishes a shared playback limitation in the tested environment and leaves its root cause open. Motion preview with mute, file audio, and complete exported audio/video decoding passed. The owner authorization request identifies this limitation. The guarded activation procedure still requires explicit authorization.
+
+## Mission 021C
+
+Local XEN Creator Studio 0.1.19 is activated from the owner-approved frozen installer. The primary Desktop link and Start menu link target the per-user ARM64 executable at C:\Users\frank\AppData\Local\XEN Creator Studio\XEN Creator Studio.exe. The 0.1.13 executable and verified private snapshots remain available for rollback. Production distribution and the production update service are still separate and unavailable. Audio-on preview remains open under XEN-PLAY-001. Authenticode, separate-account qualification, and public updates remain unqualified.
+
+## Mission 022 readiness
+
+| Level | Evidence |
+| --- | --- |
+| Local activation | 0.1.19 remains owner-approved and installed. Its binary, live settings, prior installer and tested rollback match the frozen record. |
+| Development readiness | 0.1.20 builds on Windows ARM64. The Media Library foundation and pre-existing isolated regression suites are available for continued qualification. |
+| Release-candidate readiness | Pending exact desktop replay and installer qualification. Keep .toolchain/mission-022/candidate/0.1.20 as the unsigned local build freeze. |
+| Public distribution readiness | Pending independent standard-account testing, Authenticode, production update infrastructure, commercial legal review, physical input coverage and action-specific audible accessibility. |
+| Production readiness | Pending public release gates and the inherited production requirements. |
+
+0.1.20 setup SHA-256 is F9FDB0119915BCC19E600841CD955A4D64F79B6908A5C3ACF2A96581D5344649. The frozen application SHA-256 is 3C80E3BA04BF48EF5F85F0E7F925D63BE56E524EE4175F590F8E43A581EDA30E. The development installer was packaged separately from the active release.
+
+## Mission 022B decision
+
+Installed 0.1.19 remains locally activated. The separate unsigned Windows ARM64 0.1.21 freeze is development-ready with partial exact desktop qualification. Its native multi-file, catalog migration, bulk tag search, Studio batch, export and completed-history bridge passed. The disposable executable startup preserved 0.1.19 settings and 11 history rows. Actual installer upgrade and rollback, independent standard-account evidence, hardware audio, physical keyboard and touch, operation-specific Narrator, and the remaining production gates remain open. [Exact hashes and evidence](engineering/XEN_MISSION_022B_REPORT.md)
+
+The exact 0.1.21 audio-bearing clip reached eight seconds with the control unmuted. The silent WASAPI check also advanced on the sole Surface endpoint in the same session. The prior failure remains documented as intermittent evidence. Audible output and audio/video synchronization still need verification.
+
+## Mission 022C decision
+
+| Level | State |
+| --- | --- |
+| Development readiness | 0.1.22 built and frozen for Windows ARM64, with exact disposable catalog and Studio replay. |
+| Release-candidate readiness | Partial. Independent installer and rollback, recurring Windows Security attribution, and remaining acceptance evidence are open. |
+| Local activation | 0.1.19 remains owner-approved and installed. 0.1.22 promotion is pending the applicable gates and explicit authorization. |
+| Public distribution | Open. Authenticode, production updates, commercial review, and applicable hardware and accessibility work remain. |
+| Production | Open. The separate production obligations remain in force. |
+
+[Exact hashes, backup and rollback procedures, and remaining evidence](engineering/XEN_MISSION_022C_REPORT.md)
+
+## Mission 022C gallery refinement decision
+
+0.1.23 is the current unsigned development freeze. Exact fresh and copied-profile replays passed the recorded gallery paths. Local activation stays on 0.1.19. Independent installation and rollback were deferred by the owner and remain separate release gates. Historical copies, Windows Security prompt attribution, audible/human accessibility, Authenticode, commercial and production updater gates stay distinct. [Exact hashes and conditions](engineering/XEN_MISSION_022C_GALLERY_REFINEMENT.md)
+
+## Mission 022D
+
+Retain 0.1.23 for development and isolated QA. Release-candidate readiness is partial, local activation remains at 0.1.19, and public distribution and production remain blocked. Prompt attribution, deferred independent NSIS upgrade and rollback, and applicable acceptance, signing, audio, accessibility and production gates remain open. [Five readiness decisions and independent procedure](engineering/XEN_MISSION_022D_REPORT.md)
+
+## Mission 023
+
+Unsigned native ARM64 0.1.24 is the frozen development candidate. Development passed on the Surface Pro X within the measured workload. Release-candidate readiness is partial. The active owner install remains 0.1.19. Public distribution and production are blocked pending installer/recovery qualification, signing, human accessibility and audio, security prompt attribution, production update infrastructure and other retained gates. [Hashes, proof and limits](engineering/XEN_MISSION_023_REPORT.md#y-frozen-arm64-candidate)
+
+## Mission 024
+
+Frozen 0.1.25 is the unsigned Windows ARM64 development candidate for audio production. Development verification passed. Release-candidate qualification remains partial, local activation stays on 0.1.19, and public distribution and production remain blocked. Keep the independent installation, audio, human accessibility, Windows Security attribution, signing, commercial and updater gates. Voice generation awaits separately authorized model qualification. [Candidate and evidence](engineering/XEN_MISSION_024_REPORT.md)
+
+## Mission 024B candidate
+
+0.1.26 is a frozen Windows ARM64 development candidate with Voice Studio, an unsigned NSIS artifact and a separate optional local Piper pack. Exact ordinary and disposable instrumented desktop replays passed. Independent standard-user installer upgrade and rollback, activation, distribution and public production remain governed by the continuing gates. [A–Z evidence](engineering/XEN_MISSION_024B_REPORT.md)
+
+## Mission 026E local qualification
+
+The exact unsigned Windows ARM64 0.1.33 freeze corrects the reproduced Production templates race. Fresh and reused isolated profiles replayed navigation and instantiation. Exact copied-profile startup and restart retained all 11 0.1.19 history rows. A private verified backup includes the active 0.1.19 installation files, app data, shortcuts, NSIS registration and exact 0.1.19 setup. Independent NSIS upgrade and rollback remain blocked in the active Windows session because its registration is shared. Live activation requires successful independent qualification and explicit owner authorization. [Qualification and owner checklist](engineering/XEN_MISSION_026E_REPORT.md)
+
+## Mission 026F installer and portable decision
+
+Use the exact 0.1.33 launcher for controlled portable operation. Keep installed 0.1.19 until independent exact NSIS installation, upgrade and rollback qualify and the owner explicitly authorizes activation. On this Windows 11 Home device, a separately authorized existing standard Windows account is the least resource-intensive local route if its genuine profile and installer boundary pass preflight. Mission 027 engineering readiness is evaluated separately. [026F qualification](engineering/XEN_MISSION_026F_REPORT.md)

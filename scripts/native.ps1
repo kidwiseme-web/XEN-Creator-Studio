@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Build', 'Production', 'Check', 'Dev', 'Test', 'Integration', 'Recovery', 'IsolateStudio', 'StudioStability', 'WorkerLifecycle', 'BuildIsolated', 'StudioIsolated', 'RecoveryIsolated')]
+    [ValidateSet('Build', 'Production', 'Check', 'Dev', 'Test', 'Integration', 'Recovery', 'IsolateStudio', 'StudioStability', 'WorkerLifecycle', 'UpdateStorage', 'BuildIsolated', 'StudioIsolated', 'RecoveryIsolated')]
     [string]$Action = 'Build',
     [switch]$Live,
     [string]$StudioFixture,
@@ -27,6 +27,8 @@ try {
     if ($Action -eq 'WorkerLifecycle') {
         if (!$StudioFixture) { $StudioFixture = Join-Path $root '.toolchain/mission-009-fixtures/Audio.mkv' }
         $env:XEN_LIFECYCLE_FIXTURES = (Resolve-Path -LiteralPath $StudioFixture -ErrorAction Stop).Path
+        $env:XEN_QA_PROBE_EXE = Join-Path $root '.toolchain/studio-access-probe.exe'
+        if ($Live) { $env:XEN_ISOLATION_PUBLIC_CONTROL = '1' }
     }
     if ($Action -in 'StudioIsolated', 'RecoveryIsolated') {
         $env:XEN_TEST_INTEGRATED_WORKER = '1'
@@ -53,11 +55,12 @@ try {
         'StudioIsolated' { 'cargo test --manifest-path src-tauri/Cargo.toml --target aarch64-pc-windows-msvc --locked --features studio-appcontainer native_studio -- --ignored --nocapture --test-threads=1' }
         'RecoveryIsolated' { 'cargo test --manifest-path src-tauri/Cargo.toml --target aarch64-pc-windows-msvc --locked --features studio-appcontainer studio::recovery_qa -- --ignored --skip fixture_process --nocapture --test-threads=1' }
         'Recovery' { 'cargo test --manifest-path src-tauri/Cargo.toml --target aarch64-pc-windows-msvc --locked studio::recovery_qa -- --ignored --skip fixture_process --nocapture --test-threads=1' }
-        'WorkerLifecycle' { 'cargo test --manifest-path src-tauri/Cargo.toml --target aarch64-pc-windows-msvc --locked --features studio-appcontainer studio::worker -- --ignored --skip worker_fixture --nocapture --test-threads=1' }
+        'WorkerLifecycle' { 'cl.exe /nologo /std:c++17 /EHsc /O2 /MT /Fe:.toolchain/studio-access-probe.exe /Fo:.toolchain/studio-access-probe.obj scripts/studio-access-probe.cpp /link ws2_32.lib advapi32.lib && cargo test --manifest-path src-tauri/Cargo.toml --target aarch64-pc-windows-msvc --locked --features studio-appcontainer studio::worker -- --ignored --skip worker_fixture --nocapture --test-threads=1' }
         'BuildIsolated' { 'npm.cmd run tauri -- build --target aarch64-pc-windows-msvc --debug --no-bundle --features studio-appcontainer' }
         'Build' { 'npm.cmd run tauri -- build --target aarch64-pc-windows-msvc --debug --no-bundle' }
         'Production' { 'npm.cmd run tauri -- build --target aarch64-pc-windows-msvc --no-bundle' }
         'Check' { 'npm.cmd run build && cargo fmt --manifest-path src-tauri/Cargo.toml -- --check && cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-pc-windows-msvc --locked' }
+        'UpdateStorage' { 'cargo test --manifest-path src-tauri/Cargo.toml --target aarch64-pc-windows-msvc --locked --features release-pilot update_storage_rejects_insufficient_capacity' }
         'Dev' { 'npm.cmd run tauri -- dev --target aarch64-pc-windows-msvc' }
         'Test' { 'npm.cmd run build && cargo test --manifest-path src-tauri/Cargo.toml --target aarch64-pc-windows-msvc --locked' }
         'Integration' { if ($Live) { 'node scripts/integration.mjs --live' } else { 'node scripts/integration.mjs' } }

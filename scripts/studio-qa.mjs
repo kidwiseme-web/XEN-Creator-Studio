@@ -272,7 +272,7 @@ export async function studioQa(ctx) {
     await dialogAction("Export MP4", "Export verified MP4", cancelOut);
     await awaitStudio("document.querySelector('.studio-operation strong')?.textContent === 'Rendering'");
     await press("Cancel operation");
-    await awaitStudio("document.querySelector('.studio-page [role=alert]')?.textContent.includes('Studio export cancelled')");
+    await awaitStudio("document.querySelector('.studio-notice')?.textContent === 'Export cancelled.' && !document.querySelector('.studio-operation') && !document.querySelector('.studio-page [role=alert]')?.textContent");
     assert.ok(!(await readdir(root)).some(name => name.startsWith(".xen-studio-stage-") || name === "Cancelled clip.mp4"));
     assert.deepEqual([await hash(first), await hash(second)], hashes);
 

@@ -1,0 +1,20 @@
+{
+  "productName": "XEN Creator Studio Development",
+  "identifier": "local.xen.media-downloader.pilot",
+  "bundle": {
+    "windows": {
+      "nsis": {
+        "compression": "zlib"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

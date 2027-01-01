@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "XEN Creator Studio",
-  "version": "0.1.48",
+  "version": "0.1.49",
   "identifier": "local.xen.media-downloader",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -21,7 +21,13 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: http://xen-preview.localhost; media-src http://xen-preview.localhost; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: http://xen-preview.localhost http://asset.localhost asset:; media-src 'self' http://xen-preview.localhost http://asset.localhost asset:; connect-src ipc: http://ipc.localhost",
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "$DOWNLOAD/XEN Assistant/**"
+        ]
+      }
     }
   },
   "bundle": {

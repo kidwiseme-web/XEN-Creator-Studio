@@ -4,6 +4,8 @@ mod engine;
 mod network;
 mod guardian;
 mod identity;
+mod admin;
+mod assistant;
 mod process;
 mod queue_store;
 mod studio;
@@ -121,7 +123,7 @@ impl Drop for Worker {
 }
 
 impl AppState {
-    fn begin_work(&self) -> Result<Worker, String> {
+    pub(crate) fn begin_work(&self) -> Result<Worker, String> {
         self.workers.fetch_add(1, Ordering::SeqCst);
         let worker = Worker(Arc::clone(&self.workers));
         if self.shutdown.load(Ordering::SeqCst) {
@@ -191,7 +193,7 @@ impl AppState {
             .clone())
     }
 
-    fn cookies(&self) -> Option<PathBuf> {
+    pub(crate) fn cookies(&self) -> Option<PathBuf> {
         self.settings
             .lock()
             .ok()
@@ -816,6 +818,8 @@ const LOCAL_DATA_FILES: &[&str] = &[
     "thumbnails",
     "identity-v1",
     "facebook-cookies.txt",
+    "admin-v1",
+    "assistant-v1",
 ];
 
 /// Remove XEN-owned local app data. Downloaded media, exports and source files in
@@ -1118,6 +1122,7 @@ fn main() {
             }
             app.manage(state);
             app.manage(identity::Identity::new(root.clone()));
+            app.manage(assistant::Assistant::new());
             app.manage(updates::Updates::default());
             app.manage(studio::Studio::new(&root));
             app.manage(studio::library::Library::new(&root));
@@ -1173,6 +1178,19 @@ fn main() {
             guardian::guardian_worker_snapshot,
             identity::identity_snapshot,
             identity::identity_action,
+            admin::admin_status,
+            admin::admin_snapshot,
+            admin::admin_action,
+            assistant::assistant_snapshot,
+            assistant::assistant_chat,
+            assistant::assistant_reset,
+            assistant::assistant_save_config,
+            assistant::assistant_open_path,
+            assistant::assistant_connector_save,
+            assistant::assistant_connector_remove,
+            assistant::assistant_connector_toggle,
+            assistant::assistant_connector_test,
+            assistant::assistant_connector_call,
             updates::update_status,
             updates::update_check,
             updates::update_download,
@@ -1485,7 +1503,7 @@ mod path_tests {
     fn external_links_allow_only_the_xen_project() {
         for good in [
             "https://github.com/kidwiseme-web/XEN-Creator-Studio",
-            "https://github.com/kidwiseme-web/XEN-Creator-Studio/releases/latest/download/XEN-Creator-Studio-0.1.48-windows-arm64.zip",
+            "https://github.com/kidwiseme-web/XEN-Creator-Studio/releases/latest/download/XEN-Creator-Studio-0.1.49-windows-arm64.zip",
             "https://github.com/kidwiseme-web/XEN-Creator-Studio/issues",
         ] {
             assert!(external_link_allowed(good), "{good}");

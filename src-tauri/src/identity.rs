@@ -96,6 +96,7 @@ pub(crate) enum Action {
     BeginMfa,
     VerifyMfa { code: String },
     CancelMfaEnrollment,
+    ChangePassword { current_password: String, new_password: String },
     DeleteAccount { password: String },
 }
 
@@ -380,6 +381,16 @@ impl Account {
                 self.enrollment = None;
                 "Authenticator setup canceled."
             }
+            Action::ChangePassword { current_password, new_password: next_password } => {
+                let session = full_session(&self.session)?;
+                if current_password.is_empty() || current_password.len() > 1024 {
+                    return Err(Error::InvalidInput);
+                }
+                new_password(&next_password)?;
+                provider.post("auth/v1/token?grant_type=password", None, json!({"email":session.email,"password":current_password}))?;
+                provider.request(Method::PUT, "auth/v1/user", Some(&session.tokens.access_token), Some(json!({"password":next_password})))?;
+                "Password changed. Use the new password next time you sign in."
+            }
             Action::DeleteAccount { password } => {
                 let session = full_session(&self.session)?;
                 if password.is_empty() || password.len() > 1024 {
@@ -533,6 +544,25 @@ impl Account {
             }
             Action::BeginMfa | Action::VerifyMfa { .. } | Action::CancelMfaEnrollment => {
                 return Err(Error::InvalidInput);
+            }
+            Action::ChangePassword { current_password, new_password: next_password } => {
+                if !self.local_signed_in {
+                    return Err(Error::Expired);
+                }
+                let mut local = self.local.clone().ok_or(Error::Expired)?;
+                if current_password.is_empty()
+                    || current_password.len() > 1024
+                    || !verify_secret(&current_password, &local.salt, &local.password_hash)
+                {
+                    return Err(Error::Rejected);
+                }
+                new_password(&next_password)?;
+                let salt = new_salt();
+                local.password_hash = secret_hash(&next_password, &salt);
+                local.salt = salt;
+                save_device(root, Some(&local))?;
+                self.local = Some(local);
+                "Password changed. Use the new password next time you sign in.".into()
             }
             Action::DeleteAccount { password } => {
                 if self.local.is_none() {
@@ -880,6 +910,16 @@ fn persist(vault: &Vault, session: &Session) -> Result<(), Error> {
     } else {
         vault.clear()
     }
+}
+
+/// Email of the currently signed-in account, if any. Used by admin-only commands.
+pub(crate) fn signed_in_email(state: &Identity) -> Result<Option<String>, String> {
+    let mut account = state.account.try_lock().map_err(|_| Error::Busy.message())?;
+    if !state.bound(&mut account).map_err(Error::message)? {
+        state.device(&mut account).map_err(Error::message)?;
+    }
+    let view = account.view(None, None);
+    Ok((view.state == "signedIn").then_some(view.email).flatten())
 }
 
 fn redact<T>(result: Result<T, Error>, started: Instant) -> Result<T, &'static str> {

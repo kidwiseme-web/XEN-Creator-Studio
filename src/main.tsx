@@ -15,15 +15,17 @@ import { MediaLibrary } from "./MediaLibrary";
 import { ProjectsWorkspace } from "./ProjectsWorkspace";
 import { PostWorkspace } from "./PostWorkspace";
 import { HomePage, type HomeRoute } from "./HomePage";
+import { AdminWorkspace } from "./AdminWorkspace";
+import { AssistantWorkspace } from "./AssistantWorkspace";
 import "./style.css";
 
-type Workspace = "Home" | "Download" | "Post" | "Projects" | "Studio" | "Media Library" | "Settings" | "Help";
-const destinations: [Workspace, string][] = [
-  ["Home", "⌂"], ["Download", "↓"], ["Post", "↗"], ["Projects", "▤"], ["Studio", "▣"], ["Media Library", "▦"], ["Settings", "⚙"], ["Help", "?"],
+type Workspace = "Home" | "Download" | "Post" | "Projects" | "Studio" | "Media Library" | "Assistant" | "Admin" | "Settings" | "Help";
+const baseDestinations: [Workspace, string][] = [
+  ["Home", "⌂"], ["Download", "↓"], ["Post", "↗"], ["Projects", "▤"], ["Studio", "▣"], ["Media Library", "▦"], ["Assistant", "✦"], ["Settings", "⚙"], ["Help", "?"],
 ];
 const headings: Record<Workspace, string> = {
   Home: "home-heading", Download: "download-heading", Post: "post-heading", Projects: "projects-heading", Studio: "studio-heading", "Media Library": "library-heading",
-  Settings: "settings-heading", Help: "help-heading",
+  Assistant: "assistant-heading", Admin: "admin-heading", Settings: "settings-heading", Help: "help-heading",
 };
 
 
@@ -148,6 +150,10 @@ function App() {
 
 
   const [workspace, setWorkspace] = useState<Workspace>("Home");
+  const [isAdmin, setIsAdmin] = useState(false);
+  const destinations: [Workspace, string][] = isAdmin
+    ? [...baseDestinations.slice(0, 7), ["Admin", "⛨"], ...baseDestinations.slice(7)]
+    : baseDestinations;
   const [homeRoute, setHomeRoute] = useState<HomeRoute>("landing");
   const [studioStatus, setStudioStatus] = useState<StudioStatus>({ name: "Untitled project", save: "No media", activity: "Ready" });
   const studioCommands = useRef<StudioCommands>(null);
@@ -176,6 +182,27 @@ function App() {
       focusTarget.current = null;
     }
   }, [workspace]);
+
+  useEffect(() => {
+    let live = true;
+    const refresh = () => {
+      void invoke<{ isAdmin: boolean }>("admin_status")
+        .then(value => { if (live) setIsAdmin(value.isAdmin); })
+        .catch(() => { if (live) setIsAdmin(false); });
+    };
+    refresh();
+    window.addEventListener("xen-identity", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      live = false;
+      window.removeEventListener("xen-identity", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [workspace, homeRoute]);
+
+  useEffect(() => {
+    if (!isAdmin && workspace === "Admin") setWorkspace("Home");
+  }, [isAdmin, workspace]);
 
   function dispatch(command: string) {
     if (overflow.current) overflow.current.open = false;
@@ -683,6 +710,8 @@ function App() {
             onCustomTemplate={id => { navigate("Studio"); studioCommands.current?.newFromCustom(id); }}
             onImportPackage={() => { navigate("Studio"); studioCommands.current?.run("import-package"); }} />
           <PostWorkspace visible={workspace === "Post"} />
+          <AssistantWorkspace visible={workspace === "Assistant"} onNavigate={destination => navigate(destination)} />
+          <AdminWorkspace visible={workspace === "Admin"} />
           <StudioWorkspace ref={studioCommands} visible={workspace === "Studio"} onStatus={setStudioStatus} />
           <main hidden={workspace !== "Download"} aria-labelledby="download-heading">
         <div className="page-heading">

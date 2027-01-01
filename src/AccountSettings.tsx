@@ -24,6 +24,7 @@ type Action =
   | { kind: "saveProfile"; displayName: string }
   | { kind: "verifyMfa"; code: string }
   | { kind: "deleteAccount"; password: string }
+  | { kind: "changePassword"; currentPassword: string; newPassword: string }
   | { kind: "resume" | "signOut" | "signOutOtherDevices" | "loadProfile" | "beginMfa" | "cancelMfaEnrollment" };
 
 type Flow = "signIn" | "register" | "confirmEmail" | "requestReset" | "resetPassword";
@@ -80,6 +81,7 @@ export function AccountSettings() {
     try {
       const next = await invoke<AccountView>("identity_action", { action });
       setView(next);
+      window.dispatchEvent(new Event("xen-identity"));
       setRecoveryCode(next.recoveryCode ?? "");
       if (action.kind === "register") setFlow(next.device ? "signIn" : "confirmEmail");
       if (action.kind === "requestReset") setFlow("resetPassword");
@@ -264,6 +266,29 @@ export function AccountSettings() {
             <button type="submit" className="primary">Save profile</button>
             <button type="button" className="secondary" onClick={() => void run({ kind: "loadProfile" })}>Load saved profile</button>
           </div>
+        </fieldset>
+      </form>
+      <form className="account-form" onSubmit={event => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const data = new FormData(form);
+        const currentPassword = field(data, "currentPassword");
+        const newPassword = field(data, "newPassword");
+        const confirm = field(data, "confirmPassword");
+        if (newPassword !== confirm) {
+          setError("The new password and confirmation do not match.");
+          return;
+        }
+        form.reset();
+        void run({ kind: "changePassword", currentPassword, newPassword });
+      }}>
+        <fieldset disabled={busy}>
+          <legend>Change password</legend>
+          <label>Current password<input name="currentPassword" type="password" autoComplete="current-password" maxLength={1024} required /></label>
+          <label>New password<input name="newPassword" type="password" autoComplete="new-password" minLength={15} maxLength={1024} required /></label>
+          <label>Confirm new password<input name="confirmPassword" type="password" autoComplete="new-password" minLength={15} maxLength={1024} required /></label>
+          <p className="muted">Use at least 15 characters and no more than 72 UTF-8 bytes.</p>
+          <button type="submit" className="primary">Change password</button>
         </fieldset>
       </form>
       {!device && <div className="studio-actions">

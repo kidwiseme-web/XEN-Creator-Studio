@@ -2,7 +2,7 @@
 
 Free desktop video toolkit for downloading, editing, cutting and posting short videos.
 
-Current release: **0.1.48** (Windows ARM64).
+Current release: **0.1.49** (Windows ARM64).
 
 ## Download
 
@@ -10,7 +10,7 @@ Get the free Windows ARM64 build from the official release page:
 
 <https://github.com/kidwiseme-web/XEN-Creator-Studio/releases/latest>
 
-Download the file `XEN-Creator-Studio-0.1.48-windows-arm64.zip`, unzip it, and run `XEN Creator Studio.exe`.
+Download the file `XEN-Creator-Studio-0.1.49-windows-arm64.zip`, unzip it, and run `XEN Creator Studio.exe`.
 
 - The app is free to download and use. There is no subscription and no paywall.
 - The bundle includes its own FFmpeg, FFprobe, yt-dlp and Deno tools. Third-party tools remain under their own licenses in the `licenses` folder.
@@ -22,13 +22,22 @@ Download the file `XEN-Creator-Studio-0.1.48-windows-arm64.zip`, unzip it, and r
 - **Download**: save video and audio from supported links.
 - **Studio**: import, trim, split, caption, transcribe and export video. The **Clip finder** turns a long video, full movie or series into numbered parts with labels (Episode, Part, Reel, Movie, or Season + episode like `S01E01`). Every label can be edited before export. Choose a fixed part length or a number of parts, then export vertical, square or wide MP4 clips.
 - **Post**: check video shape and limits for common platforms, make thumbnails, save drafts and manage a post queue.
+- **Assistant**: a built-in production assistant (Chat and AI/connectors tabs). With no API key it uses a local planner that understands download links, local video paths, reel/episode/movie/season counts, part lengths, labels, platforms and captions. It can download media, split a video into numbered vertical/square/wide MP4 reels with FFmpeg and verify each clip, show live previews, open the output folder, open supported platform upload pages in your browser, and send a caption, hashtags and video path to Post as a draft. An optional OpenAI-compatible chat endpoint (HTTPS, or HTTP on localhost) can plan freer requests with a DPAPI-protected key. Remote MCP connectors (HTTP/SSE, bearer token in DPAPI) can be added from templates or custom URLs, tested, and called. Assistant tool actions and settings are recorded in the admin audit log.
+- **Admin console** (signed-in admin emails only): Overview with account mode, download history counts, app version, data folder and assistant status; Admins tab to add or remove admin emails; Feature controls to switch Assistant, downloads, exports, browser open, remote AI and connectors on or off; Audit log with latest 100 actions and clear. Native commands check the signed-in email against the admin list on every call. Default admins are `kidwise.me@gmail.com` and `maksimumgreenelectronics@gmail.com`. Admin data is stored in `%LOCALAPPDATA%/local.xen.media-downloader/admin-v1/`.
 - **Home**: the app opens on a home page with feature tabs, a simple sponsor slot, download links, legal pages, contact, about and account pages. The Home button in the side panel returns to it from anywhere.
 
 ## Account and data
 
-- The current build uses a **device account** stored only on your computer. Create an account with an email and password, save the one-time recovery code, sign in or out, reset your password, or delete the account.
+- The current build uses a **device account** stored only on your computer. Create an account with an email and password, save the one-time recovery code, sign in or out, change your password, reset your password, or delete the account. Only one device account can exist per computer, so the admin console is available when the signed-in device account is one of the admin emails. To use a different admin email, delete the device account and create it with that email (or use the recovery/change-password flow for the seeded account).
 - **Delete local app data** removes app-owned data (settings, history, index, previews, thumbnails, transcripts, project drafts and local account data). It does not delete downloaded videos, exported videos or original media on your disk.
 - No account is needed for the local download and Studio tools.
+
+## Assistant limits
+
+- The built-in local planner is rule-based. It is not a trained language model. Freer conversation needs a configured OpenAI-compatible endpoint and your own API key; that path was not tested live because no key was available at build time.
+- Connectors use remote MCP over HTTP/SSE. Adding, listing, calling and templates are implemented; a live cloud connector was not tested because no token was available at build time.
+- The assistant opens platform upload pages in your default browser. It does **not** sign in to Facebook or other platforms for you, create pages or accounts, upload files automatically, or post for you. You still choose the file and upload it in the browser. Full browser automation is not in this build.
+- Video transcripts are not sent to the assistant; it works with links, local paths, counts, labels, platforms and captions.
 
 ## Legal pages
 

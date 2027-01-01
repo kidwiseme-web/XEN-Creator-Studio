@@ -242,6 +242,12 @@ export function PostWorkspace({ visible }: { visible: boolean }) {
   useEffect(() => { store(destinationsKey, destinations); }, [destinations]);
   useEffect(() => { store(queueKey, queue); }, [queue]);
   useEffect(() => {
+    const reload = () => { setDraftState(loadDraft()); setQueue(loadQueue()); };
+    window.addEventListener("xen-post-draft", reload);
+    return () => window.removeEventListener("xen-post-draft", reload);
+  }, []);
+  useEffect(() => { if (visible) setDraftState(loadDraft()); }, [visible]);
+  useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30000);
     return () => window.clearInterval(timer);
   }, []);

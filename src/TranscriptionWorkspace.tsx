@@ -5,7 +5,7 @@ import { shortTime } from "./ClipFinder";
 
 export type Segment = { startMs: number; endMs: number; text: string };
 export type TranscriptCut = { startMs: number; endMs: number };
-type Transcript = {
+export type Transcript = {
   source: string;
   segments: Segment[];
   contestedBoundaries: number;
@@ -36,7 +36,7 @@ function transcriptText(segments: Segment[]) {
   return segments.map(segment => segment.text.trim()).filter(Boolean).join("\n");
 }
 
-export function TranscriptionWorkspace({ visible, busy, hasProject, canPlace, seek, clipStartMs, run, place, cut, pauseCut, addHighlight, announce }: {
+export function TranscriptionWorkspace({ visible, busy, hasProject, canPlace, seek, clipStartMs, run, place, cut, pauseCut, addHighlight, announce, onTranscript }: {
   visible: boolean;
   busy: boolean;
   hasProject: boolean;
@@ -49,6 +49,7 @@ export function TranscriptionWorkspace({ visible, busy, hasProject, canPlace, se
   pauseCut: (minPauseMs: number) => Promise<{ cuts: number; removedMs: number } | null>;
   addHighlight: (name: string, startMs: number, endMs: number) => void;
   announce: (message: string) => void;
+  onTranscript?: (transcript: Transcript | null) => void;
 }) {
   const [status, setStatus] = useState<Status>();
   const [input, setInput] = useState<Input>("file");
@@ -65,6 +66,10 @@ export function TranscriptionWorkspace({ visible, busy, hasProject, canPlace, se
     void invoke<Status>("studio_transcription_status").then(result => { if (live) setStatus(result); }).catch(() => {});
     return () => { live = false; };
   }, [visible, status]);
+
+  useEffect(() => {
+    onTranscript?.(transcript ?? null);
+  }, [transcript, onTranscript]);
 
   function install() {
     void run("Verifying transcription pack", async operationId => {

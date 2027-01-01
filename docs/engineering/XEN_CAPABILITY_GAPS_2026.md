@@ -45,7 +45,7 @@ Closed in 0.1.46:
 Still open, in priority order:
 1. Save title and description separately from captions for each platform.
 2. Direct publishing connectors, only after demand is proven.
-3. Clip finder extras: automatic highlight suggestions (for example from the transcript or loudness), and applying project captions, music, text or logo to highlight clips.
+3. Clip finder extras: applying project captions, music, text or logo to highlight clips. Automatic highlight suggestions are done in 0.3.0 (see Gap A below).
 
 ## Direct upload connectors and limits
 
@@ -80,6 +80,14 @@ Recommendation: keep browser-assisted upload with prepared text and files as the
 - LinkedIn video requirements: https://www.linkedin.com/help/linkedin/answer/a7174587
 - Social video specs 2026: https://hellorecast.com/resources/social-media-video-specs
 - Social video length limits 2026: https://postmovo.com/blog/social-media-video-length-limits
+
+## Gap A: auto highlight suggestions — done in 0.3.0
+
+DONE (January 1, 2027). XEN 0.3.0 adds the Auto highlight finder in Studio, next to Clip finder. It reads the local transcript from the Whisper pack and the audio energy of the selected clip (FFmpeg streams one-second RMS levels; the whole audio is never loaded in memory). Each candidate range of 15 to 60 seconds is scored out of 100: length (15 points), speech density (30), sentence start and end (20), average loudness (20) and optional keyword match (15). The top 10 non-overlapping picks show start and end time, score out of 100, the first line of speech and a plain reason. Play preview jumps to the pick and plays it. Accept adds the pick to Clip finder as an editable range, and it exports vertical, square or wide like a manual range. Progress and Cancel are shown. Missing transcripts are reported in plain words with a Make transcript button. Empty runs say why: no transcript, too short, no speech or keyword not found. Whisper sound markers such as [BLANK_AUDIO] and [MUSIC] are ignored as no speech. Each run writes an admin audit entry.
+
+Run numbers on the installed 0.3.0 app (KIDWISE ASL SIGNING A-Z.mp4, 3:15.3, 195.3 s, in Downloads): 9 recognition windows, 6 picks (fewer than 10 because the 3:15 clip has 6 non-overlapping scored moments). Scores and ranges: #1 99/100 1:23.1 to 1:46.0 (22.9 s); #2 98/100 0:00.0 to 0:21.0 (21.0 s); #3 98/100 0:18.3 to 0:48.0 (29.7 s); #4 98/100 0:42.7 to 1:17.0 (34.3 s); #5 98/100 1:46.0 to 2:29.0 (43.0 s); #6 98/100 2:22.0 to 2:59.0 (37.0 s). Play preview jumped to 1:23.1 and played; Accept added 1:23.1 to 1:46.0 to Clip finder; export made one vertical MP4 (1080x1920, 22.93 s, h264 + AAC, mean volume -13.0 dB). A keyword run with "zebra" reported no match with 0 picks. The admin audit log recorded the run: action `studio highlights`, actor `studio (local user)`, detail "Found 6 pick(s) for KIDWISE ASL SIGNING A-Z.mp4 (top score 99 of 100, 83100 to 106000 ms)." On a silent 6:41 screen recording the earlier 0.3.0 candidate made 8 fake picks from `[BLANK_AUDIO]` markers; the scoring now ignores sound markers and reports no speech (covered by a unit test).
+
+Still open for highlights: applying captions, music, text or logo overlays to highlight clips; automatic suggestions without a transcript; persisting the transcript between sessions; and handling sources longer than one hour or previews over 48 MiB.
 
 ## Release 0.2.0 (January 1, 2027)
 

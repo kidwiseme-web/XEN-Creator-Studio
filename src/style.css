@@ -1098,3 +1098,14 @@ body.assistant-resizing { cursor: col-resize; user-select: none; }
   .assistant-chat-pane .assistant-chat { max-height: 56vh; min-height: 300px; }
   .assistant-preview { min-height: 280px; max-height: 70vh; }
 }
+
+.highlight-finder { display: grid; gap: 8px; }
+.highlight-finder > summary { cursor: pointer; font-weight: 600; }
+.highlight-missing { border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; background: var(--inset-surface); display: grid; gap: 8px; justify-items: start; }
+.highlight-missing p { margin: 0; }
+.highlight-picks { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.highlight-pick { border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; background: var(--inset-surface); display: grid; gap: 6px; }
+.highlight-pick-head { display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between; align-items: baseline; }
+.highlight-pick-head span { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.highlight-pick-line { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.highlight-pick-reason { margin: 0; font-size: 12px; color: var(--muted); }

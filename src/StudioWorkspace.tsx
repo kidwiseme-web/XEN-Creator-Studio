@@ -8,8 +8,9 @@ import { Timeline } from "./Timeline";
 import { LogoWorkspace, type Logo, type LogoSettings } from "./LogoWorkspace";
 import { TitleWorkspace, type Title } from "./TitleWorkspace";
 import { TransitionWorkspace, type Transition, type TransitionEdit } from "./TransitionWorkspace";
-import { TranscriptionWorkspace, type Segment as TranscriptSegment, type TranscriptCut, type TranscriptionJob } from "./TranscriptionWorkspace";
+import { TranscriptionWorkspace, type Segment as TranscriptSegment, type Transcript, type TranscriptCut, type TranscriptionJob } from "./TranscriptionWorkspace";
 import { ClipFinder } from "./ClipFinder";
+import { HighlightFinder } from "./HighlightFinder";
 import { ExportPlatformCheck } from "./ExportPlatformCheck";
 import { checkPlatform, estimateExport, type PlatformId } from "./platformChecks";
 import { CaptionWorkspace, type CaptionEdit, type CaptionTrack, type CaptionStyle } from "./CaptionWorkspace";
@@ -42,7 +43,7 @@ type View = {
   catalogNotice?: string | null;
   packageBytes?: number | null;
 };
-type Job = VoiceJob | TranscriptionJob | "Removing long pauses" | "Exporting highlight clips" | "Importing captions" | "Saving captions" | "Importing video" | "Exporting project package" | "Importing project package" | "Opening project" | "Saving project" | "Exporting MP4" | "Importing image" | "Preparing composition preview" | "Preparing clip preview" | "Importing audio" | "Reading waveform";
+type Job = VoiceJob | TranscriptionJob | "Finding highlights" | "Removing long pauses" | "Exporting highlight clips" | "Importing captions" | "Saving captions" | "Importing video" | "Exporting project package" | "Importing project package" | "Opening project" | "Saving project" | "Exporting MP4" | "Importing image" | "Preparing composition preview" | "Preparing clip preview" | "Importing audio" | "Reading waveform";
 type Replacement = "new" | "import" | "open" | "exit" | "import-package" | { recentId: string } | { templateId: TemplateId } | { customId: string };
 
 export type StudioStatus = { name: string; save: string; activity: string };
@@ -75,6 +76,11 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
   const [inspector, showInspector] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState<{ text: string; id: number } | null>(null);
+  const [studioTranscript, setStudioTranscript] = useState<Transcript | null>(null);
+
+  useEffect(() => {
+    setStudioTranscript(null);
+  }, [view.selectedClipId, view.sourceName, view.projectName]);
   const noticeSequence = useRef(0);
   const [cancelling, setCancelling] = useState(false);
   const [exportPlatform, setExportPlatform] = useState<PlatformId>("youtube");
@@ -498,6 +504,15 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
     rangeStop.current = null;
     video.current.currentTime = Math.min(video.current.duration, Math.max(0, seconds));
     setPosition(video.current.currentTime);
+  }
+
+  function playRange(startSeconds: number, endSeconds: number) {
+    if (!video.current || !ready || compositionMode) return;
+    if (sequenceRun.current) stopSequence();
+    rangeStop.current = endSeconds;
+    video.current.currentTime = Math.max(0, startSeconds);
+    setPosition(video.current.currentTime);
+    if (video.current.paused) void video.current.play().catch(fail);
   }
 
   function play() {
@@ -1045,7 +1060,7 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
         {phaseDetail && <p className="studio-phase-detail">{phaseDetail}</p>}
         <progress aria-label={phase ?? job} max={100} value={percent} />
       </div>
-      {(job === "Transcribing local media" || job === "Verifying transcription pack" || job === "Removing long pauses" || job === "Generating voice" || job === "Verifying voice pack" || job === "Importing video" || job === "Importing audio" || job === "Reading waveform" || job === "Exporting MP4" || job === "Exporting highlight clips" || job === "Exporting project package" || job === "Importing project package" || job === "Importing image" || (job === "Preparing composition preview" || job === "Preparing clip preview")) && <button className="secondary" aria-disabled={cancelling || undefined} onClick={cancel}>Cancel operation</button>}
+      {(job === "Transcribing local media" || job === "Verifying transcription pack" || job === "Finding highlights" || job === "Removing long pauses" || job === "Generating voice" || job === "Verifying voice pack" || job === "Importing video" || job === "Importing audio" || job === "Reading waveform" || job === "Exporting MP4" || job === "Exporting highlight clips" || job === "Exporting project package" || job === "Importing project package" || job === "Importing image" || (job === "Preparing composition preview" || job === "Preparing clip preview")) && <button className="secondary" aria-disabled={cancelling || undefined} onClick={cancel}>Cancel operation</button>}
     </div>}
     <Timeline clips={view.clips} selected={view.selectedClipId} position={timelinePosition} limit={view.clipLimit}
       busy={job !== null} playing={sequencePlaying} canUndo={view.canUndo} canRedo={view.canRedo}
@@ -1060,7 +1075,18 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
       hasProject={hasProject} canPlace={Boolean(view.captions && !view.captions.stale)}
       seek={ready && !compositionMode ? seek : undefined}
       clipStartMs={view.trim ? Math.round(view.trim.startUs / 1000) : 0}
-      run={withJob} place={placeTranscript} cut={cutTranscript} pauseCut={pauseCut} addHighlight={addHighlightFromTranscript} announce={announce} />
+      run={withJob} place={placeTranscript} cut={cutTranscript} pauseCut={pauseCut} addHighlight={addHighlightFromTranscript} announce={announce}
+      onTranscript={setStudioTranscript} />
+    <HighlightFinder busy={job !== null} hasEditor={hasEditor}
+      sourceName={view.sourceName}
+      clipStartMs={view.trim ? Math.round(view.trim.startUs / 1000) : 0}
+      durationMs={view.trim ? Math.round((view.trim.endUs - view.trim.startUs) / 1000) : Math.round((view.media?.durationUs ?? 0) / 1000)}
+      clipKey={(view.selectedClipId ?? "") + "|" + (view.sourceName ?? "") + "|" + view.projectName}
+      transcript={studioTranscript}
+      onTranscriptReady={setStudioTranscript}
+      seek={ready && !compositionMode ? seek : undefined}
+      playRange={ready && !compositionMode ? playRange : undefined}
+      run={withJob} announce={announce} reportProgress={setProgress} />
     <ClipFinder busy={job !== null} hasEditor={hasEditor}
       projectName={view.projectName} sourceName={view.sourceName}
       durationMs={Math.round((view.media?.durationUs ?? 0) / 1000)}

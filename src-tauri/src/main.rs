@@ -1263,6 +1263,7 @@ fn main() {
             studio::package::post_pick_video,
             studio::package::post_check_video,
             studio::clipfinder::studio_clip_export,
+            studio::highlights::studio_highlights_find,
             studio::textedit::studio_transcript_cut,
             studio::textedit::studio_pause_cut,
             studio::library::library_catalog,

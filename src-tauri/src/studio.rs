@@ -129,6 +129,8 @@ pub(crate) mod thumbnail;
 pub(crate) mod package;
 #[path = "studio_clipfinder.rs"]
 pub(crate) mod clipfinder;
+#[path = "studio_highlights.rs"]
+pub(crate) mod highlights;
 #[path = "studio_textedit.rs"]
 pub(crate) mod textedit;
 

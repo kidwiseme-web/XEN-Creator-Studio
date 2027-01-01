@@ -2,7 +2,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 
-type ToolRun = { tool: string; ok: boolean; summary: string };
+type ToolRun = { tool: string; ok: boolean; summary: string; jobId?: string | null; undoable?: boolean };
 type Artifact = { path: string; label: string; kind: string };
 type PostDraft = { platform: string; caption: string; hashtags: string; videoPath: string };
 type Attachment = { path: string; name: string; kind: string; size: number };
@@ -37,6 +37,8 @@ type View = {
   messages: ChatMessage[];
   browser: BrowserState;
   downloadsFolder: string;
+  pending: PendingView | null;
+  jobs: JobEntry[];
 };
 type ModelList = { models: string[]; message: string };
 type McpTool = { name: string; description: string };
@@ -56,6 +58,24 @@ type BrowserState = {
   message: string;
 };
 type FacebookPage = { name: string; url: string };
+type PreviewAction = {
+  action: string; title: string; summary: string; inputs: string[];
+  outputFolder: string; outputs: string[]; outputCount: number;
+  filesNote: string; estimate: string; undoable: boolean; undoNote: string; warning: string;
+};
+type PendingView = {
+  id: string; createdAt: number; prompt: string; say: string; notes: string[];
+  actions: PreviewAction[]; post: PostDraft | null; usedModel: string | null;
+};
+type JobEntry = {
+  id: string; at: number; prompt: string; action: string; actionTitle: string;
+  inputs: string[]; outputs: string[]; outputFolder: string; ok: boolean; summary: string;
+  undoable: boolean; undoNote: string; undoneAt: number | null; undoSummary: string | null;
+};
+type LocalPreview =
+  | { kind: "post"; prompt: string; post: PostDraft; actions: PreviewAction[] }
+  | { kind: "facebook"; prompt: string; actions: PreviewAction[] }
+  | { kind: "connector"; prompt: string; connectorId: string; tool: string; args: Record<string, unknown>; actions: PreviewAction[] };
 
 const examplePrompts = [
   "Split the attached video into 5 reels titled \"My Series\" for Facebook",
@@ -68,6 +88,42 @@ const VIDEO_EXT = ["mp4", "mov", "mkv", "webm", "avi", "m4v", "flv", "wmv"];
 const AUDIO_EXT = ["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"];
 const DOC_EXT = ["txt", "md", "json", "csv", "srt", "vtt", "pdf", "doc", "docx"];
 const MAX_ATTACHMENTS = 6;
+
+function formatWhen(at: number) {
+  try {
+    return new Date(at).toLocaleString();
+  } catch {
+    return String(at);
+  }
+}
+
+function PreviewActions({ actions }: { actions: PreviewAction[] }) {
+  return <ol className="assistant-preview-actions">
+    {actions.map((action, index) => <li key={index} className="assistant-preview-action">
+      <h3>{index + 1}. {action.title}</h3>
+      <p>{action.summary}</p>
+      {action.warning && <p className="message error" role="alert">{action.warning}</p>}
+      <dl className="assistant-preview-facts">
+        <dt>Input</dt>
+        <dd>{action.inputs.length > 0 ? action.inputs.join("; ") : "None"}</dd>
+        <dt>Output folder</dt>
+        <dd>{action.outputFolder || "No folder. This action does not write files."}</dd>
+        <dt>Output files</dt>
+        <dd>{action.outputs.length > 0
+          ? <ul className="assistant-preview-files">{action.outputs.map((file, fileIndex) => <li key={fileIndex}>{file}</li>)}</ul>
+          : action.filesNote}</dd>
+        <dt>File count</dt>
+        <dd>{action.outputCount} {action.outputCount === 1 ? "file" : "files"}{action.outputFolder ? " in " + action.outputFolder : ""}</dd>
+        <dt>Estimate</dt>
+        <dd>{action.estimate}</dd>
+        <dt>Undo</dt>
+        <dd>{action.undoable
+          ? "Can be undone after it finishes. " + action.undoNote
+          : "Cannot be undone. " + action.undoNote}</dd>
+      </dl>
+    </li>)}
+  </ol>;
+}
 
 function previewUrl(path: string) {
   try {
@@ -137,7 +193,7 @@ function writeNumber(key: string, value: number) {
 
 export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; onNavigate: (destination: "Post") => void }) {
   const [view, setView] = useState<View | null>(null);
-  const [tab, setTab] = useState<"chat" | "setup">("chat");
+  const [tab, setTab] = useState<"chat" | "jobs" | "setup">("chat");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -179,6 +235,12 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
   const [fbPageChoice, setFbPageChoice] = useState("");
   const [fbPageValue, setFbPageValue] = useState("");
   const [fbPages, setFbPages] = useState<FacebookPage[]>([]);
+  const [localPreview, setLocalPreview] = useState<LocalPreview | null>(null);
+  const [undoConfirm, setUndoConfirm] = useState("");
+  const [undoBusy, setUndoBusy] = useState(false);
+  const [clearConfirm, setClearConfirm] = useState(false);
+  const [clearBusy, setClearBusy] = useState(false);
+  const cancelRestore = useRef<{ text: string; attachments: AttachmentView[] } | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
 
@@ -392,17 +454,131 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
       const paths = attachments.map(item => item.path);
       const next = await invoke<View>("assistant_chat", { text: value, attachments: paths });
       setView(next);
-      setText("");
-      setAttachments([]);
       setSelectedArtifact("");
-      if (autoPost) {
-        const withPost = [...next.messages].reverse().find(message => message.role === "assistant" && message.post);
-        if (withPost?.post) sendToPost(withPost.post);
+      if (next.pending) {
+        cancelRestore.current = { text: value, attachments };
+        setText("");
+        setAttachments([]);
+        setLocalPreview(null);
+        setNotice("Review the preview below. Nothing runs until you click Continue.");
+      } else {
+        setText("");
+        setAttachments([]);
+        if (autoPost) {
+          const withPost = [...next.messages].reverse().find(message => message.role === "assistant" && message.post);
+          if (withPost?.post) requestSendToPost(withPost.post, "Auto-send draft to Post");
+        }
       }
     } catch (reason) {
       setError(String(reason));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function continuePending() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await invoke<View>("assistant_continue");
+      setView(next);
+      cancelRestore.current = null;
+      setNotice("Finished. Check the result below, or open the Job log.");
+      if (autoPost) {
+        const withPost = [...next.messages].reverse().find(message => message.role === "assistant" && message.post);
+        if (withPost?.post) requestSendToPost(withPost.post, "Auto-send draft to Post");
+      }
+    } catch (reason) {
+      setError(String(reason));
+      try { setView(await invoke<View>("assistant_snapshot")); } catch { /* keep the shown error */ }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancelPending() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await invoke<View>("assistant_cancel");
+      setView(next);
+      if (cancelRestore.current) {
+        setText(cancelRestore.current.text);
+        setAttachments(cancelRestore.current.attachments);
+        cancelRestore.current = null;
+      }
+      setNotice("Canceled. Nothing ran and no files changed.");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function cancelLocalPreview() {
+    setLocalPreview(null);
+    setNotice("Canceled. Nothing ran and no files changed.");
+    setError("");
+  }
+
+  async function undoJob(jobId: string) {
+    if (undoBusy) return;
+    setUndoBusy(true);
+    setError("");
+    try {
+      const next = await invoke<View>("assistant_undo_job", { jobId });
+      setView(next);
+      setUndoConfirm("");
+      const job = next.jobs.find(item => item.id === jobId);
+      setNotice(job?.undoSummary ? "Undo: " + job.undoSummary : "Undone.");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setUndoBusy(false);
+    }
+  }
+
+  async function clearJobLog() {
+    if (clearBusy) return;
+    setClearBusy(true);
+    setError("");
+    try {
+      const next = await invoke<View>("assistant_clear_jobs");
+      setView(next);
+      setClearConfirm(false);
+      setUndoConfirm("");
+      setNotice("Cleared the job log.");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setClearBusy(false);
+    }
+  }
+
+  async function openJobFolder(job: JobEntry) {
+    setError("");
+    if (job.undoneAt) {
+      setNotice("This job was undone, so its output folder was removed.");
+      return;
+    }
+    if (!job.outputFolder) {
+      setNotice("This job has no output folder to open.");
+      return;
+    }
+    await openPath(job.outputFolder);
+  }
+
+  async function logUiAction(prompt: string, action: string, title: string, inputs: string[], ok: boolean, summary: string, undoNote: string) {
+    try {
+      const next = await invoke<View>("assistant_log_ui_action", {
+        prompt, action, title, inputs, outputs: [], ok, summary, undoable: false, undoNote,
+      });
+      setView(next);
+    } catch (reason) {
+      setError(String(reason));
     }
   }
 
@@ -462,7 +638,35 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
     } catch { /* keep the shown error */ }
   }
 
-  async function startFacebookPost() {
+  function requestStartFacebookPost() {
+    if (browserBusy) return;
+    const createPage = fbPageChoice === "__create";
+    const customPage = fbPageChoice === "__custom";
+    if ((createPage || customPage) && !fbPageValue.trim()) {
+      setError(createPage ? "Enter the name of the new Facebook Page." : "Enter a Facebook Page link or name.");
+      return;
+    }
+    const page = createPage || customPage ? fbPageValue.trim() : fbPageChoice || "your current Facebook Page or profile";
+    const actions: PreviewAction[] = [{
+      action: "publish_facebook",
+      title: "Open Chromium and prepare the post",
+      summary: `Open Chromium with your Facebook session, upload ${fbVideos.length} reel(s) to ${page} and fill the caption and hashtags. Nothing is published until you click Publish to Facebook in the confirmation step.`,
+      inputs: fbVideos.length > 0 ? fbVideos : ["No reel videos chosen"],
+      outputFolder: "",
+      outputs: [],
+      outputCount: 0,
+      filesNote: "0 files. This opens Chromium and prepares a post.",
+      estimate: "No local files change. A published post is public on Facebook.",
+      undoable: false,
+      undoNote: "A Post send cannot be undone. XEN cannot remove a published post from Facebook.",
+      warning: fbVideos.length === 0 ? "This will fail: No reel videos are ready to post." : "",
+    }];
+    setError("");
+    setNotice("");
+    setLocalPreview({ kind: "facebook", prompt: "Post reels with Chromium", actions });
+  }
+
+  async function performFacebookStart() {
     if (browserBusy) return;
     const createPage = fbPageChoice === "__create";
     const customPage = fbPageChoice === "__custom";
@@ -527,7 +731,33 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
     }
   }
 
-  function sendToPost(post: PostDraft) {
+  function requestSendToPost(post: PostDraft, prompt?: string) {
+    const platforms = ["youtube", "tiktok", "instagram", "facebook", "threads", "x", "snapchat", "linkedin"];
+    const platform = platforms.includes(post.platform) ? post.platform : "instagram";
+    const actions: PreviewAction[] = [{
+      action: "send_to_post",
+      title: "Send draft to Post",
+      summary: `Open Post with the caption and hashtags for ${platform}. Nothing is published.`,
+      inputs: [
+        post.videoPath ? "Video: " + post.videoPath : "No video file linked yet",
+        "Caption: " + (post.caption || "New video"),
+        "Hashtags: " + (post.hashtags || "None"),
+      ],
+      outputFolder: "",
+      outputs: [],
+      outputCount: 0,
+      filesNote: "0 files. No files change.",
+      estimate: "No files change. The draft fills the Post editor.",
+      undoable: false,
+      undoNote: "A Post send cannot be undone. You can edit or replace the draft in Post.",
+      warning: "",
+    }];
+    setError("");
+    setNotice("");
+    setLocalPreview({ kind: "post", prompt: prompt ?? "Send the post package to Post", post, actions });
+  }
+
+  async function performSendToPost(post: PostDraft, prompt: string) {
     const platforms = ["youtube", "tiktok", "instagram", "facebook", "threads", "x", "snapchat", "linkedin"];
     const platform = platforms.includes(post.platform) ? post.platform : "instagram";
     let drafts: Record<string, { caption: string; hashtags: string; thumbnail: string }> = {};
@@ -546,14 +776,56 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
       hashtags: post.hashtags.slice(0, 2000),
       thumbnail: previous?.thumbnail ?? "",
     };
+    let ok = true;
     try {
       localStorage.setItem("xen.post.draft", JSON.stringify({ platform, drafts }));
       window.dispatchEvent(new Event("xen-post-draft"));
+    } catch {
+      ok = false;
+    }
+    const summary = ok
+      ? `Sent the caption and hashtags to Post for ${platform}. Nothing was published.`
+      : `The post draft could not be saved. Next step: ${nextStepFor("send_to_post")}`;
+    await logUiAction(prompt, "send_to_post", "Send to Post", post.videoPath ? [post.videoPath] : [], ok, summary, "A Post send cannot be undone. Edit the draft or choose a different video in Post if needed.");
+    if (ok) {
       setNotice("Draft sent to Post for " + platform + ". Choose the video file there to upload it.");
       setError("");
       onNavigate("Post");
-    } catch {
-      setError("The post draft could not be saved.");
+    } else {
+      setError(summary);
+    }
+  }
+
+  function nextStepFor(action: string) {
+    if (action === "send_to_post") return "Check that this app can save local data, then try again.";
+    if (action === "mcp_call") return "Check the connector in AI and connectors, then try again.";
+    return "Check the request and try again.";
+  }
+
+  async function continueLocalPreview() {
+    if (!localPreview || busy) return;
+    const preview = localPreview;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      if (preview.kind === "post") {
+        setLocalPreview(null);
+        await performSendToPost(preview.post, preview.prompt);
+      } else if (preview.kind === "facebook") {
+        setLocalPreview(null);
+        await performFacebookStart();
+      } else {
+        const connector = view?.connectors.find(item => item.id === preview.connectorId);
+        setLocalPreview(null);
+        if (!connector) {
+          setError("The connector was not found. Refresh the page and try again.");
+        } else {
+          await performConnectorRun(connector, preview.tool, preview.args, preview.prompt);
+        }
+      }
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -599,7 +871,7 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
     }
   }
 
-  async function runTool(connector: Connector) {
+  function requestRunTool(connector: Connector) {
     const tool = toolChoice[connector.id] ?? tests[connector.id]?.tools[0]?.name ?? "";
     if (!tool) {
       setError("Test this connector first to list its tools.");
@@ -616,14 +888,39 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
       setError("Tool arguments must be a JSON object.");
       return;
     }
+    const parsed = args as Record<string, unknown>;
+    const actions: PreviewAction[] = [{
+      action: "mcp_call",
+      title: "Run connector tool",
+      summary: `Call "${tool}" on the connector "${connector.name}".`,
+      inputs: [`Connector: ${connector.name}`, `Tool: ${tool}`, `Arguments: ${JSON.stringify(parsed)}`],
+      outputFolder: "",
+      outputs: [],
+      outputCount: 0,
+      filesNote: "0 files. This calls a connector, not a local file.",
+      estimate: "No local files change. The connector may change data in the connected service.",
+      undoable: false,
+      undoNote: "A connector call cannot be undone by XEN. Check the connected service if you need to change its data.",
+      warning: "",
+    }];
+    setError("");
+    setNotice("");
+    setLocalPreview({ kind: "connector", prompt: `Run connector tool ${tool} on ${connector.name}`, connectorId: connector.id, tool, args: parsed, actions });
+  }
+
+  async function performConnectorRun(connector: Connector, tool: string, args: Record<string, unknown>, prompt: string) {
     setConnBusy(connector.id + "call");
     setError("");
     try {
       const result = await invoke<ConnectorCall>("assistant_connector_call", { id: connector.id, tool, arguments: args });
       setCallResult(current => ({ ...current, [connector.id]: result.message + "\n\n" + result.result }));
       setNotice(result.message);
+      await logUiAction(prompt, "mcp_call", "Run connector tool", [`Connector: ${connector.name}`, `Tool: ${tool}`], true, result.message, "A connector call cannot be undone by XEN. Check the connected service if you need to change its data.");
     } catch (reason) {
-      setError(String(reason));
+      const message = String(reason);
+      setError(message);
+      const summary = message.replace(/\.\s*$/, "") + ". Next step: " + nextStepFor("mcp_call");
+      await logUiAction(prompt, "mcp_call", "Run connector tool", [`Connector: ${connector.name}`, `Tool: ${tool}`], false, summary, "The job failed, so there is nothing to undo.");
     } finally {
       setConnBusy("");
     }
@@ -807,6 +1104,7 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
       </div>
       <div className="studio-actions" role="group" aria-label="Assistant tabs">
         <button type="button" className="secondary" aria-pressed={tab === "chat"} onClick={() => setTab("chat")}>Chat</button>
+        <button type="button" className="secondary" aria-pressed={tab === "jobs"} onClick={() => setTab("jobs")}>Job log{view && view.jobs.length > 0 ? " (" + view.jobs.length + ")" : ""}</button>
         <button type="button" className="secondary" aria-pressed={tab === "setup"} onClick={() => setTab("setup")}>AI and connectors</button>
       </div>
     </div>
@@ -865,7 +1163,15 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
           </div>}
           {message.text && <p className="assistant-text">{message.text}</p>}
           {message.toolRuns.length > 0 && <div className="assistant-tools">
-            {message.toolRuns.map((run, index) => <span key={index} className={"assistant-tool " + (run.ok ? "ok" : "fail")}>{run.tool}: {run.summary}</span>)}
+            {message.toolRuns.map((run, index) => <div key={index} className={"assistant-tool " + (run.ok ? "ok" : "fail")}>
+              <span>{run.tool}: {run.summary}</span>
+              {run.jobId && run.undoable && !(view.jobs.find(job => job.id === run.jobId)?.undoneAt) && <span className="assistant-tool-undo">
+                {undoConfirm === run.jobId ? <>
+                  <button type="button" className="primary" disabled={undoBusy} onClick={() => void undoJob(run.jobId as string)}>{undoBusy ? "Undoing…" : "Confirm undo"}</button>
+                  <button type="button" className="secondary" disabled={undoBusy} onClick={() => setUndoConfirm("")}>Keep files</button>
+                </> : <button type="button" className="secondary" disabled={undoBusy} onClick={() => setUndoConfirm(run.jobId as string)}>Undo</button>}
+              </span>}
+            </div>)}
           </div>}
           {message.artifacts.length > 0 && <div className="assistant-artifacts">
             {message.artifacts.map((artifact, index) => <div key={index} className={"assistant-artifact" + (activeArtifact?.path === artifact.path ? " selected" : "")}>
@@ -883,7 +1189,7 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
             <p>{message.post.caption}</p>
             <p className="muted">{message.post.hashtags}</p>
             <div className="studio-actions">
-              <button type="button" className="primary" onClick={() => sendToPost(message.post as PostDraft)}>Send to Post</button>
+              <button type="button" className="primary" onClick={() => requestSendToPost(message.post as PostDraft)}>Send to Post</button>
               {message.post.platform === "facebook" && <button type="button" className="secondary" disabled={browserBusy !== "" || view.browser.pendingConfirmation} onClick={() => openFacebookDialog(message)}>Post reels with Chromium</button>}
               {message.post.videoPath && <button type="button" className="secondary" onClick={() => void openPath(message.post!.videoPath)}>Show video file</button>}
             </div>
@@ -892,6 +1198,28 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
         {busy && <p className="assistant-working" role="status">Working on your request…</p>}
         <div ref={bottom} />
       </div>
+      {view.pending && <div className="assistant-preview-card panel" role="region" aria-label="Action preview">
+        <h2>Preview: nothing has run yet</h2>
+        <p className="muted">Request: {view.pending.prompt}</p>
+        {view.pending.say && <p>{view.pending.say}</p>}
+        {view.pending.notes.map((note, index) => <p key={index} className="message error" role="alert">{note}</p>)}
+        <PreviewActions actions={view.pending.actions} />
+        <p className="muted">Continue runs these actions now. Cancel leaves every file and setting unchanged.</p>
+        <div className="studio-actions">
+          <button type="button" className="primary" disabled={busy} onClick={() => void continuePending()}>{busy ? "Working…" : "Continue"}</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => void cancelPending()}>Cancel</button>
+        </div>
+      </div>}
+      {localPreview && <div className="assistant-preview-card panel" role="region" aria-label="Action preview">
+        <h2>Preview: nothing has run yet</h2>
+        <p className="muted">Request: {localPreview.prompt}</p>
+        <PreviewActions actions={localPreview.actions} />
+        <p className="muted">Continue runs this action now. Cancel leaves every file and setting unchanged.</p>
+        <div className="studio-actions">
+          <button type="button" className="primary" disabled={busy || browserBusy !== "" || connBusy !== ""} onClick={() => void continueLocalPreview()}>{busy || browserBusy !== "" || connBusy !== "" ? "Working…" : "Continue"}</button>
+          <button type="button" className="secondary" disabled={busy || browserBusy !== "" || connBusy !== ""} onClick={cancelLocalPreview}>Cancel</button>
+        </div>
+      </div>}
       {view.browser && view.browser.steps.length > 0 && <div className={"assistant-browser panel" + (view.browser.pendingConfirmation ? " pending" : "")} aria-label="Facebook browser steps">
         <div className="assistant-browser-head">
           <h2>Facebook browser</h2>
@@ -996,12 +1324,50 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
           <p>{latestPost.caption}</p>
           <p className="muted">{latestPost.hashtags}</p>
           <div className="studio-actions">
-            <button type="button" className="primary" onClick={() => sendToPost(latestPost)}>Send to Post</button>
+            <button type="button" className="primary" onClick={() => requestSendToPost(latestPost)}>Send to Post</button>
             {latestPost.platform === "facebook" && latestPostMessage && <button type="button" className="secondary" disabled={browserBusy !== "" || view.browser.pendingConfirmation} onClick={() => openFacebookDialog(latestPostMessage)}>Post reels with Chromium</button>}
           </div>
         </div>}
       </aside>
       </div>
+    </>}
+
+    {tab === "jobs" && view && <>
+      <div className="assistant-jobs-head">
+        <p className="muted">Every assistant job on this PC, newest first. XEN keeps the latest 100 jobs. Click a job line to open its output folder. Undo asks for one confirm.</p>
+        <div className="studio-actions">
+          {clearConfirm ? <>
+            <button type="button" className="primary" disabled={clearBusy} onClick={() => void clearJobLog()}>{clearBusy ? "Clearing…" : "Confirm clear"}</button>
+            <button type="button" className="secondary" disabled={clearBusy} onClick={() => setClearConfirm(false)}>Keep log</button>
+          </> : <button type="button" className="secondary" disabled={busy || view.jobs.length === 0} onClick={() => setClearConfirm(true)}>Clear job log</button>}
+        </div>
+      </div>
+      {view.jobs.length === 0
+        ? <div className="panel"><p>No jobs yet. Send a request in Chat, check the preview, then click Continue. The finished job appears here.</p></div>
+        : <ul className="assistant-jobs">
+          {view.jobs.map(job => <li key={job.id} className={"assistant-job " + (job.ok ? "ok" : "fail")}>
+            <button type="button" className="assistant-job-main" onClick={() => void openJobFolder(job)} title={job.outputFolder ? "Open output folder: " + job.outputFolder : "This job has no output folder"}>
+              <span className="assistant-job-top">
+                <strong>{job.actionTitle}</strong>
+                <span className={"assistant-job-state " + (job.ok ? "ok" : "fail")}>{job.ok ? "Success" : "Failed"}</span>
+                <span className="muted">{formatWhen(job.at)}</span>
+              </span>
+              <span><b>Prompt:</b> {job.prompt}</span>
+              <span><b>Action:</b> {job.action}</span>
+              <span><b>Inputs:</b> {job.inputs.length > 0 ? job.inputs.join("; ") : "None"}</span>
+              <span><b>Outputs:</b> {job.outputs.length > 0 ? job.outputs.join("; ") : "No files created"}{job.outputFolder ? " · Folder: " + job.outputFolder : ""}</span>
+              <span><b>Result:</b> {job.summary}</span>
+              {job.undoneAt && <span><b>Undo:</b> {job.undoSummary || "Undone."} ({formatWhen(job.undoneAt)})</span>}
+              {!job.undoable && !job.undoneAt && <span className="muted"><b>Undo:</b> Cannot be undone. {job.undoNote}</span>}
+            </button>
+            {job.undoable && !job.undoneAt && <div className="assistant-job-undo">
+              {undoConfirm === job.id ? <>
+                <button type="button" className="primary" disabled={undoBusy} onClick={() => void undoJob(job.id)}>{undoBusy ? "Undoing…" : "Confirm undo"}</button>
+                <button type="button" className="secondary" disabled={undoBusy} onClick={() => setUndoConfirm("")}>Keep files</button>
+              </> : <button type="button" className="secondary" disabled={undoBusy} onClick={() => setUndoConfirm(job.id)}>Undo</button>}
+            </div>}
+          </li>)}
+        </ul>}
     </>}
 
     {tab === "setup" && view && <>
@@ -1149,7 +1515,7 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
                 <label>Arguments (JSON)
                   <textarea rows={2} value={toolArgs[connector.id] ?? "{}"} onChange={event => setToolArgs(current => ({ ...current, [connector.id]: event.target.value }))} />
                 </label>
-                <button type="button" className="primary" disabled={connBusy !== ""} onClick={() => void runTool(connector)}>{connBusy === connector.id + "call" ? "Running…" : "Run tool"}</button>
+                <button type="button" className="primary" disabled={connBusy !== ""} onClick={() => requestRunTool(connector)}>{connBusy === connector.id + "call" ? "Running…" : "Run tool"}</button>
                 {callResult[connector.id] && <pre className="assistant-result">{callResult[connector.id]}</pre>}
               </>}
             </div>}
@@ -1187,7 +1553,7 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
           <input type="text" value={fbHashtags} maxLength={2000} disabled={browserBusy !== ""} onChange={event => setFbHashtags(event.target.value)} />
         </label>
         <div className="studio-actions">
-          <button type="button" className="primary" disabled={browserBusy !== "" || fbVideos.length === 0} onClick={() => void startFacebookPost()}>{browserBusy === "start" ? "Opening Chromium…" : "Open Chromium and prepare reel"}</button>
+          <button type="button" className="primary" disabled={browserBusy !== "" || fbVideos.length === 0} onClick={requestStartFacebookPost}>{browserBusy === "start" ? "Opening Chromium…" : "Open Chromium and prepare reel"}</button>
           <button type="button" className="secondary" disabled={browserBusy !== ""} onClick={() => setFbOpen(false)}>Cancel</button>
         </div>
       </div>

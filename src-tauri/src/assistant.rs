@@ -37,6 +37,7 @@ const MAX_MESSAGES: usize = 60;
 const MAX_TEXT: usize = 8000;
 const MAX_ACTIONS: usize = 8;
 const MAX_ATTACHMENTS: usize = 6;
+const MAX_JOBS: usize = 100;
 const MAX_ATTACHMENT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 const OLLAMA_TAGS_URL: &str = "http://127.0.0.1:11434/api/tags";
@@ -313,12 +314,16 @@ pub(crate) struct PostDraft {
     pub video_path: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ToolRun {
     pub tool: String,
     pub ok: bool,
     pub summary: String,
+    #[serde(default)]
+    pub job_id: Option<String>,
+    #[serde(default)]
+    pub undoable: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -376,9 +381,11 @@ pub(crate) struct AssistantView {
     pub messages: Vec<ChatMessage>,
     pub browser: browser::BrowserState,
     pub downloads_folder: String,
+    pub pending: Option<PendingView>,
+    pub jobs: Vec<JobEntry>,
 }
 
-#[derive(Deserialize, Debug, Default)]
+#[derive(Clone, Deserialize, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Plan {
     say: String,
@@ -386,7 +393,7 @@ struct Plan {
     post: Option<PostDraft>,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Clone, Deserialize, Debug, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", rename_all_fields = "camelCase", deny_unknown_fields)]
 enum PlanAction {
     Download {
@@ -422,6 +429,838 @@ enum PlanAction {
         page: Option<String>,
         create_page: Option<bool>,
     },
+}
+
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct PreviewAction {
+    pub action: String,
+    pub title: String,
+    pub summary: String,
+    pub inputs: Vec<String>,
+    pub output_folder: String,
+    pub outputs: Vec<String>,
+    pub output_count: usize,
+    pub files_note: String,
+    pub estimate: String,
+    pub undoable: bool,
+    pub undo_note: String,
+    pub warning: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct PlannedClip {
+    path: String,
+    label: String,
+    format: String,
+    start_ms: u64,
+    end_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", rename_all_fields = "camelCase", deny_unknown_fields)]
+enum PreparedAction {
+    Download {
+        url: String,
+        mode: String,
+        folder: String,
+    },
+    CreateReels {
+        input: String,
+        title: String,
+        style: String,
+        start_number: u32,
+        start_season: u32,
+        per_season: u32,
+        count: Option<u32>,
+        part_seconds: Option<f64>,
+        formats: Vec<String>,
+        folder: String,
+        outputs: Vec<PlannedClip>,
+        fail_reason: Option<String>,
+        dynamic: bool,
+    },
+    OpenBrowser {
+        platform: String,
+        page_url: Option<String>,
+    },
+    OpenFolder {
+        path: String,
+    },
+    McpCall {
+        connector: String,
+        tool: String,
+        arguments: Option<Value>,
+    },
+    PublishFacebook {
+        page: Option<String>,
+        create_page: bool,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct PendingFile {
+    id: String,
+    created_at: u64,
+    prompt: String,
+    say: String,
+    post: Option<PostDraft>,
+    attachments: Vec<Attachment>,
+    used_model: Option<String>,
+    planning_runs: Vec<ToolRun>,
+    preview: Vec<PreviewAction>,
+    actions: Vec<PreparedAction>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PendingView {
+    pub id: String,
+    pub created_at: u64,
+    pub prompt: String,
+    pub say: String,
+    pub notes: Vec<String>,
+    pub actions: Vec<PreviewAction>,
+    pub post: Option<PostDraft>,
+    pub used_model: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct JobEntry {
+    pub id: String,
+    pub at: u64,
+    pub prompt: String,
+    pub action: String,
+    pub action_title: String,
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+    pub output_folder: String,
+    pub ok: bool,
+    pub summary: String,
+    pub undoable: bool,
+    pub undo_note: String,
+    pub undone_at: Option<u64>,
+    pub undo_summary: Option<String>,
+}
+
+struct PreviewEnv {
+    downloads_dir: PathBuf,
+    last_video: Option<String>,
+    recent_videos: Vec<String>,
+    allow_downloads: bool,
+    allow_exports: bool,
+    allow_browser_open: bool,
+    allow_connectors: bool,
+}
+
+struct PreparedPlan {
+    preview: Vec<PreviewAction>,
+    actions: Vec<PreparedAction>,
+}
+
+fn fmt_len(seconds: f64) -> String {
+    let total = seconds.max(0.0);
+    let minutes = (total / 60.0).floor() as u64;
+    let rest = total - minutes as f64 * 60.0;
+    format!("{}:{:04.1}", minutes, rest)
+}
+
+fn set_fail(warning: &mut String, message: impl Into<String>) {
+    if warning.is_empty() {
+        *warning = format!("This will fail: {}", message.into());
+    }
+}
+
+fn download_preview_warning(env: &PreviewEnv, url: &str, mode: &str, folder: &str) -> String {
+    let mut warning = String::new();
+    if !env.allow_downloads {
+        set_fail(&mut warning, "Downloads are disabled for the assistant by the admin.");
+    } else if let Err(error) = engine::validate_url(url) {
+        set_fail(&mut warning, error);
+    }
+    if warning.is_empty() && !matches!(mode, "best" | "mp4" | "mp3" | "m4a") {
+        set_fail(&mut warning, format!("Unknown download mode \"{mode}\". Use best, mp4, mp3 or m4a."));
+    }
+    if warning.is_empty() && !folder.trim().is_empty() {
+        let path = PathBuf::from(folder);
+        if !crate::is_normal_windows_path(&path) {
+            set_fail(&mut warning, "Choose a full folder path on a local drive.");
+        } else if path.exists() && !path.is_dir() {
+            set_fail(&mut warning, "The output path is a file, not a folder.");
+        }
+    }
+    warning
+}
+
+fn build_preview(plan: &Plan, env: &PreviewEnv, probe: &dyn Fn(&Path) -> Result<f64, String>) -> PreparedPlan {
+    let mut preview: Vec<PreviewAction> = Vec::new();
+    let mut actions: Vec<PreparedAction> = Vec::new();
+    let mut last_video = env.last_video.clone();
+    let mut made_reels: Vec<String> = Vec::new();
+    let mut recent_videos = env.recent_videos.clone();
+    let mut after_download = false;
+    for action in &plan.actions {
+        match action {
+            PlanAction::Download { url, mode, folder } => {
+                let mode_value = mode.clone().unwrap_or_else(|| "best".into());
+                let requested_folder = folder.as_deref().map(str::trim).unwrap_or("");
+                let folder_path = if requested_folder.is_empty() {
+                    env.downloads_dir.join("downloads")
+                } else {
+                    PathBuf::from(requested_folder)
+                };
+                let folder_text = folder_path.to_string_lossy().into_owned();
+                let warning = download_preview_warning(env, url, &mode_value, requested_folder);
+                preview.push(PreviewAction {
+                    action: "download".into(),
+                    title: "Download media".into(),
+                    summary: format!("Download the link in {mode_value} mode into {folder_text}."),
+                    inputs: vec![url.clone()],
+                    output_folder: folder_text.clone(),
+                    outputs: Vec::new(),
+                    output_count: 1,
+                    files_note: "1 file. The site sets the file name, so XEN cannot show it before the download.".into(),
+                    estimate: "Size and length come from the site. XEN does not know them before the download.".into(),
+                    undoable: false,
+                    undo_note: "A download cannot be undone. If you do not want the file, delete it yourself.".into(),
+                    warning,
+                });
+                actions.push(PreparedAction::Download { url: url.clone(), mode: mode_value, folder: folder_text });
+                after_download = true;
+                last_video = None;
+            }
+            PlanAction::CreateReels { input, title, count, part_seconds, style, start_number, start_season, episodes_per_season, formats, output_folder } => {
+                let raw = input.clone().unwrap_or_default();
+                let wants_last = raw.trim().is_empty() || raw.trim() == "@last";
+                let input_text = if wants_last { last_video.clone() } else { Some(raw.clone()) };
+                let dynamic = wants_last && input_text.is_none() && after_download;
+                let mut warning = String::new();
+                if !env.allow_exports {
+                    set_fail(&mut warning, "Exports are disabled for the assistant by the admin.");
+                }
+                let style_value = style.clone().unwrap_or_else(|| "reel".into());
+                if warning.is_empty() && !matches!(style_value.as_str(), "reel" | "episode" | "part" | "movie" | "season") {
+                    set_fail(&mut warning, "Unknown label style. Use reel, episode, part, movie or season.");
+                }
+                let start_number_value = start_number.unwrap_or(1).clamp(1, 9999);
+                let start_season_value = start_season.unwrap_or(1).clamp(1, 99);
+                let per_season_value = episodes_per_season.unwrap_or(10).clamp(1, 500);
+                let mut chosen_formats = formats.clone().unwrap_or_else(|| vec!["vertical".into()]);
+                if chosen_formats.is_empty() {
+                    chosen_formats.push("vertical".into());
+                }
+                for format in &chosen_formats {
+                    if warning.is_empty() && !matches!(format.as_str(), "vertical" | "square" | "widescreen") {
+                        set_fail(&mut warning, "Formats must be vertical, square or widescreen.");
+                    }
+                }
+                chosen_formats.sort();
+                chosen_formats.dedup();
+                let title_text = title.clone().unwrap_or_default();
+                let input_path = input_text.as_ref().map(|value| PathBuf::from(value.trim().trim_matches('"')));
+                if input_path.is_none() && !dynamic {
+                    set_fail(&mut warning, "There is no downloaded or local video to split yet. Attach a video or give its full path.");
+                }
+                if warning.is_empty() {
+                    if let Some(path) = &input_path {
+                        if !crate::is_normal_windows_path(path) || !path.is_file() {
+                            set_fail(&mut warning, "The input video was not found. Give a full local file path.");
+                        }
+                    }
+                }
+                let display_title = if title_text.trim().is_empty() {
+                    input_path.as_ref().and_then(|path| path.file_stem()).and_then(|value| value.to_str()).unwrap_or("Video").to_string()
+                } else {
+                    title_text.trim().chars().take(60).collect()
+                };
+                let safe_title = safe_part(&display_title, "XEN-Assistant", 32);
+                let requested_output = output_folder.as_deref().map(str::trim).filter(|value| !value.is_empty());
+                let folder_path = match requested_output {
+                    Some(raw_folder) => {
+                        let path = PathBuf::from(raw_folder);
+                        if warning.is_empty() && !crate::is_normal_windows_path(&path) {
+                            set_fail(&mut warning, "Choose a full output folder path on a local drive.");
+                        } else if warning.is_empty() && path.exists() && !path.is_dir() {
+                            set_fail(&mut warning, "The output path is a file, not a folder.");
+                        }
+                        path
+                    }
+                    None => unique_folder(&env.downloads_dir, &format!("{safe_title}-{}", &Uuid::new_v4().simple().to_string()[..4])),
+                };
+                let folder_text = folder_path.to_string_lossy().into_owned();
+                if dynamic {
+                    let count_text = count.map(|value| value.to_string()).unwrap_or_else(|| "several".into());
+                    preview.push(PreviewAction {
+                        action: "create_reels".into(),
+                        title: "Split into clips".into(),
+                        summary: format!("Split the downloaded video into {count_text} numbered {style_value} clips in {folder_text}."),
+                        inputs: vec!["The video from the download above".into()],
+                        output_folder: folder_text,
+                        outputs: Vec::new(),
+                        output_count: 0,
+                        files_note: "The clip count and file names are set after the download finishes. XEN lists them in the job log then.".into(),
+                        estimate: "Length and size are known after the download.".into(),
+                        undoable: true,
+                        undo_note: "Undo removes only the clip files this job creates. Other files in the folder stay.".into(),
+                        warning: warning.clone(),
+                    });
+                    actions.push(PreparedAction::CreateReels {
+                        input: String::new(), title: display_title, style: style_value, start_number: start_number_value,
+                        start_season: start_season_value, per_season: per_season_value, count: *count,
+                        part_seconds: *part_seconds, formats: chosen_formats, folder: String::new(),
+                        outputs: Vec::new(), fail_reason: None, dynamic: true,
+                    });
+                    after_download = false;
+                    continue;
+                }
+                let mut planned: Vec<PlannedClip> = Vec::new();
+                let mut estimate = "Clip length is not known before the input video can be read.".to_string();
+                if warning.is_empty() {
+                    if let Some(path) = &input_path {
+                        match probe(path) {
+                            Ok(duration_s) => {
+                                let duration_ms = (duration_s * 1000.0).round().max(1.0) as u64;
+                                match segment_parts(duration_ms, *count, *part_seconds) {
+                                    Ok(parts) => {
+                                        if chosen_formats.len() > 3 || parts.len() * chosen_formats.len() > 100 {
+                                            set_fail(&mut warning, "Keep the total output count at 100 clips or fewer.");
+                                        } else {
+                                            for (index, (start_ms, end_ms)) in parts.iter().enumerate() {
+                                                let label = part_label(&display_title, &style_value, index, start_number_value, start_season_value, per_season_value);
+                                                for format in &chosen_formats {
+                                                    let stem = path.file_stem().and_then(|value| value.to_str()).unwrap_or("video");
+                                                    let file_name = format!(
+                                                        "XEN-{}-{}-{}.mp4",
+                                                        safe_part(stem, "video", 30),
+                                                        safe_part(&label, &format!("clip-{}", index + 1), 36),
+                                                        format
+                                                    );
+                                                    let destination = unique_file(&folder_path, &file_name);
+                                                    planned.push(PlannedClip {
+                                                        path: destination.to_string_lossy().into_owned(),
+                                                        label: label.clone(),
+                                                        format: format.clone(),
+                                                        start_ms: *start_ms,
+                                                        end_ms: *end_ms,
+                                                    });
+                                                }
+                                            }
+                                            let total_seconds = parts.iter().map(|(start, end)| (end - start) as f64 / 1000.0).sum::<f64>() * chosen_formats.len() as f64;
+                                            estimate = format!("{} clip(s) · total length about {} · file size not estimated.", planned.len(), fmt_len(total_seconds));
+                                        }
+                                    }
+                                    Err(error) => set_fail(&mut warning, error),
+                                }
+                            }
+                            Err(error) => set_fail(&mut warning, format!("XEN could not read the input video length. {error}")),
+                        }
+                    }
+                }
+                if !warning.is_empty() {
+                    planned.clear();
+                }
+                let fail_reason = if warning.is_empty() { None } else { Some(warning.trim_start_matches("This will fail: ").to_string()) };
+                let outputs: Vec<String> = planned.iter().map(|clip| clip.path.clone()).collect();
+                let files_note = if planned.is_empty() {
+                    "No file names can be listed because the input video cannot be read.".to_string()
+                } else {
+                    format!("{} file(s), one MP4 for each clip and format.", planned.len())
+                };
+                let undo_ok = warning.is_empty() && !planned.is_empty();
+                let undo_note = if undo_ok {
+                    "Undo removes only the clip files this job creates. Other files in the folder stay.".to_string()
+                } else {
+                    "Nothing is created if the job fails. A failed job has nothing to undo.".to_string()
+                };
+                let input_label = input_path.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| "the video".into());
+                let preview_summary = if planned.is_empty() {
+                    format!("Split {} into clips in {} at {} size.", input_label, folder_text, chosen_formats.join(", "))
+                } else {
+                    format!("Split {} into {} clip(s) in {} at {} size.", input_label, planned.len(), folder_text, chosen_formats.join(", "))
+                };
+                preview.push(PreviewAction {
+                    action: "create_reels".into(),
+                    title: "Split into clips".into(),
+                    summary: preview_summary,
+                    inputs: vec![input_path.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| "Missing input".into())],
+                    output_folder: folder_text.clone(),
+                    outputs: outputs.clone(),
+                    output_count: planned.len(),
+                    files_note,
+                    estimate,
+                    undoable: undo_ok,
+                    undo_note,
+                    warning: warning.clone(),
+                });
+                let first_output = planned.first().map(|clip| clip.path.clone());
+                actions.push(PreparedAction::CreateReels {
+                    input: input_path.map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+                    title: display_title, style: style_value, start_number: start_number_value,
+                    start_season: start_season_value, per_season: per_season_value, count: *count,
+                    part_seconds: *part_seconds, formats: chosen_formats, folder: folder_text,
+                    outputs: planned, fail_reason, dynamic: false,
+                });
+                after_download = false;
+                if let Some(first) = first_output {
+                    last_video = Some(first);
+                    made_reels = outputs.clone();
+                    recent_videos = outputs;
+                }
+            }
+            PlanAction::OpenBrowser { platform, page_url } => {
+                let mut warning = String::new();
+                if !env.allow_browser_open {
+                    set_fail(&mut warning, "Opening browser pages is disabled for the assistant by the admin.");
+                }
+                let target = match crate::post_destination_url(platform, page_url.as_deref()) {
+                    Ok(url) => url,
+                    Err(error) => {
+                        set_fail(&mut warning, error);
+                        String::new()
+                    }
+                };
+                preview.push(PreviewAction {
+                    action: "open_browser".into(),
+                    title: "Open upload page".into(),
+                    summary: if target.is_empty() {
+                        format!("Open the {platform} upload page in your default browser.")
+                    } else {
+                        format!("Open this page in your default browser: {target}")
+                    },
+                    inputs: if target.is_empty() { vec![platform.clone()] } else { vec![target.clone()] },
+                    output_folder: String::new(),
+                    outputs: Vec::new(),
+                    output_count: 0,
+                    files_note: "0 files. This opens a browser page only.".into(),
+                    estimate: "No files change.".into(),
+                    undoable: false,
+                    undo_note: "Opening a browser page cannot be undone. Close the browser tab if you do not need it.".into(),
+                    warning,
+                });
+                actions.push(PreparedAction::OpenBrowser { platform: platform.clone(), page_url: page_url.clone() });
+            }
+            PlanAction::OpenFolder { path } => {
+                let path_text = path.trim().trim_matches('"').to_string();
+                let mut warning = String::new();
+                let folder = PathBuf::from(&path_text);
+                if !crate::is_normal_windows_path(&folder) || !folder.is_dir() {
+                    set_fail(&mut warning, "That folder was not found.");
+                }
+                preview.push(PreviewAction {
+                    action: "open_folder".into(),
+                    title: "Open folder".into(),
+                    summary: format!("Open this folder in File Explorer: {path_text}"),
+                    inputs: vec![path_text.clone()],
+                    output_folder: String::new(),
+                    outputs: Vec::new(),
+                    output_count: 0,
+                    files_note: "0 files. This opens a folder window only.".into(),
+                    estimate: "No files change.".into(),
+                    undoable: false,
+                    undo_note: "Opening a folder cannot be undone. It does not change files.".into(),
+                    warning,
+                });
+                actions.push(PreparedAction::OpenFolder { path: path_text });
+            }
+            PlanAction::McpCall { connector, tool, arguments } => {
+                let mut warning = String::new();
+                if !env.allow_connectors {
+                    set_fail(&mut warning, "Connectors are disabled by the admin.");
+                }
+                let mut inputs = vec![format!("Connector: {connector}"), format!("Tool: {tool}")];
+                if let Some(args) = arguments {
+                    inputs.push(format!("Arguments: {}", serde_json::to_string(args).unwrap_or_default()));
+                }
+                preview.push(PreviewAction {
+                    action: "mcp_call".into(),
+                    title: "Run connector tool".into(),
+                    summary: format!("Run the connector tool \"{tool}\" on \"{connector}\"."),
+                    inputs,
+                    output_folder: String::new(),
+                    outputs: Vec::new(),
+                    output_count: 0,
+                    files_note: "0 files. This calls a connector, not a local file.".into(),
+                    estimate: "No local files change. The connector may change data in the connected service.".into(),
+                    undoable: false,
+                    undo_note: "A connector call cannot be undone by XEN. Check the connected service if you need to change its data.".into(),
+                    warning,
+                });
+                actions.push(PreparedAction::McpCall { connector: connector.clone(), tool: tool.clone(), arguments: arguments.clone() });
+            }
+            PlanAction::PublishFacebook { page, create_page } => {
+                let mut videos: Vec<String> = Vec::new();
+                for path in made_reels.iter().chain(recent_videos.iter()) {
+                    if valid_video_path(path) && !videos.contains(path) {
+                        videos.push(path.clone());
+                    }
+                    if videos.len() >= 20 {
+                        break;
+                    }
+                }
+                let mut warning = String::new();
+                if !env.allow_browser_open {
+                    set_fail(&mut warning, "Opening browser pages is disabled for the assistant by the admin.");
+                }
+                if videos.is_empty() {
+                    set_fail(&mut warning, "No reels or videos are ready to post. Make reels or attach a video first.");
+                }
+                preview.push(PreviewAction {
+                    action: "publish_facebook".into(),
+                    title: "Prepare Facebook post".into(),
+                    summary: format!(
+                        "Open Chromium and upload {} reel(s) to Facebook, then fill the caption and hashtags. Nothing is published until you click Publish to Facebook in the confirmation step.",
+                        videos.len()
+                    ),
+                    inputs: if videos.is_empty() { vec!["No reel videos found".into()] } else { videos.clone() },
+                    output_folder: String::new(),
+                    outputs: Vec::new(),
+                    output_count: 0,
+                    files_note: "0 files. This opens the browser and prepares a post.".into(),
+                    estimate: "No local files change. A published post is public on Facebook.".into(),
+                    undoable: false,
+                    undo_note: "A Post send cannot be undone. XEN cannot remove a published post from Facebook.".into(),
+                    warning,
+                });
+                actions.push(PreparedAction::PublishFacebook { page: page.clone(), create_page: create_page.unwrap_or(false) });
+            }
+        }
+    }
+    PreparedPlan { preview, actions }
+}
+
+fn pending_path(root: &Path) -> PathBuf {
+    root.join("pending-plan.json")
+}
+
+fn load_pending(root: &Path) -> Option<PendingFile> {
+    let bytes = fs::read(pending_path(root)).ok()?;
+    if bytes.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    serde_json::from_slice::<PendingFile>(&bytes).ok().filter(|pending| !pending.id.is_empty() && !pending.actions.is_empty() && pending.actions.len() == pending.preview.len())
+}
+
+fn save_pending(root: &Path, pending: &PendingFile) -> Result<(), String> {
+    write_json(&pending_path(root), pending)
+}
+
+fn clear_pending(root: &Path) {
+    let _ = fs::remove_file(pending_path(root));
+}
+
+fn pending_view(pending: &PendingFile) -> PendingView {
+    PendingView {
+        id: pending.id.clone(),
+        created_at: pending.created_at,
+        prompt: pending.prompt.clone(),
+        say: pending.say.clone(),
+        notes: pending.planning_runs.iter().map(|run| format!("{}: {}", run.tool, run.summary)).collect(),
+        actions: pending.preview.clone(),
+        post: pending.post.clone(),
+        used_model: pending.used_model.clone(),
+    }
+}
+
+fn jobs_path(root: &Path) -> PathBuf {
+    root.join("jobs.json")
+}
+
+fn load_jobs(root: &Path) -> Vec<JobEntry> {
+    let mut jobs: Vec<JobEntry> = read_json(&jobs_path(root));
+    jobs.truncate(MAX_JOBS);
+    jobs
+}
+
+fn save_jobs(root: &Path, jobs: &[JobEntry]) -> Result<(), String> {
+    write_json(&jobs_path(root), &jobs)
+}
+
+fn append_job(jobs: &mut Vec<JobEntry>, entry: JobEntry) {
+    jobs.insert(0, entry);
+    if jobs.len() > MAX_JOBS {
+        jobs.truncate(MAX_JOBS);
+    }
+}
+
+fn record_job(root: &Path, job: JobEntry) -> Result<(), String> {
+    let mut jobs = load_jobs(root);
+    append_job(&mut jobs, job);
+    save_jobs(root, &jobs)
+}
+
+fn next_step_for(action: &str) -> &'static str {
+    match action {
+        "download" => "Check the link and your internet connection, then try again.",
+        "create_reels" => "Check that the input video exists on this PC, then send the request again.",
+        "open_browser" => "Check the browser and the admin feature controls, then try again.",
+        "open_folder" => "Check that the folder exists under Downloads, then try again.",
+        "mcp_call" => "Check the connector in AI and connectors, then try again.",
+        "publish_facebook" => "Check the reel files and your Facebook sign-in, then try again.",
+        "send_to_post" => "Check that this app can save local data, then try again.",
+        _ => "Check the request and try again.",
+    }
+}
+
+fn failure_summary(action: &str, error: &str) -> String {
+    let reason = error.trim().trim_end_matches('.');
+    format!("{reason}. Next step: {}", next_step_for(action))
+}
+
+fn job_undo_targets(job: &JobEntry) -> Result<Vec<PathBuf>, String> {
+    if job.undone_at.is_some() {
+        return Err("This job was already undone.".into());
+    }
+    if !job.ok {
+        return Err("This job failed, so it made no files to undo.".into());
+    }
+    if !job.undoable {
+        return Err(if job.undo_note.trim().is_empty() {
+            "This job cannot be undone.".into()
+        } else {
+            format!("This job cannot be undone. {}", job.undo_note)
+        });
+    }
+    if job.outputs.is_empty() {
+        return Err("This job has no listed files to undo.".into());
+    }
+    let mut targets = Vec::new();
+    for raw in &job.outputs {
+        let path = PathBuf::from(raw.trim().trim_matches('"'));
+        if !crate::is_normal_windows_path(&path) {
+            continue;
+        }
+        if path.symlink_metadata().map(|meta| meta.file_type().is_file()).unwrap_or(false) {
+            targets.push(path);
+        }
+    }
+    Ok(targets)
+}
+
+fn undo_job_files(job: &mut JobEntry) -> Result<String, String> {
+    let targets = job_undo_targets(job)?;
+    let total = job.outputs.len();
+    let mut removed = 0usize;
+    for path in &targets {
+        match fs::remove_file(path) {
+            Ok(()) => removed += 1,
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("XEN could not remove {}. {error} Next step: Close the file if it is open in another app, then try again.", path.display())),
+        }
+    }
+    let missing = total.saturating_sub(removed);
+    let mut summary = if removed == 0 {
+        "Nothing to remove. The files from this job are already gone.".to_string()
+    } else {
+        format!("Removed {removed} file(s) this job created.")
+    };
+    if removed > 0 && missing > 0 {
+        summary.push_str(&format!(" {missing} file(s) were already gone."));
+    }
+    if removed > 0 && !job.output_folder.trim().is_empty() {
+        let folder = PathBuf::from(job.output_folder.trim());
+        if crate::is_normal_windows_path(&folder) && fs::remove_dir(&folder).is_ok() {
+            summary.push_str(" Removed the empty output folder.");
+        }
+    }
+    job.undone_at = Some(now_ms());
+    job.undo_summary = Some(summary.clone());
+    Ok(summary)
+}
+
+fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) -> Result<(String, Vec<String>), String> {
+    if !ctx.controls.allow_exports {
+        return Err("Exports are disabled for the assistant by the admin.".into());
+    }
+    let PreparedAction::CreateReels { input, title, style, start_number, start_season, per_season, count, part_seconds, formats, folder, outputs, fail_reason, dynamic } = prepared else {
+        return Err("Wrong action type.".into());
+    };
+    if let Some(reason) = fail_reason {
+        return Err(reason.clone());
+    }
+    if *dynamic {
+        let action = PlanAction::CreateReels {
+            input: if input.trim().is_empty() { None } else { Some(input.clone()) },
+            title: Some(title.clone()),
+            count: *count,
+            part_seconds: *part_seconds,
+            style: Some(style.clone()),
+            start_number: Some(*start_number),
+            start_season: Some(*start_season),
+            episodes_per_season: Some(*per_season),
+            formats: Some(formats.clone()),
+            output_folder: None,
+        };
+        let before = ctx.artifacts.len();
+        let summary = run_create_reels(ctx, &action)?;
+        let mut created = Vec::new();
+        for artifact in &ctx.artifacts[before..] {
+            if artifact.kind == "video" || artifact.kind == "audio" {
+                created.push(artifact.path.clone());
+            }
+        }
+        return Ok((summary, created));
+    }
+    if outputs.is_empty() {
+        return Err("The split plan has no clip files. Send the request again to get a new preview.".into());
+    }
+    let input_path = PathBuf::from(input.trim().trim_matches('"'));
+    if !crate::is_normal_windows_path(&input_path) || !input_path.is_file() {
+        return Err("The input video was not found. Give a full local file path.".into());
+    }
+    let input_path = dunce::canonicalize(&input_path).map_err(|_| "The input video could not be opened.".to_string())?;
+    let folder_path = PathBuf::from(folder);
+    if !crate::is_normal_windows_path(&folder_path) || (folder_path.exists() && !folder_path.is_dir()) {
+        return Err("Choose a full output folder path on a local drive.".into());
+    }
+    fs::create_dir_all(&folder_path).map_err(|_| "XEN could not create the output folder.".to_string())?;
+    for clip in outputs {
+        let dest = PathBuf::from(&clip.path);
+        if fs::symlink_metadata(&dest).is_ok() {
+            return Err(format!(
+                "A file named {} already exists in {}. Send the request again to get new file names.",
+                dest.file_name().and_then(|value| value.to_str()).unwrap_or("clip.mp4"),
+                folder_path.to_string_lossy()
+            ));
+        }
+    }
+    let tools = engine::Tools::detect()?;
+    let ffmpeg = tools.root.join("ffmpeg.exe");
+    let cancel = AtomicBool::new(false);
+    let folder_text = folder_path.to_string_lossy().into_owned();
+    let mut created: Vec<PathBuf> = Vec::new();
+    for clip in outputs {
+        let dest = PathBuf::from(&clip.path);
+        let file_name = dest.file_name().and_then(|value| value.to_str()).unwrap_or("clip.mp4").to_string();
+        let size = match clip.format.as_str() {
+            "square" => ("1080", "1080"),
+            "widescreen" => ("1920", "1080"),
+            _ => ("1080", "1920"),
+        };
+        let filter = format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black", w = size.0, h = size.1);
+        let args: Vec<String> = vec![
+            "-hide_banner".into(),
+            "-nostdin".into(),
+            "-y".into(),
+            "-ss".into(),
+            format!("{:.3}", clip.start_ms as f64 / 1000.0),
+            "-i".into(),
+            input_path.to_string_lossy().into_owned(),
+            "-t".into(),
+            format!("{:.3}", clip.end_ms.saturating_sub(clip.start_ms) as f64 / 1000.0),
+            "-vf".into(),
+            filter,
+            "-r".into(),
+            "30".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "veryfast".into(),
+            "-crf".into(),
+            "23".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "128k".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+            dest.to_string_lossy().into_owned(),
+        ];
+        let outcome = process::run(&ffmpeg, &args, &cancel, Some(Duration::from_secs(1800)), |_| {})
+            .map_err(|error| format!("FFmpeg could not render {file_name}. {error}"))
+            .and_then(|_| {
+                let ok = fs::metadata(&dest).map(|meta| meta.len() > 0).unwrap_or(false)
+                    && probe_duration(&tools, &dest).map(|value| value > 0.0).unwrap_or(false);
+                if ok {
+                    Ok(())
+                } else {
+                    Err(format!("The rendered clip {file_name} did not pass the file check."))
+                }
+            });
+        if let Err(error) = outcome {
+            let _ = fs::remove_file(&dest);
+            for path in &created {
+                let _ = fs::remove_file(path);
+            }
+            let _ = fs::remove_dir(&folder_path);
+            return Err(error);
+        }
+        created.push(dest);
+    }
+    let mut saved = Vec::new();
+    for clip in outputs {
+        ctx.artifacts.push(Artifact { path: clip.path.clone(), label: clip.label.clone(), kind: "video".into() });
+        saved.push(clip.path.clone());
+    }
+    ctx.artifacts.insert(0, Artifact { path: folder_text.clone(), label: "Output folder".into(), kind: "folder".into() });
+    if let Some(video) = saved.first() {
+        ctx.last_video = Some(video.clone());
+    }
+    ctx.made_reels = saved.clone();
+    Ok((format!("Created {} verified clip(s) in {}.", saved.len(), folder_text), saved))
+}
+
+fn execute_prepared(ctx: &mut RunCtx, prepared: &PreparedAction, post: Option<&PostDraft>) -> Result<(String, Vec<String>), String> {
+    match prepared {
+        PreparedAction::Download { url, mode, folder } => {
+            let before = ctx.artifacts.len();
+            let summary = run_download(ctx, url, Some(mode.as_str()), Some(folder.as_str()))?;
+            let outputs = ctx.artifacts[before..].iter().filter(|artifact| artifact.kind == "video" || artifact.kind == "audio").map(|artifact| artifact.path.clone()).collect();
+            Ok((summary, outputs))
+        }
+        PreparedAction::CreateReels { .. } => run_prepared_reels(ctx, prepared),
+        PreparedAction::OpenBrowser { platform, page_url } => run_open_browser(ctx, platform, page_url.as_deref()).map(|summary| (summary, Vec::new())),
+        PreparedAction::OpenFolder { path } => run_open_folder(ctx, path).map(|summary| (summary, Vec::new())),
+        PreparedAction::McpCall { connector, tool, arguments } => run_mcp_call(ctx, connector, tool, arguments.as_ref()).map(|summary| (summary, Vec::new())),
+        PreparedAction::PublishFacebook { page, create_page } => run_publish_facebook(ctx, page.as_deref(), *create_page, post).map(|summary| (summary, Vec::new())),
+    }
+}
+
+fn recent_videos_from(conversation: &Conversation) -> Vec<String> {
+    conversation
+        .messages
+        .iter()
+        .rev()
+        .filter(|message| message.role == "assistant")
+        .find_map(|message| {
+            let videos: Vec<String> = message.artifacts.iter().filter(|artifact| artifact.kind == "video").map(|artifact| artifact.path.clone()).collect();
+            if videos.is_empty() {
+                return None;
+            }
+            let folder = message.artifacts.iter().find(|artifact| artifact.kind == "folder").map(|artifact| artifact.path.clone());
+            let picked: Vec<String> = match folder {
+                Some(folder) => videos.into_iter().filter(|path| Path::new(path).parent().is_some_and(|parent| parent.to_string_lossy() == folder)).collect(),
+                None => videos,
+            };
+            if picked.is_empty() { None } else { Some(picked) }
+        })
+        .unwrap_or_default()
+}
+
+fn finish_post(post: &mut Option<PostDraft>, text: &str, ctx: &RunCtx) {
+    if let Some(draft) = post.as_mut() {
+        if draft.platform.is_empty() {
+            draft.platform = detect_platform(text).to_string();
+        }
+        if draft.video_path.is_empty() {
+            draft.video_path = ctx
+                .last_video
+                .clone()
+                .or_else(|| ctx.artifacts.iter().find(|artifact| artifact.kind == "video").map(|artifact| artifact.path.clone()))
+                .unwrap_or_default();
+        }
+        if draft.caption.trim().is_empty() {
+            draft.caption = "New video\n\nWatch the full series. Follow for more.".into();
+        }
+        if draft.hashtags.trim().is_empty() {
+            draft.hashtags = make_hashtags(&draft.caption, &draft.platform);
+        }
+    }
 }
 
 fn now_ms() -> u64 {
@@ -1044,6 +1883,8 @@ fn build_view(app: &AppHandle, root: &Path) -> Result<AssistantView, String> {
         messages: conversation.messages,
         browser: current_browser_state(app, root),
         downloads_folder: downloads.to_string_lossy().into_owned(),
+        pending: load_pending(root).map(|pending| pending_view(&pending)),
+        jobs: load_jobs(root),
     })
 }
 
@@ -1056,6 +1897,7 @@ pub(crate) fn assistant_snapshot(app: AppHandle) -> Result<AssistantView, String
 #[tauri::command]
 pub(crate) fn assistant_reset(app: AppHandle) -> Result<AssistantView, String> {
     let root = assistant_root(&app)?;
+    clear_pending(&root);
     write_json(&root.join("conversation.json"), &Conversation::default())?;
     build_view(&app, &root)
 }
@@ -2788,7 +3630,6 @@ struct RunCtx {
     actor: String,
     controls: Controls,
     artifacts: Vec<Artifact>,
-    runs: Vec<ToolRun>,
     last_video: Option<String>,
     made_reels: Vec<String>,
     recent_videos: Vec<String>,
@@ -3377,33 +4218,119 @@ fn run_publish_facebook(ctx: &RunCtx, page: Option<&str>, create_page: bool, pos
     Ok(format!("{} ({} reel(s) ready). Waiting for your confirmation before publishing.", state.message, videos.len()))
 }
 
-fn execute_action(ctx: &mut RunCtx, action: &PlanAction, post: Option<&PostDraft>) -> ToolRun {
-    let name = match action {
-        PlanAction::Download { .. } => "download",
-        PlanAction::CreateReels { .. } => "create_reels",
-        PlanAction::OpenBrowser { .. } => "open_browser",
-        PlanAction::OpenFolder { .. } => "open_folder",
-        PlanAction::McpCall { .. } => "mcp_call",
-        PlanAction::PublishFacebook { .. } => "publish_facebook",
-    };
-    let result = match action {
-        PlanAction::Download { url, mode, folder } => run_download(ctx, url, mode.as_deref(), folder.as_deref()),
-        PlanAction::CreateReels { .. } => run_create_reels(ctx, action),
-        PlanAction::OpenBrowser { platform, page_url } => run_open_browser(ctx, platform, page_url.as_deref()),
-        PlanAction::OpenFolder { path } => run_open_folder(ctx, path),
-        PlanAction::McpCall { connector, tool, arguments } => run_mcp_call(ctx, connector, tool, arguments.as_ref()),
-        PlanAction::PublishFacebook { page, create_page } => run_publish_facebook(ctx, page.as_deref(), create_page.unwrap_or(false), post),
-    };
-    match result {
-        Ok(summary) => {
-            ctx.audit(name, &summary);
-            ToolRun { tool: name.into(), ok: true, summary }
-        }
-        Err(error) => {
-            ctx.audit(name, &format!("failed: {error}"));
-            ToolRun { tool: name.into(), ok: false, summary: error }
-        }
+fn continue_impl(app: &AppHandle) -> Result<AssistantView, String> {
+    let root = assistant_root(app)?;
+    let assistant = app.state::<Assistant>();
+    let _guard = assistant.lock.lock().map_err(|_| "The assistant is busy.".to_string())?;
+    let controls = admin::controls(app);
+    if !controls.assistant_enabled {
+        return Err("The assistant is disabled by the admin.".into());
     }
+    let pending = load_pending(&root).ok_or("There is no preview waiting. Send your request again.")?;
+    clear_pending(&root);
+    let mut conversation: Conversation = read_json(&root.join("conversation.json"));
+    let actor = format!("assistant ({})", actor_email(app));
+    let downloads_display = downloads_root(app)?.join("XEN Assistant").to_string_lossy().into_owned();
+    let recent_videos = recent_videos_from(&conversation);
+    let mut ctx = RunCtx {
+        app: app.clone(),
+        actor,
+        controls,
+        artifacts: Vec::new(),
+        last_video: pending.attachments.iter().find(|item| item.kind == "video").map(|item| item.path.clone()),
+        made_reels: Vec::new(),
+        recent_videos,
+        downloads_display,
+        connector_tools: Vec::new(),
+    };
+    let user_message = ChatMessage {
+        id: Uuid::new_v4().to_string(),
+        role: "user".into(),
+        text: pending.prompt.clone(),
+        tool_runs: Vec::new(),
+        artifacts: Vec::new(),
+        post: None,
+        attachments: pending.attachments.clone(),
+        created_at: pending.created_at,
+    };
+    conversation.messages.push(user_message);
+    let mut jobs = load_jobs(&root);
+    let mut runs: Vec<ToolRun> = pending.planning_runs.clone();
+    let mut summaries: Vec<String> = Vec::new();
+    for (index, prepared) in pending.actions.iter().enumerate() {
+        let meta = pending.preview.get(index).cloned().unwrap_or_default();
+        let result = execute_prepared(&mut ctx, prepared, pending.post.as_ref());
+        let (ok, summary, outputs) = match result {
+            Ok((summary, outputs)) => (true, summary, outputs),
+            Err(error) => (false, failure_summary(&meta.action, &error), Vec::new()),
+        };
+        let undoable = ok && meta.action == "create_reels" && !outputs.is_empty();
+        let undo_note = if undoable {
+            format!("Undo removes the {} clip file(s) this job made. Other files in the folder stay.", outputs.len())
+        } else if meta.action == "create_reels" && !ok {
+            "The job failed and made no files, so there is nothing to undo.".to_string()
+        } else {
+            meta.undo_note.clone()
+        };
+        let output_folder = if ok { meta.output_folder.clone() } else { String::new() };
+        let job = JobEntry {
+            id: Uuid::new_v4().to_string(),
+            at: now_ms(),
+            prompt: pending.prompt.clone(),
+            action: meta.action.clone(),
+            action_title: meta.title.clone(),
+            inputs: meta.inputs.clone(),
+            outputs: outputs.clone(),
+            output_folder,
+            ok,
+            summary: summary.clone(),
+            undoable,
+            undo_note,
+            undone_at: None,
+            undo_summary: None,
+        };
+        append_job(&mut jobs, job.clone());
+        let _ = save_jobs(&root, &jobs);
+        if ok {
+            ctx.audit(&job.action, &summary);
+        } else {
+            ctx.audit(&job.action, &format!("failed: {summary}"));
+        }
+        summaries.push(summary.clone());
+        runs.push(ToolRun { tool: job.action.clone(), ok, summary, job_id: Some(job.id.clone()), undoable });
+    }
+    let mut post = pending.post.clone();
+    finish_post(&mut post, &pending.prompt, &ctx);
+    let mut reply = pending.say.trim().to_string();
+    if reply.is_empty() {
+        reply = "Done.".into();
+    }
+    if !summaries.is_empty() {
+        reply.push_str("\n\n");
+        reply.push_str(&summaries.join("\n"));
+        if let Some(model) = &pending.used_model {
+            reply.push_str(&format!("\n\n(Planned with {model}.)"));
+        }
+    } else if let Some(model) = &pending.used_model {
+        reply.push_str(&format!("\n\n(Planned with {model}.)"));
+    }
+    let assistant_message = ChatMessage {
+        id: Uuid::new_v4().to_string(),
+        role: "assistant".into(),
+        text: reply,
+        tool_runs: runs,
+        artifacts: ctx.artifacts.clone(),
+        post,
+        attachments: Vec::new(),
+        created_at: now_ms(),
+    };
+    conversation.messages.push(assistant_message);
+    if conversation.messages.len() > MAX_MESSAGES {
+        let keep = conversation.messages.len() - MAX_MESSAGES;
+        conversation.messages.drain(0..keep);
+    }
+    write_json(&root.join("conversation.json"), &conversation)?;
+    build_view(app, &root)
 }
 
 fn chat_impl(app: &AppHandle, text: &str, attachment_paths: &[String]) -> Result<AssistantView, String> {
@@ -3436,42 +4363,15 @@ fn chat_impl(app: &AppHandle, text: &str, attachment_paths: &[String]) -> Result
     migrate_legacy_secrets(&root, &config);
     let ollama = if matches!(config.provider.as_str(), "auto" | "ollama") { detect_ollama() } else { OllamaStatus::default() };
     let active = resolve_active_model(&root, &config, &ollama);
-    let mut conversation: Conversation = read_json(&root.join("conversation.json"));
-    let user_message = ChatMessage {
-        id: Uuid::new_v4().to_string(),
-        role: "user".into(),
-        text: text.to_string(),
-        tool_runs: Vec::new(),
-        artifacts: Vec::new(),
-        post: None,
-        attachments: attachments.clone(),
-        created_at: now_ms(),
-    };
-    conversation.messages.push(user_message);
+    let conversation: Conversation = read_json(&root.join("conversation.json"));
+    let recent_videos = recent_videos_from(&conversation);
     let downloads_display = downloads_root(app)?.join("XEN Assistant").to_string_lossy().into_owned();
     let actor = format!("assistant ({})", actor_email(app));
-    let recent_videos: Vec<String> = conversation
-        .messages
-        .iter()
-        .rev()
-        .filter(|message| message.role == "assistant")
-        .find_map(|message| {
-            let videos: Vec<String> = message.artifacts.iter().filter(|artifact| artifact.kind == "video").map(|artifact| artifact.path.clone()).collect();
-            if videos.is_empty() { return None; }
-            let folder = message.artifacts.iter().find(|artifact| artifact.kind == "folder").map(|artifact| artifact.path.clone());
-            let picked: Vec<String> = match folder {
-                Some(folder) => videos.into_iter().filter(|path| Path::new(path).parent().is_some_and(|parent| parent.to_string_lossy() == folder)).collect(),
-                None => videos,
-            };
-            if picked.is_empty() { None } else { Some(picked) }
-        })
-        .unwrap_or_default();
     let mut ctx = RunCtx {
         app: app.clone(),
         actor,
         controls,
         artifacts: Vec::new(),
-        runs: Vec::new(),
         last_video: attachments.iter().find(|item| item.kind == "video").map(|item| item.path.clone()),
         made_reels: Vec::new(),
         recent_videos,
@@ -3491,6 +4391,7 @@ fn chat_impl(app: &AppHandle, text: &str, attachment_paths: &[String]) -> Result
         }
     }
     let mut used_model: Option<String> = None;
+    let mut planning_runs: Vec<ToolRun> = Vec::new();
     let mut plan = if use_model {
         let model = active.as_ref().expect("active model checked");
         match call_model(&ctx, model, text, &conversation.messages, &attachments) {
@@ -3499,7 +4400,13 @@ fn chat_impl(app: &AppHandle, text: &str, attachment_paths: &[String]) -> Result
                 plan
             }
             Err(error) => {
-                ctx.runs.push(ToolRun { tool: "model".into(), ok: false, summary: format!("{error} Used the built-in planner instead.") });
+                planning_runs.push(ToolRun {
+                    tool: "model".into(),
+                    ok: false,
+                    summary: format!("{error} Used the built-in planner instead."),
+                    job_id: None,
+                    undoable: false,
+                });
                 local_plan(text, &attachments)
             }
         }
@@ -3517,70 +4424,171 @@ fn chat_impl(app: &AppHandle, text: &str, attachment_paths: &[String]) -> Result
             Some(draft) => {
                 draft.platform = "facebook".into();
                 if draft.caption.trim().is_empty() {
-                    if let Some(previous) = previous { *draft = previous; }
+                    if let Some(previous) = previous {
+                        *draft = previous;
+                    }
                 }
             }
-            None => { plan.post = previous; }
+            None => {
+                plan.post = previous;
+            }
         }
     }
     if plan.actions.len() > MAX_ACTIONS {
         plan.actions.truncate(MAX_ACTIONS);
     }
-    let mut summaries: Vec<String> = Vec::new();
-    for action in &plan.actions {
-        let run = execute_action(&mut ctx, action, plan.post.as_ref());
-        summaries.push(run.summary.clone());
-        ctx.runs.push(run);
-    }
-    let mut reply = plan.say.trim().to_string();
-    if reply.is_empty() {
-        reply = "Done.".into();
-    }
-    if !summaries.is_empty() {
-        reply.push_str("\n\n");
-        reply.push_str(&summaries.join("\n"));
+    finish_post(&mut plan.post, text, &ctx);
+    if plan.actions.is_empty() {
+        let mut conversation = conversation;
+        let user_message = ChatMessage {
+            id: Uuid::new_v4().to_string(),
+            role: "user".into(),
+            text: text.to_string(),
+            tool_runs: Vec::new(),
+            artifacts: Vec::new(),
+            post: None,
+            attachments: attachments.clone(),
+            created_at: now_ms(),
+        };
+        conversation.messages.push(user_message);
+        let mut reply = plan.say.trim().to_string();
+        if reply.is_empty() {
+            reply = "Done.".into();
+        }
         if let Some(model) = &used_model {
             reply.push_str(&format!("\n\n(Planned with {model}.)"));
         }
-    } else if let Some(model) = &used_model {
-        reply.push_str(&format!("\n\n(Planned with {model}.)"));
+        let assistant_message = ChatMessage {
+            id: Uuid::new_v4().to_string(),
+            role: "assistant".into(),
+            text: reply,
+            tool_runs: planning_runs,
+            artifacts: Vec::new(),
+            post: plan.post,
+            attachments: Vec::new(),
+            created_at: now_ms(),
+        };
+        conversation.messages.push(assistant_message);
+        if conversation.messages.len() > MAX_MESSAGES {
+            let keep = conversation.messages.len() - MAX_MESSAGES;
+            conversation.messages.drain(0..keep);
+        }
+        write_json(&root.join("conversation.json"), &conversation)?;
+        return build_view(app, &root);
     }
-    let mut post = plan.post;
-    if let Some(draft) = post.as_mut() {
-        if draft.platform.is_empty() {
-            draft.platform = detect_platform(text).to_string();
-        }
-        if draft.video_path.is_empty() {
-            draft.video_path = ctx
-                .last_video
-                .clone()
-                .or_else(|| ctx.artifacts.iter().find(|artifact| artifact.kind == "video").map(|artifact| artifact.path.clone()))
-                .unwrap_or_default();
-        }
-        if draft.caption.trim().is_empty() {
-            draft.caption = format!("New video\n\nWatch the full series. Follow for more.");
-        }
-        if draft.hashtags.trim().is_empty() {
-            draft.hashtags = make_hashtags(&draft.caption, &draft.platform);
-        }
-    }
-    let assistant_message = ChatMessage {
-        id: Uuid::new_v4().to_string(),
-        role: "assistant".into(),
-        text: reply,
-        tool_runs: ctx.runs.clone(),
-        artifacts: ctx.artifacts.clone(),
-        post,
-        attachments: Vec::new(),
-        created_at: now_ms(),
+    let env = PreviewEnv {
+        downloads_dir: downloads_root(app)?.join("XEN Assistant"),
+        last_video: ctx.last_video.clone(),
+        recent_videos: ctx.recent_videos.clone(),
+        allow_downloads: ctx.controls.allow_downloads,
+        allow_exports: ctx.controls.allow_exports,
+        allow_browser_open: ctx.controls.allow_browser_open,
+        allow_connectors: ctx.controls.allow_connectors,
     };
-    conversation.messages.push(assistant_message);
-    if conversation.messages.len() > MAX_MESSAGES {
-        let keep = conversation.messages.len() - MAX_MESSAGES;
-        conversation.messages.drain(0..keep);
-    }
-    write_json(&root.join("conversation.json"), &conversation)?;
+    let tools = engine::Tools::detect();
+    let probe = |path: &Path| -> Result<f64, String> {
+        match &tools {
+            Ok(tools) => probe_duration(tools, path),
+            Err(error) => Err(error.clone()),
+        }
+    };
+    let prepared = build_preview(&plan, &env, &probe);
+    let pending = PendingFile {
+        id: Uuid::new_v4().to_string(),
+        created_at: now_ms(),
+        prompt: text.to_string(),
+        say: plan.say.clone(),
+        post: plan.post.clone(),
+        attachments,
+        used_model,
+        planning_runs,
+        preview: prepared.preview,
+        actions: prepared.actions,
+    };
+    save_pending(&root, &pending)?;
     build_view(app, &root)
+}
+
+#[tauri::command]
+pub(crate) async fn assistant_continue(app: AppHandle) -> Result<AssistantView, String> {
+    tauri::async_runtime::spawn_blocking(move || continue_impl(&app))
+        .await
+        .map_err(|_| "The assistant stopped unexpectedly.".to_string())?
+}
+
+#[tauri::command]
+pub(crate) fn assistant_cancel(app: AppHandle) -> Result<AssistantView, String> {
+    let root = assistant_root(&app)?;
+    let assistant = app.state::<Assistant>();
+    let _guard = assistant.lock.lock().map_err(|_| "The assistant is busy.".to_string())?;
+    clear_pending(&root);
+    build_view(&app, &root)
+}
+
+#[tauri::command]
+pub(crate) fn assistant_undo_job(app: AppHandle, job_id: String) -> Result<AssistantView, String> {
+    let root = assistant_root(&app)?;
+    let assistant = app.state::<Assistant>();
+    let _guard = assistant.lock.lock().map_err(|_| "The assistant is busy.".to_string())?;
+    let mut jobs = load_jobs(&root);
+    let index = jobs.iter().position(|job| job.id == job_id).ok_or("That job is not in the job log. Refresh the log and try again.")?;
+    let mut job = jobs[index].clone();
+    let summary = undo_job_files(&mut job)?;
+    let action = job.action.clone();
+    jobs[index] = job.clone();
+    save_jobs(&root, &jobs)?;
+    let actor = format!("assistant ({})", actor_email(&app));
+    admin::audit(&app, &actor, "assistant undo", &format!("Undid job {} ({action}): {summary}", job.id));
+    build_view(&app, &root)
+}
+
+#[tauri::command]
+pub(crate) fn assistant_clear_jobs(app: AppHandle) -> Result<AssistantView, String> {
+    let root = assistant_root(&app)?;
+    let assistant = app.state::<Assistant>();
+    let _guard = assistant.lock.lock().map_err(|_| "The assistant is busy.".to_string())?;
+    save_jobs(&root, &[])?;
+    let actor = format!("assistant ({})", actor_email(&app));
+    admin::audit(&app, &actor, "assistant clear jobs", "Cleared the assistant job log.");
+    build_view(&app, &root)
+}
+
+#[tauri::command]
+pub(crate) fn assistant_log_ui_action(
+    app: AppHandle,
+    prompt: String,
+    action: String,
+    title: String,
+    inputs: Option<Vec<String>>,
+    outputs: Option<Vec<String>>,
+    ok: bool,
+    summary: String,
+    undoable: bool,
+    undo_note: String,
+) -> Result<AssistantView, String> {
+    let root = assistant_root(&app)?;
+    let assistant = app.state::<Assistant>();
+    let _guard = assistant.lock.lock().map_err(|_| "The assistant is busy.".to_string())?;
+    let job = JobEntry {
+        id: Uuid::new_v4().to_string(),
+        at: now_ms(),
+        prompt,
+        action: action.clone(),
+        action_title: title,
+        inputs: inputs.unwrap_or_default(),
+        outputs: outputs.unwrap_or_default(),
+        output_folder: String::new(),
+        ok,
+        summary: summary.clone(),
+        undoable,
+        undo_note,
+        undone_at: None,
+        undo_summary: None,
+    };
+    record_job(&root, job)?;
+    let actor = format!("assistant ({})", actor_email(&app));
+    admin::audit(&app, &actor, "assistant ui action", &format!("{action}: {}", summary.chars().take(300).collect::<String>()));
+    build_view(&app, &root)
 }
 
 #[tauri::command]
@@ -3601,10 +4609,54 @@ pub(crate) async fn assistant_facebook_start(
     create_page: bool,
 ) -> Result<AssistantView, String> {
     let worker = app.clone();
+    let videos_for_log = videos.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        start_facebook_post_blocking(&worker, videos, caption, hashtags, page, create_page)?;
         let root = assistant_root(&worker)?;
-        build_view(&worker, &root)
+        match start_facebook_post_blocking(&worker, videos, caption, hashtags, page, create_page) {
+            Ok(state) => {
+                let job = JobEntry {
+                    id: Uuid::new_v4().to_string(),
+                    at: now_ms(),
+                    prompt: "Post reels with Chromium".into(),
+                    action: "publish_facebook".into(),
+                    action_title: "Prepare Facebook post".into(),
+                    inputs: videos_for_log,
+                    outputs: Vec::new(),
+                    output_folder: String::new(),
+                    ok: true,
+                    summary: format!("{} Nothing is published until you confirm in the Facebook browser panel.", state.message),
+                    undoable: false,
+                    undo_note: "A Post send cannot be undone. XEN cannot remove a published post from Facebook.".into(),
+                    undone_at: None,
+                    undo_summary: None,
+                };
+                let _ = record_job(&root, job);
+                build_view(&worker, &root)
+            }
+            Err(error) => {
+                let summary = failure_summary("publish_facebook", &error);
+                let job = JobEntry {
+                    id: Uuid::new_v4().to_string(),
+                    at: now_ms(),
+                    prompt: "Post reels with Chromium".into(),
+                    action: "publish_facebook".into(),
+                    action_title: "Prepare Facebook post".into(),
+                    inputs: videos_for_log,
+                    outputs: Vec::new(),
+                    output_folder: String::new(),
+                    ok: false,
+                    summary: summary.clone(),
+                    undoable: false,
+                    undo_note: "The job failed, so it made no post to undo.".into(),
+                    undone_at: None,
+                    undo_summary: None,
+                };
+                let _ = record_job(&root, job);
+                let actor = format!("assistant ({})", actor_email(&worker));
+                admin::audit(&worker, &actor, "assistant tool", &format!("publish_facebook: failed: {summary}"));
+                Err(summary)
+            }
+        }
     })
     .await
     .map_err(|_| "The Facebook browser task stopped.".to_string())?
@@ -3613,9 +4665,72 @@ pub(crate) async fn assistant_facebook_start(
 #[tauri::command]
 pub(crate) async fn assistant_facebook_confirm(app: AppHandle) -> Result<AssistantView, String> {
     let worker = app.clone();
-    tauri::async_runtime::spawn_blocking(move || confirm_facebook_blocking(&worker))
-        .await
-        .map_err(|_| "The Facebook publish task stopped.".to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = confirm_facebook_blocking(&worker);
+        if let Ok(root) = assistant_root(&worker) {
+            let actor = format!("assistant ({})", actor_email(&worker));
+            match &result {
+                Ok(view) => {
+                    let ok = view.browser.state != "failed";
+                    let summary = if view.browser.message.trim().is_empty() {
+                        if ok {
+                            "Finished the Facebook post.".to_string()
+                        } else {
+                            "Facebook did not publish the reel. Next step: Check your Facebook sign-in, then try again.".to_string()
+                        }
+                    } else {
+                        view.browser.message.clone()
+                    };
+                    let job = JobEntry {
+                        id: Uuid::new_v4().to_string(),
+                        at: now_ms(),
+                        prompt: "Publish reel to Facebook".into(),
+                        action: "publish_facebook".into(),
+                        action_title: "Publish reel to Facebook".into(),
+                        inputs: if view.browser.current_video.trim().is_empty() {
+                            if view.browser.page.trim().is_empty() { Vec::new() } else { vec![view.browser.page.clone()] }
+                        } else {
+                            vec![view.browser.current_video.clone()]
+                        },
+                        outputs: Vec::new(),
+                        output_folder: String::new(),
+                        ok,
+                        summary: summary.clone(),
+                        undoable: false,
+                        undo_note: "A Post send cannot be undone. XEN cannot remove a published post from Facebook.".into(),
+                        undone_at: None,
+                        undo_summary: None,
+                    };
+                    let _ = record_job(&root, job);
+                    admin::audit(&worker, &actor, "assistant tool", &format!("publish_facebook: {summary}"));
+                }
+                Err(error) => {
+                    let summary = failure_summary("publish_facebook", error);
+                    let job = JobEntry {
+                        id: Uuid::new_v4().to_string(),
+                        at: now_ms(),
+                        prompt: "Publish reel to Facebook".into(),
+                        action: "publish_facebook".into(),
+                        action_title: "Publish reel to Facebook".into(),
+                        inputs: Vec::new(),
+                        outputs: Vec::new(),
+                        output_folder: String::new(),
+                        ok: false,
+                        summary: summary.clone(),
+                        undoable: false,
+                        undo_note: "The job failed, so it made no post to undo.".into(),
+                        undone_at: None,
+                        undo_summary: None,
+                    };
+                    let _ = record_job(&root, job);
+                    admin::audit(&worker, &actor, "assistant tool", &format!("publish_facebook: failed: {summary}"));
+                }
+            }
+        }
+        result
+    })
+    .await
+    .map_err(|_| "The Facebook publish task stopped.".to_string())?
 }
 
 #[tauri::command]
@@ -3817,5 +4932,227 @@ mod tests {
         assert!(parse_openai_reply(r#"{"error":{"message":"bad key"}}"#).unwrap_err().contains("bad key"));
         assert!(parse_anthropic_reply(r#"{"content":[]}"#).is_err());
         assert!(parse_ollama_reply(r#"{"error":"model missing"}"#).unwrap_err().contains("model missing"));
+    }
+
+    #[test]
+    fn preview_builder_lists_inputs_outputs_and_undo_rules() {
+        let dir = std::env::temp_dir().join(format!("xen-assistant-preview-{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("sample.mp4");
+        fs::write(&input, b"not a real video").unwrap();
+        let downloads = dir.join("Downloads");
+        let env = PreviewEnv {
+            downloads_dir: downloads.clone(),
+            last_video: Some(input.to_string_lossy().into_owned()),
+            recent_videos: Vec::new(),
+            allow_downloads: true,
+            allow_exports: true,
+            allow_browser_open: true,
+            allow_connectors: true,
+        };
+        let plan = Plan {
+            say: "I will split it.".into(),
+            actions: vec![PlanAction::CreateReels {
+                input: Some(input.to_string_lossy().into_owned()),
+                title: Some("Zoo".into()),
+                count: Some(3),
+                part_seconds: None,
+                style: Some("reel".into()),
+                start_number: None,
+                start_season: None,
+                episodes_per_season: None,
+                formats: Some(vec!["vertical".into()]),
+                output_folder: None,
+            }],
+            post: None,
+        };
+        let prepared = build_preview(&plan, &env, &|_| Ok(12.0));
+        assert_eq!(prepared.actions.len(), 1);
+        assert_eq!(prepared.preview.len(), 1);
+        let p = &prepared.preview[0];
+        assert_eq!(p.action, "create_reels");
+        assert_eq!(p.output_count, 3);
+        assert_eq!(p.outputs.len(), 3);
+        assert!(p.outputs.iter().all(|path| path.ends_with("-vertical.mp4") && path.contains("Zoo")));
+        assert!(p.output_folder.contains("Downloads"));
+        assert!(p.files_note.contains("3 file(s)"));
+        assert!(p.estimate.contains("0:12.0"));
+        assert!(p.undoable);
+        assert!(p.warning.is_empty());
+        assert!(!downloads.exists(), "a preview must not create folders before Continue");
+        match &prepared.actions[0] {
+            PreparedAction::CreateReels { folder, outputs, dynamic, fail_reason, .. } => {
+                assert_eq!(outputs.len(), 3);
+                assert_eq!(folder, &p.output_folder);
+                assert!(!dynamic);
+                assert!(fail_reason.is_none());
+            }
+            other => panic!("unexpected prepared action {other:?}"),
+        }
+
+        let download_plan = Plan {
+            say: String::new(),
+            actions: vec![PlanAction::Download { url: "https://example.com/v.mp4".into(), mode: Some("best".into()), folder: None }],
+            post: None,
+        };
+        let download_preview = build_preview(&download_plan, &env, &|_| Err("no probe".into()));
+        assert_eq!(download_preview.preview[0].action, "download");
+        assert!(!download_preview.preview[0].undoable);
+        assert!(download_preview.preview[0].undo_note.contains("cannot be undone"));
+        assert!(download_preview.preview[0].files_note.contains("cannot show it"));
+        assert!(download_preview.preview[0].warning.is_empty());
+
+        let publish_plan = Plan {
+            say: String::new(),
+            actions: vec![PlanAction::PublishFacebook { page: None, create_page: None }],
+            post: None,
+        };
+        let publish_preview = build_preview(&publish_plan, &env, &|_| Err("no probe".into()));
+        assert_eq!(publish_preview.preview[0].action, "publish_facebook");
+        assert!(!publish_preview.preview[0].undoable);
+        assert!(publish_preview.preview[0].undo_note.contains("cannot be undone"));
+        assert!(publish_preview.preview[0].warning.contains("No reels or videos"));
+
+        let missing_plan = Plan {
+            say: String::new(),
+            actions: vec![PlanAction::CreateReels {
+                input: Some(dir.join("missing.mp4").to_string_lossy().into_owned()),
+                title: Some("Missing".into()),
+                count: Some(2),
+                part_seconds: None,
+                style: Some("reel".into()),
+                start_number: None,
+                start_season: None,
+                episodes_per_season: None,
+                formats: Some(vec!["vertical".into()]),
+                output_folder: None,
+            }],
+            post: None,
+        };
+        let missing_preview = build_preview(&missing_plan, &env, &|_| Ok(5.0));
+        assert!(missing_preview.preview[0].warning.starts_with("This will fail:"));
+        assert!(!missing_preview.preview[0].undoable);
+        assert!(missing_preview.preview[0].outputs.is_empty());
+        match &missing_preview.actions[0] {
+            PreparedAction::CreateReels { fail_reason, .. } => assert!(fail_reason.as_deref().unwrap_or("").contains("not found")),
+            other => panic!("unexpected prepared action {other:?}"),
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn undo_removes_only_files_the_job_created() {
+        let dir = std::env::temp_dir().join(format!("xen-assistant-undo-{}", Uuid::new_v4().simple()));
+        let folder = dir.join("out");
+        fs::create_dir_all(&folder).unwrap();
+        let first = folder.join("clip-1.mp4");
+        let second = folder.join("clip-2.mp4");
+        let sibling = folder.join("keep-me.mp4");
+        fs::write(&first, b"one").unwrap();
+        fs::write(&second, b"two").unwrap();
+        fs::write(&sibling, b"keep").unwrap();
+        let mut job = JobEntry {
+            id: "job-undo-1".into(),
+            at: 1,
+            prompt: "Split it".into(),
+            action: "create_reels".into(),
+            action_title: "Split into clips".into(),
+            inputs: vec!["input.mp4".into()],
+            outputs: vec![first.to_string_lossy().into_owned(), second.to_string_lossy().into_owned(), folder.join("already-gone.mp4").to_string_lossy().into_owned()],
+            output_folder: folder.to_string_lossy().into_owned(),
+            ok: true,
+            summary: "Created 2 clips".into(),
+            undoable: true,
+            undo_note: "Undo removes only the clip files this job creates.".into(),
+            undone_at: None,
+            undo_summary: None,
+        };
+        let targets = job_undo_targets(&job).unwrap();
+        assert_eq!(targets.len(), 2);
+        let summary = undo_job_files(&mut job).unwrap();
+        assert!(summary.contains("Removed 2 file(s)"));
+        assert!(summary.contains("1 file(s) were already gone."));
+        assert!(!first.exists() && !second.exists());
+        assert!(sibling.exists(), "a file the job did not create must stay");
+        assert!(folder.exists(), "a folder that still holds other files must stay");
+        assert!(job.undone_at.is_some());
+        assert!(undo_job_files(&mut job).unwrap_err().contains("already undone"));
+
+        let mut download = JobEntry {
+            id: "job-undo-2".into(),
+            outputs: vec![sibling.to_string_lossy().into_owned()],
+            output_folder: folder.to_string_lossy().into_owned(),
+            ok: true,
+            undoable: false,
+            undo_note: "A download cannot be undone.".into(),
+            ..Default::default()
+        };
+        let error = job_undo_targets(&download).unwrap_err();
+        assert!(error.contains("cannot be undone"));
+        assert!(download_undo_keeps_file(&mut download, &sibling));
+
+        let own_folder = dir.join("own");
+        fs::create_dir_all(&own_folder).unwrap();
+        let only = own_folder.join("clip-3.mp4");
+        fs::write(&only, b"three").unwrap();
+        let mut own_job = JobEntry {
+            outputs: vec![only.to_string_lossy().into_owned()],
+            output_folder: own_folder.to_string_lossy().into_owned(),
+            ok: true,
+            undoable: true,
+            ..Default::default()
+        };
+        let own_summary = undo_job_files(&mut own_job).unwrap();
+        assert!(own_summary.contains("Removed the empty output folder."));
+        assert!(!only.exists() && !own_folder.exists());
+        assert!(sibling.exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    fn download_undo_keeps_file(job: &mut JobEntry, path: &Path) -> bool {
+        let removed = undo_job_files(job);
+        removed.is_err() && path.exists()
+    }
+
+    #[test]
+    fn job_log_caps_keeps_newest_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!("xen-assistant-jobs-{}", Uuid::new_v4().simple()));
+        let root = dir.join("assistant");
+        let mut jobs: Vec<JobEntry> = Vec::new();
+        for index in 0..(MAX_JOBS as u64 + 5) {
+            append_job(&mut jobs, JobEntry {
+                id: format!("job-{index}"),
+                at: index,
+                prompt: format!("prompt {index}"),
+                action: "download".into(),
+                action_title: "Download media".into(),
+                inputs: vec!["https://example.com/v.mp4".into()],
+                ok: true,
+                summary: "Downloaded.".into(),
+                undo_note: "A download cannot be undone.".into(),
+                ..Default::default()
+            });
+        }
+        assert_eq!(jobs.len(), MAX_JOBS);
+        assert_eq!(jobs[0].id, format!("job-{}", MAX_JOBS as u64 + 4));
+        assert_eq!(jobs.last().unwrap().id, "job-5");
+        save_jobs(&root, &jobs).unwrap();
+        let loaded = load_jobs(&root);
+        assert_eq!(loaded.len(), MAX_JOBS);
+        assert_eq!(loaded[0].id, jobs[0].id);
+        assert_eq!(loaded[0].prompt, jobs[0].prompt);
+        save_jobs(&root, &[]).unwrap();
+        assert!(load_jobs(&root).is_empty());
+        let failed = JobEntry {
+            ok: false,
+            summary: failure_summary("create_reels", "The input video was not found."),
+            undoable: false,
+            undo_note: "The job failed and made no files, so there is nothing to undo.".into(),
+            ..Default::default()
+        };
+        assert!(failed.summary.starts_with("The input video was not found."));
+        assert!(failed.summary.contains("Next step: Check that the input video exists"));
+        assert!(failure_summary("download", "The link is not valid.").contains("Check the link"));
+        fs::remove_dir_all(&dir).ok();
     }
 }

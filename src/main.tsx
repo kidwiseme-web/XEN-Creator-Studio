@@ -150,7 +150,17 @@ function App() {
 
 
   const [workspace, setWorkspace] = useState<Workspace>("Home");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try { return localStorage.getItem("xen.shell.sidebarCollapsed") === "true"; } catch { return false; }
+  });
   const [isAdmin, setIsAdmin] = useState(false);
+  function toggleSidebar() {
+    setSidebarCollapsed(current => {
+      const next = !current;
+      try { localStorage.setItem("xen.shell.sidebarCollapsed", next ? "true" : "false"); } catch { /* ignore */ }
+      return next;
+    });
+  }
   const destinations: [Workspace, string][] = isAdmin
     ? [...baseDestinations.slice(0, 7), ["Admin", "⛨"], ...baseDestinations.slice(7)]
     : baseDestinations;
@@ -608,6 +618,11 @@ function App() {
         <div className="shell-identity">
           <div className="brand"><img src="/brand/app-icon.svg" alt="" width="36" height="36" />
             <span><strong>XEN</strong><small>Creator Studio</small></span></div>
+          <button type="button" className="secondary shell-sidebar-toggle" aria-controls="shell-nav"
+            aria-expanded={!sidebarCollapsed} aria-label={sidebarCollapsed ? "Expand side panel" : "Collapse side panel"}
+            title={sidebarCollapsed ? "Expand side panel" : "Collapse side panel"} onClick={toggleSidebar}>
+            <span aria-hidden="true">{sidebarCollapsed ? "»" : "«"}</span>
+          </button>
           <span className="shell-context">
             <strong>{workspace}</strong>
             {workspace === "Studio" && <span title={studioStatus.name}>{studioStatus.name} · {studioStatus.save}</span>}
@@ -627,9 +642,10 @@ function App() {
           </details>
         </div>
       </header>
-      <div className="shell-frame">
-        <nav className="shell-nav" aria-label="Workspaces">
+      <div className={"shell-frame" + (sidebarCollapsed ? " sidebar-collapsed" : "")}>
+        <nav id="shell-nav" className="shell-nav" aria-label="Workspaces">
           {destinations.map(([destination, icon]) => <button key={destination} type="button" data-workspace={destination}
+            title={destination} aria-label={destination}
             aria-current={workspace === destination ? "page" : undefined} onClick={() => navigate(destination)}
             onDragOver={event => {
               if (destination === "Studio" && event.dataTransfer.types.includes(LIBRARY_DRAG)) {
@@ -647,7 +663,7 @@ function App() {
                 studioCommands.current?.addLibraryClips(ids);
               }
             }}>
-            <span className="nav-icon" aria-hidden="true">{icon}</span>{destination}
+            <span className="nav-icon" aria-hidden="true">{icon}</span><span className="nav-label">{destination}</span>
           </button>)}
         </nav>
         <div className="shell-content">

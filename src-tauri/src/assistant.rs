@@ -4,19 +4,22 @@
 
 use crate::admin::{self, Controls};
 use crate::{engine, process, queue_store, AppState, Entry};
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use base64::{engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD}, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
+    io::{ErrorKind, Read, Write},
+    net::TcpListener,
     path::{Path, PathBuf},
     ptr,
     sync::{
         atomic::AtomicBool,
         Mutex,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
@@ -1243,11 +1246,17 @@ pub(crate) fn assistant_connector_save(
     if !controls.allow_connectors {
         return Err("Connectors are disabled by the admin.".into());
     }
-    let name = name.trim().to_string();
-    if name.is_empty() || name.chars().count() > 60 || name.contains(['\r', '\n']) {
-        return Err("Enter a connector name of 60 characters or fewer.".into());
-    }
+    let name = validate_connector_name(&name)?;
     let url = valid_mcp_url(&url)?;
+    let mut token = token;
+    if let Some(value) = token.as_deref() {
+        if !value.trim().is_empty() {
+            validate_connector_token(value)?;
+        }
+    }
+    if token.as_deref().is_some_and(|value| value.trim().is_empty()) {
+        token = Some(String::new());
+    }
     let mut connectors = load_connectors(&root);
     let existing = id.as_deref().and_then(|value| connectors.iter().position(|row| row.id == value));
     let connector_id = if let Some(index) = existing {
@@ -1262,47 +1271,73 @@ pub(crate) fn assistant_connector_save(
         connectors.push(Connector { id: new_id.clone(), name: name.clone(), url: url.clone(), enabled: true });
         new_id
     };
-    write_json(&root.join("connectors.json"), &connectors)?;
     if let Some(token) = token {
         let mut secrets = read_secret_map(&root);
         if token.trim().is_empty() {
             secrets.remove(&connector_id);
         } else {
-            if token.len() > 4096 || token.contains(['\r', '\n']) {
-                return Err("The connector token is not valid.".into());
-            }
-            secrets.insert(connector_id, token.trim().to_string());
+            secrets.insert(connector_id.clone(), token.trim().to_string());
         }
         write_secret_map(&root, &secrets)?;
     }
+    write_json(&root.join("connectors.json"), &connectors)?;
     audit_actor(&app, "assistant", &format!("Saved connector {name}"));
     build_view(&app, &root)
+}
+
+fn validate_connector_name(value: &str) -> Result<String, String> {
+    let name = value.trim().to_string();
+    if name.is_empty() || name.chars().count() > 60 || name.contains(['\r', '\n']) {
+        return Err("Enter a connector name of 60 characters or fewer.".into());
+    }
+    Ok(name)
+}
+
+fn validate_connector_token(value: &str) -> Result<(), String> {
+    if value.trim().len() > 4096 || value.contains(['\r', '\n']) {
+        return Err("The connector token is not valid.".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
 pub(crate) fn assistant_connector_remove(app: AppHandle, id: String) -> Result<AssistantView, String> {
     let root = assistant_root(&app)?;
+    if !admin::controls(&app).allow_connectors {
+        return Err("Connectors are disabled by the admin.".into());
+    }
     let mut connectors = load_connectors(&root);
+    let removed = connectors.iter().find(|row| row.id == id).map(|row| row.name.clone());
     connectors.retain(|row| row.id != id);
     write_json(&root.join("connectors.json"), &connectors)?;
     let mut secrets = read_secret_map(&root);
     if secrets.remove(&id).is_some() {
         write_secret_map(&root, &secrets)?;
     }
-    audit_actor(&app, "assistant", "Removed a connector");
+    if let Some(name) = removed {
+        audit_actor(&app, "assistant", &format!("Removed connector {name}"));
+    }
     build_view(&app, &root)
 }
 
 #[tauri::command]
 pub(crate) fn assistant_connector_toggle(app: AppHandle, id: String, enabled: bool) -> Result<AssistantView, String> {
     let root = assistant_root(&app)?;
+    if !admin::controls(&app).allow_connectors {
+        return Err("Connectors are disabled by the admin.".into());
+    }
     let mut connectors = load_connectors(&root);
+    let mut changed = None;
     for row in &mut connectors {
         if row.id == id {
             row.enabled = enabled;
+            changed = Some(row.name.clone());
         }
     }
     write_json(&root.join("connectors.json"), &connectors)?;
+    if let Some(name) = changed {
+        audit_actor(&app, "assistant", &format!("{} connector {name}", if enabled { "Enabled" } else { "Disabled" }));
+    }
     build_view(&app, &root)
 }
 
@@ -1335,37 +1370,330 @@ fn http_client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|_| "The network client could not start.".into())
 }
 
-fn parse_sse_json(text: &str) -> Option<Value> {
-    let mut found = None;
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(data) = line.strip_prefix("data:") {
-            let data = data.trim();
-            if data.is_empty() || data == "[DONE]" {
-                continue;
-            }
-            if let Ok(value) = serde_json::from_str::<Value>(data) {
-                found = Some(value);
+fn parse_sse_json(text: &str, request_id: Option<u64>) -> Option<Value> {
+    let mut events: Vec<Value> = Vec::new();
+    let mut data_lines: Vec<&str> = Vec::new();
+    let flush = |lines: &mut Vec<&str>, events: &mut Vec<Value>| {
+        if lines.is_empty() {
+            return;
+        }
+        let joined = lines.join("\n");
+        lines.clear();
+        let trimmed = joined.trim();
+        if trimmed.is_empty() || trimmed == "[DONE]" {
+            return;
+        }
+        if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+            if let Some(items) = value.as_array() {
+                events.extend(items.iter().cloned());
+            } else {
+                events.push(value);
             }
         }
+    };
+    for raw in text.lines() {
+        let line = raw.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            flush(&mut data_lines, &mut events);
+        } else if let Some(data) = line.trim_start().strip_prefix("data:") {
+            data_lines.push(data.trim_start());
+        }
     }
-    found
+    flush(&mut data_lines, &mut events);
+    if let Some(id) = request_id {
+        if let Some(found) = events.iter().find(|value| value.get("id").and_then(Value::as_u64) == Some(id)) {
+            return Some(found.clone());
+        }
+    }
+    events.into_iter().last()
+}
+
+fn parse_resource_metadata(header: &str) -> Option<String> {
+    let lowered = header.to_lowercase();
+    let start = lowered.find("resource_metadata=")? + "resource_metadata=".len();
+    let rest = header.get(start..)?;
+    if let Some(stripped) = rest.strip_prefix('"') {
+        let end = stripped.find('"')?;
+        Some(stripped[..end].to_string())
+    } else {
+        Some(rest.split([',', ' ', ';']).next()?.trim().to_string())
+    }
+}
+
+fn protected_resource_candidates(mcp_url: &str) -> Vec<String> {
+    let Ok(url) = Url::parse(mcp_url) else { return Vec::new(); };
+    let origin = url.origin().ascii_serialization();
+    let path = url.path().trim_end_matches('/');
+    let mut out = Vec::new();
+    if !path.is_empty() {
+        out.push(format!("{origin}/.well-known/oauth-protected-resource{path}"));
+    }
+    out.push(format!("{origin}/.well-known/oauth-protected-resource"));
+    out
+}
+
+fn authorization_server_candidates(issuer: &str) -> Vec<String> {
+    let Ok(url) = Url::parse(issuer) else { return Vec::new(); };
+    let origin = url.origin().ascii_serialization();
+    let path = url.path().trim_end_matches('/');
+    let mut out = Vec::new();
+    if !path.is_empty() {
+        out.push(format!("{origin}/.well-known/oauth-authorization-server{path}"));
+    }
+    out.push(format!("{origin}/.well-known/oauth-authorization-server"));
+    out.push(format!("{origin}/.well-known/openid-configuration"));
+    out
+}
+
+fn public_endpoint(raw: &str, label: &str) -> Result<String, String> {
+    let url = Url::parse(raw.trim()).map_err(|_| format!("The {label} address is not valid."))?;
+    let host = url.host_str().ok_or_else(|| format!("The {label} address has no host."))?;
+    let loopback = matches!(host, "localhost" | "127.0.0.1" | "::1");
+    if !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(format!("The {label} address must start with https:// (localhost http is allowed for local tools)."));
+    }
+    Ok(url.to_string())
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+fn http_get_json(client: &reqwest::blocking::Client, url: &str, label: &str) -> Result<Value, String> {
+    let response = client
+        .get(url)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .map_err(|error| format!("The {label} could not be reached. {error}"))?;
+    let status = response.status();
+    let body = read_limited_response(response, label)?;
+    if !status.is_success() {
+        return Err(format!("The {label} returned HTTP {}.", status.as_u16()));
+    }
+    serde_json::from_str(&body).map_err(|_| format!("The {label} sent an unexpected reply."))
+}
+
+fn html_escape(value: &str) -> String {
+    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn oauth_flow(app: &AppHandle, mcp_url: &str) -> Result<String, String> {
+    let client = http_client()?;
+    let probe = client
+        .post(mcp_url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(reqwest::header::ACCEPT, "application/json, text/event-stream")
+        .body(serde_json::to_vec(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "XEN Creator Studio", "version": env!("CARGO_PKG_VERSION") } }
+        })).map_err(|_| "The sign-in request could not be encoded.".to_string())?)
+        .send()
+        .map_err(|error| format!("The connector could not be reached. {error}"))?;
+    let status = probe.status();
+    let challenge = probe.headers().get(reqwest::header::WWW_AUTHENTICATE).and_then(|value| value.to_str().ok()).map(str::to_string);
+    let _ = read_limited_response(probe, "connector sign-in probe");
+    if status.is_success() {
+        return Err("This connector does not ask for a browser sign-in. Add an API token instead.".into());
+    }
+    if status != reqwest::StatusCode::UNAUTHORIZED {
+        return Err(format!("The connector sign-in check returned HTTP {}.", status.as_u16()));
+    }
+    let mut resource_docs: Vec<String> = Vec::new();
+    if let Some(header) = challenge.as_deref() {
+        if let Some(metadata) = parse_resource_metadata(header) {
+            resource_docs.push(public_endpoint(&metadata, "sign-in metadata")?);
+        }
+    }
+    resource_docs.extend(protected_resource_candidates(mcp_url));
+    let mut resource_metadata = None;
+    let mut last_error = "The connector did not publish sign-in details.".to_string();
+    for url in resource_docs {
+        match http_get_json(&client, &url, "connector sign-in metadata") {
+            Ok(value) => { resource_metadata = Some(value); break; }
+            Err(error) => last_error = error,
+        }
+    }
+    let resource_metadata = resource_metadata.ok_or_else(|| last_error.clone())?;
+    let issuer = resource_metadata
+        .get("authorization_servers")
+        .and_then(Value::as_array)
+        .and_then(|list| list.first())
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| Url::parse(mcp_url).ok().map(|url| url.origin().ascii_serialization()))
+        .ok_or("The connector did not name a sign-in server.")?;
+    let issuer = public_endpoint(&issuer, "sign-in server")?;
+    let mut auth_metadata = None;
+    for url in authorization_server_candidates(&issuer) {
+        match http_get_json(&client, &url, "sign-in server metadata") {
+            Ok(value) => { auth_metadata = Some(value); break; }
+            Err(error) => last_error = error,
+        }
+    }
+    let auth_metadata = auth_metadata.ok_or_else(|| last_error.clone())?;
+    let endpoint = |key: &str| -> Result<String, String> {
+        let raw = auth_metadata.get(key).and_then(Value::as_str).ok_or_else(|| format!("The connector sign-in server did not provide {key}."))?;
+        public_endpoint(raw, "sign-in server")
+    };
+    let authorization_endpoint = endpoint("authorization_endpoint")?;
+    let token_endpoint = endpoint("token_endpoint")?;
+    let registration_endpoint = auth_metadata.get("registration_endpoint").and_then(Value::as_str).map(|raw| public_endpoint(raw, "sign-in registration")).transpose()?;
+    let registration_endpoint = registration_endpoint.ok_or("This connector does not offer browser sign-in. Add an API token instead.")?;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "XEN could not open a local sign-in port.".to_string())?;
+    let port = listener.local_addr().map_err(|_| "XEN could not read the local sign-in port.".to_string())?.port();
+    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+    let registration = client
+        .post(&registration_endpoint)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(reqwest::header::ACCEPT, "application/json")
+        .body(serde_json::to_vec(&json!({
+            "client_name": "XEN Creator Studio",
+            "redirect_uris": [redirect_uri],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+            "software_id": "xen-creator-studio",
+            "software_version": env!("CARGO_PKG_VERSION")
+        })).map_err(|_| "The sign-in request could not be encoded.".to_string())?)
+        .send()
+        .map_err(|error| format!("The connector sign-in registration failed. {error}"))?;
+    let reg_status = registration.status();
+    let reg_body = read_limited_response(registration, "sign-in registration")?;
+    if !reg_status.is_success() {
+        return Err(format!("The connector sign-in registration returned HTTP {}.", reg_status.as_u16()));
+    }
+    let reg_value: Value = serde_json::from_str(&reg_body).map_err(|_| "The connector sign-in registration sent an unexpected reply.".to_string())?;
+    let client_id = reg_value.get("client_id").and_then(Value::as_str).filter(|value| !value.is_empty()).ok_or("The connector sign-in registration did not return a client ID.")?.to_string();
+    let client_secret = reg_value.get("client_secret").and_then(Value::as_str).filter(|value| !value.is_empty()).map(str::to_string);
+
+    let verifier = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let challenge_value = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let state = Uuid::new_v4().simple().to_string();
+    let mut auth_url = Url::parse(&authorization_endpoint).map_err(|_| "The connector sign-in address is not valid.".to_string())?;
+    auth_url.query_pairs_mut()
+        .append_pair("response_type", "code")
+        .append_pair("client_id", &client_id)
+        .append_pair("redirect_uri", &redirect_uri)
+        .append_pair("code_challenge", &challenge_value)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("state", &state)
+        .append_pair("resource", mcp_url);
+    listener.set_nonblocking(true).map_err(|_| "XEN could not listen for the browser sign-in.".to_string())?;
+    app.opener()
+        .open_url(auth_url.to_string(), None::<&str>)
+        .map_err(|error| format!("Windows could not open the browser for sign-in. {error}"))?;
+
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let code = loop {
+        if Instant::now() > deadline {
+            return Err("The browser sign-in timed out. Try again.".into());
+        }
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                let mut buffer = [0u8; 8192];
+                let count = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..count]);
+                let first = request.lines().next().unwrap_or("");
+                let target = first.split_whitespace().nth(1).unwrap_or("");
+                let Ok(target_url) = Url::parse(&format!("http://127.0.0.1{target}")) else { continue; };
+                if target_url.path() != "/callback" {
+                    let body = "<html><body><p>Not found.</p></body></html>";
+                    let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                    let _ = stream.flush();
+                    continue;
+                }
+                let params: HashMap<String, String> = target_url.query_pairs().into_owned().collect();
+                let state_ok = params.get("state").is_some_and(|value| value == &state);
+                let error = params.get("error").cloned();
+                let code = params.get("code").cloned();
+                let message = if let Some(error) = &error {
+                    format!("Sign-in failed: {error}. You can close this window.")
+                } else if !state_ok {
+                    "Sign-in failed: the security check did not match. You can close this window.".to_string()
+                } else if code.is_some() {
+                    "Sign-in complete. You can close this window and return to XEN.".to_string()
+                } else {
+                    "Sign-in failed: the page did not return a code. You can close this window.".to_string()
+                };
+                let page = format!("<!doctype html><html><head><meta charset=\"utf-8\"><title>XEN Connector Sign-in</title></head><body style=\"font-family:system-ui,sans-serif;padding:32px;background:#0d1525;color:#eff3fb\"><h1>XEN Creator Studio</h1><p>{}</p></body></html>", html_escape(&message));
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", page.len(), page);
+                let _ = stream.flush();
+                if let Some(error) = error {
+                    return Err(format!("Browser sign-in failed: {error}"));
+                }
+                if !state_ok {
+                    return Err("Browser sign-in failed because the security check did not match. Try again.".into());
+                }
+                match code {
+                    Some(value) => break value,
+                    None => return Err("The sign-in page did not return a code. Try again.".into()),
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(150)),
+            Err(_) => return Err("The local sign-in listener stopped. Try again.".into()),
+        }
+    };
+    let mut pairs: Vec<(&str, String)> = vec![
+        ("grant_type", "authorization_code".into()),
+        ("code", code),
+        ("redirect_uri", redirect_uri),
+        ("client_id", client_id.clone()),
+        ("code_verifier", verifier),
+        ("resource", mcp_url.to_string()),
+    ];
+    if let Some(secret) = &client_secret {
+        pairs.push(("client_secret", secret.clone()));
+    }
+    let form = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(pairs.iter().map(|(key, value)| (*key, value.as_str()))).finish();
+    let exchanged = client
+        .post(&token_endpoint)
+        .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(reqwest::header::ACCEPT, "application/json")
+        .body(form)
+        .send()
+        .map_err(|error| format!("The sign-in token request failed. {error}"))?;
+    let token_status = exchanged.status();
+    let token_body = read_limited_response(exchanged, "sign-in token")?;
+    if !token_status.is_success() {
+        return Err(format!("The connector sign-in token request returned HTTP {}.", token_status.as_u16()));
+    }
+    let token: Value = serde_json::from_str(&token_body).map_err(|_| "The sign-in token reply was not valid.".to_string())?;
+    let access_token = token.get("access_token").and_then(Value::as_str).filter(|value| !value.is_empty()).ok_or("The sign-in did not return an access token.")?.to_string();
+    let expires_at = token.get("expires_in").and_then(Value::as_u64).map(|seconds| now_secs().saturating_add(seconds));
+    let bundle = json!({
+        "kind": "oauth",
+        "access_token": access_token,
+        "refresh_token": token.get("refresh_token").and_then(Value::as_str),
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "token_endpoint": token_endpoint,
+        "expires_at": expires_at,
+        "resource": mcp_url,
+    });
+    Ok(bundle.to_string())
 }
 
 struct McpSession {
     url: String,
     token: Option<String>,
     session: Option<String>,
+    protocol_version: Option<String>,
     client: reqwest::blocking::Client,
 }
 
 impl McpSession {
     fn new(url: &str, token: Option<String>) -> Result<Self, String> {
         valid_mcp_url(url)?;
-        Ok(Self { url: url.to_string(), token, session: None, client: http_client()? })
+        Ok(Self { url: url.to_string(), token, session: None, protocol_version: None, client: http_client()? })
     }
 
     fn post(&mut self, body: Value, expect_body: bool) -> Result<Option<Value>, String> {
+        let request_id = body.get("id").and_then(Value::as_u64);
         let mut request = self
             .client
             .post(&self.url)
@@ -1378,6 +1706,9 @@ impl McpSession {
         if let Some(session) = &self.session {
             request = request.header("mcp-session-id", session.clone());
         }
+        if let Some(version) = &self.protocol_version {
+            request = request.header("mcp-protocol-version", version.clone());
+        }
         let response = request.send().map_err(|error| format!("The connector could not be reached. {error}"))?;
         let status = response.status();
         if let Some(session) = response.headers().get("mcp-session-id").and_then(|value| value.to_str().ok()) {
@@ -1389,7 +1720,10 @@ impl McpSession {
             .and_then(|value| value.to_str().ok())
             .unwrap_or("")
             .to_string();
-        let text = response.text().map_err(|_| "The connector reply could not be read.".to_string())?;
+        let text = read_limited_response(response, "connector")?;
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            return Err("The connector needs a sign-in. Open AI and connectors and connect it with the browser or add a token.".into());
+        }
         if !status.is_success() {
             return Err(format!("The connector returned HTTP {}.", status.as_u16()));
         }
@@ -1397,9 +1731,18 @@ impl McpSession {
             return Ok(None);
         }
         let value = if content_type.contains("text/event-stream") || text.trim_start().starts_with("event:") || text.trim_start().starts_with("data:") {
-            parse_sse_json(&text).ok_or("The connector sent an unexpected stream reply.")?
+            parse_sse_json(&text, request_id).ok_or("The connector sent an unexpected stream reply.")?
         } else {
-            serde_json::from_str::<Value>(&text).map_err(|_| "The connector sent an unexpected reply.".to_string())?
+            let parsed: Value = serde_json::from_str(&text).map_err(|_| "The connector sent an unexpected reply.".to_string())?;
+            if let Some(id) = request_id {
+                if let Some(items) = parsed.as_array() {
+                    items.iter().find(|item| item.get("id").and_then(Value::as_u64) == Some(id)).cloned().ok_or("The connector sent an unexpected reply.")?
+                } else {
+                    parsed
+                }
+            } else {
+                parsed
+            }
         };
         if let Some(error) = value.get("error") {
             let message = error.get("message").and_then(Value::as_str).unwrap_or("The connector returned an error.");
@@ -1409,7 +1752,9 @@ impl McpSession {
     }
 
     fn initialize(&mut self) -> Result<(), String> {
-        self.post(
+        self.protocol_version = None;
+        self.session = None;
+        let reply = self.post(
             json!({
                 "jsonrpc": "2.0",
                 "id": 1,
@@ -1421,7 +1766,12 @@ impl McpSession {
                 }
             }),
             true,
-        )?;
+        )?.ok_or("The connector did not answer the initialize request.")?;
+        let negotiated = reply.pointer("/result/protocolVersion").and_then(Value::as_str).unwrap_or("2025-03-26");
+        if !negotiated.starts_with("2025-") && !negotiated.starts_with("2024-") {
+            return Err("The connector uses an unsupported MCP protocol version.".into());
+        }
+        self.protocol_version = Some(negotiated.to_string());
         let _ = self.post(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), false);
         Ok(())
     }
@@ -1444,6 +1794,10 @@ impl McpSession {
     }
 
     fn call_tool(&mut self, tool: &str, arguments: Value) -> Result<Value, String> {
+        let tool = tool.trim();
+        if tool.is_empty() || tool.chars().count() > 128 || tool.chars().any(char::is_control) {
+            return Err("Enter a valid connector tool name.".into());
+        }
         self.initialize()?;
         let mut result = self
             .post(
@@ -1451,7 +1805,7 @@ impl McpSession {
                 true,
             )?
             .ok_or("The connector did not return a result.")?;
-        if let Some(false) = result.pointer("/result/isError").and_then(Value::as_bool) {
+        if let Some(true) = result.pointer("/result/isError").and_then(Value::as_bool) {
             let text = result.pointer("/result/content").map(compact_mcp_content).unwrap_or_default();
             return Err(if text.is_empty() { "The connector tool failed.".into() } else { text });
         }
@@ -1461,7 +1815,10 @@ impl McpSession {
 
 fn compact_mcp_content(content: &Value) -> String {
     let mut text = String::new();
-    if let Some(items) = content.as_array() {
+    let items = content
+        .as_array()
+        .or_else(|| content.get("content").and_then(Value::as_array));
+    if let Some(items) = items {
         for item in items {
             if let Some(value) = item.get("text").and_then(Value::as_str) {
                 if !text.is_empty() {
@@ -1479,18 +1836,83 @@ fn compact_mcp_content(content: &Value) -> String {
     text
 }
 
+fn refresh_connector_token(root: &Path, id: &str, bundle: &mut Value) -> Option<String> {
+    let current = bundle.get("access_token").and_then(Value::as_str).unwrap_or("").to_string();
+    let expires_at = bundle.get("expires_at").and_then(Value::as_u64).unwrap_or(u64::MAX);
+    if !current.is_empty() && now_secs().saturating_add(60) < expires_at {
+        return Some(current);
+    }
+    let refresh = bundle.get("refresh_token").and_then(Value::as_str)?.to_string();
+    let client_id = bundle.get("client_id").and_then(Value::as_str)?.to_string();
+    let endpoint = public_endpoint(bundle.get("token_endpoint").and_then(Value::as_str)?, "sign-in server").ok()?;
+    let mut pairs: Vec<(&str, String)> = vec![
+        ("grant_type", "refresh_token".into()),
+        ("refresh_token", refresh),
+        ("client_id", client_id),
+    ];
+    if let Some(secret) = bundle.get("client_secret").and_then(Value::as_str) {
+        pairs.push(("client_secret", secret.to_string()));
+    }
+    if let Some(resource) = bundle.get("resource").and_then(Value::as_str) {
+        pairs.push(("resource", resource.to_string()));
+    }
+    let form = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(pairs.iter().map(|(key, value)| (*key, value.as_str()))).finish();
+    let client = http_client().ok()?;
+    let response = client
+        .post(&endpoint)
+        .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(reqwest::header::ACCEPT, "application/json")
+        .body(form)
+        .send()
+        .ok()?;
+    if !response.status().is_success() {
+        return if current.is_empty() { None } else { Some(current) };
+    }
+    let body = read_limited_response(response, "connector token refresh").ok()?;
+    let token: Value = serde_json::from_str(&body).ok()?;
+    let access = token.get("access_token").and_then(Value::as_str).filter(|value| !value.is_empty())?.to_string();
+    bundle["access_token"] = json!(access);
+    if let Some(next_refresh) = token.get("refresh_token").and_then(Value::as_str) {
+        bundle["refresh_token"] = json!(next_refresh);
+    }
+    if let Some(seconds) = token.get("expires_in").and_then(Value::as_u64) {
+        bundle["expires_at"] = json!(now_secs().saturating_add(seconds));
+    }
+    let mut secrets = read_secret_map(root);
+    secrets.insert(id.to_string(), bundle.to_string());
+    let _ = write_secret_map(root, &secrets);
+    Some(access)
+}
+
 fn connector_token(root: &Path, id: &str) -> Option<String> {
-    read_secret_map(root).remove(id)
+    let raw = read_secret_map(root).remove(id)?;
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') {
+        return Some(raw);
+    }
+    let mut bundle: Value = serde_json::from_str(trimmed).ok()?;
+    refresh_connector_token(root, id, &mut bundle)
 }
 
 fn test_connector(root: &Path, id: &str) -> Result<ConnectorTest, String> {
     let connector = load_connectors(root).into_iter().find(|row| row.id == id).ok_or("Connector not found.")?;
+    if !connector.enabled {
+        return Err("Enable this connector before testing it.".into());
+    }
     let mut session = McpSession::new(&connector.url, connector_token(root, id))?;
     let tools = session.list_tools()?;
     Ok(ConnectorTest {
         message: format!("Connected. {} tool(s) are available.", tools.len()),
         tools,
     })
+}
+
+#[tauri::command]
+pub(crate) fn assistant_open_link(app: AppHandle, url: String) -> Result<(), String> {
+    let url = public_endpoint(&url, "link")?;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|error| format!("Windows could not open the browser. {error}"))
 }
 
 #[tauri::command]
@@ -1506,6 +1928,50 @@ pub(crate) fn assistant_connector_test(app: AppHandle, id: String) -> Result<Con
 }
 
 #[tauri::command]
+pub(crate) async fn assistant_connector_oauth(
+    app: AppHandle,
+    id: Option<String>,
+    name: String,
+    url: String,
+) -> Result<AssistantView, String> {
+    let worker = app.clone();
+    tauri::async_runtime::spawn_blocking(move || connector_oauth_blocking(&worker, id.as_deref(), &name, &url))
+        .await
+        .map_err(|_| "The browser sign-in task stopped.".to_string())?
+}
+
+fn connector_oauth_blocking(app: &AppHandle, id: Option<&str>, name: &str, url: &str) -> Result<AssistantView, String> {
+    let root = assistant_root(app)?;
+    if !admin::controls(app).allow_connectors {
+        return Err("Connectors are disabled by the admin.".into());
+    }
+    let name = validate_connector_name(name)?;
+    let url = valid_mcp_url(url)?;
+    let bundle = oauth_flow(app, &url)?;
+    let mut connectors = load_connectors(&root);
+    let existing = id.and_then(|value| connectors.iter().position(|row| row.id == value));
+    let (connector_id, connector_name) = if let Some(index) = existing {
+        connectors[index].name = name.clone();
+        connectors[index].url = url.clone();
+        connectors[index].enabled = true;
+        (connectors[index].id.clone(), name.clone())
+    } else {
+        if connectors.len() >= 20 {
+            return Err("You can add up to 20 connectors.".into());
+        }
+        let new_id = Uuid::new_v4().to_string();
+        connectors.push(Connector { id: new_id.clone(), name: name.clone(), url: url.clone(), enabled: true });
+        (new_id, name.clone())
+    };
+    let mut secrets = read_secret_map(&root);
+    secrets.insert(connector_id, bundle);
+    write_secret_map(&root, &secrets)?;
+    write_json(&root.join("connectors.json"), &connectors)?;
+    audit_actor(app, "assistant", &format!("Connected connector {connector_name} with browser sign-in"));
+    build_view(app, &root)
+}
+
+#[tauri::command]
 pub(crate) fn assistant_connector_call(
     app: AppHandle,
     id: String,
@@ -1518,6 +1984,13 @@ pub(crate) fn assistant_connector_call(
         return Err("Connectors are disabled by the admin.".into());
     }
     let connector = load_connectors(&root).into_iter().find(|row| row.id == id).ok_or("Connector not found.")?;
+    if !connector.enabled {
+        return Err("Enable this connector before running its tools.".into());
+    }
+    let tool = tool.trim().to_string();
+    if tool.is_empty() || tool.chars().count() > 128 || tool.chars().any(char::is_control) {
+        return Err("Enter a valid connector tool name.".into());
+    }
     let arguments = arguments.unwrap_or_else(|| json!({}));
     if !arguments.is_object() {
         return Err("Connector arguments must be a JSON object.".into());
@@ -2819,6 +3292,27 @@ mod tests {
             other => panic!("unexpected action {other:?}"),
         }
         assert_eq!(plan.post.unwrap().platform, "facebook");
+    }
+
+    #[test]
+    fn connector_sse_and_oauth_helpers_parse() {
+        let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}\n\n";
+        let picked = parse_sse_json(sse, Some(2)).unwrap();
+        assert!(picked.pointer("/result/tools").is_some());
+        let header = "Bearer resource_metadata=\"https://mcp.example/.well-known/oauth-protected-resource/mcp\", error=\"invalid_token\"";
+        assert_eq!(parse_resource_metadata(header).unwrap(), "https://mcp.example/.well-known/oauth-protected-resource/mcp");
+        assert_eq!(protected_resource_candidates("https://mcp.example/mcp"), vec![
+            "https://mcp.example/.well-known/oauth-protected-resource/mcp".to_string(),
+            "https://mcp.example/.well-known/oauth-protected-resource".to_string(),
+        ]);
+        assert_eq!(authorization_server_candidates("https://auth.example").first().unwrap(), "https://auth.example/.well-known/oauth-authorization-server");
+        assert!(public_endpoint("https://auth.example/token", "test").is_ok());
+        assert!(public_endpoint("http://127.0.0.1:8080/token", "test").is_ok());
+        assert!(public_endpoint("http://auth.example/token", "test").is_err());
+        assert_eq!(html_escape("<a&b>"), "&lt;a&amp;b&gt;");
+        let result = json!({ "content": [{ "type": "text", "text": "hello" }, { "type": "text", "text": "world" }] });
+        assert_eq!(compact_mcp_content(&result), "hello\nworld");
+        assert_eq!(compact_mcp_content(&result["content"]), "hello\nworld");
     }
 
     #[test]

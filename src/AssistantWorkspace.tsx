@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 
 type ToolRun = { tool: string; ok: boolean; summary: string };
 type Artifact = { path: string; label: string; kind: string };
@@ -90,6 +90,20 @@ function writeSetting(key: string, value: boolean) {
   try { localStorage.setItem(key, value ? "true" : "false"); } catch { /* ignore */ }
 }
 
+function readNumber(key: string, fallback: number, min: number, max: number) {
+  try {
+    const raw = localStorage.getItem(key);
+    const value = raw === null ? NaN : Number(raw);
+    return Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeNumber(key: string, value: number) {
+  try { localStorage.setItem(key, String(value)); } catch { /* ignore */ }
+}
+
 export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; onNavigate: (destination: "Post") => void }) {
   const [view, setView] = useState<View | null>(null);
   const [tab, setTab] = useState<"chat" | "setup">("chat");
@@ -119,7 +133,15 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
   const [callResult, setCallResult] = useState<Record<string, string>>({});
   const [connBusy, setConnBusy] = useState("");
   const [pickerBusy, setPickerBusy] = useState(false);
+  const [chatSplit, setChatSplit] = useState(() => readNumber("xen.assistant.split", 58, 32, 76));
+  const [selectedArtifact, setSelectedArtifact] = useState("");
+  const [connDialog, setConnDialog] = useState<CatalogItem | null>(null);
+  const [dialogToken, setDialogToken] = useState("");
+  const [dialogBusy, setDialogBusy] = useState<"oauth" | "token" | "">("");
+  const [dialogTest, setDialogTest] = useState<ConnectorTest | null>(null);
+  const [dialogError, setDialogError] = useState("");
   const bottom = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
 
   function providerById(id: string) {
     return view?.providers.find(item => item.id === id);
@@ -333,6 +355,7 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
       setView(next);
       setText("");
       setAttachments([]);
+      setSelectedArtifact("");
       if (autoPost) {
         const withPost = [...next.messages].reverse().find(message => message.role === "assistant" && message.post);
         if (withPost?.post) sendToPost(withPost.post);
@@ -436,7 +459,7 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
       } else {
         const result = await invoke<ConnectorTest>("assistant_connector_test", { id: connector.id });
         setTests(current => ({ ...current, [connector.id]: result }));
-        if (result.tools[0]) setToolChoice(current => ({ ...current, [connector.id]: current[connector.id] || result.tools[0].name }));
+        if (result.tools[0]) setToolChoice(current => ({ ...current, [connector.id]: result.tools.some(tool => tool.name === current[connector.id]) ? current[connector.id] : result.tools[0].name }));
         setNotice(result.message);
       }
     } catch (reason) {
@@ -447,8 +470,11 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
   }
 
   async function runTool(connector: Connector) {
-    const tool = toolChoice[connector.id];
-    if (!tool) return;
+    const tool = toolChoice[connector.id] ?? tests[connector.id]?.tools[0]?.name ?? "";
+    if (!tool) {
+      setError("Test this connector first to list its tools.");
+      return;
+    }
     let args: unknown = {};
     try {
       args = JSON.parse(toolArgs[connector.id] || "{}");
@@ -480,6 +506,158 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
     setConnToken("");
     setNotice(item.tokenHint);
   }
+
+  function updateSplit(value: number) {
+    const next = Math.min(76, Math.max(32, Math.round(value)));
+    setChatSplit(next);
+    writeNumber("xen.assistant.split", next);
+  }
+
+  function startSplitDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const rect = workspaceRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const move = (moveEvent: PointerEvent) => {
+      updateSplit(((moveEvent.clientX - rect.left) / rect.width) * 100);
+    };
+    const stop = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+      document.body.classList.remove("assistant-resizing");
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop);
+    window.addEventListener("pointercancel", stop);
+    document.body.classList.add("assistant-resizing");
+  }
+
+  function onSplitKey(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key === "ArrowLeft") { event.preventDefault(); updateSplit(chatSplit - 4); }
+    else if (event.key === "ArrowRight") { event.preventDefault(); updateSplit(chatSplit + 4); }
+    else if (event.key === "Home") { event.preventDefault(); updateSplit(32); }
+    else if (event.key === "End") { event.preventDefault(); updateSplit(76); }
+  }
+
+  async function openLink(url: string) {
+    setError("");
+    try {
+      await invoke("assistant_open_link", { url });
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  function openConnectorDialog(item: CatalogItem) {
+    setEditId("");
+    setConnName(item.name);
+    setConnUrl(item.url);
+    setConnToken("");
+    setConnDialog(item);
+    setDialogToken("");
+    setDialogTest(null);
+    setDialogError("");
+    setDialogBusy("");
+    setError("");
+    setNotice(item.tokenHint);
+  }
+
+  function closeConnectorDialog() {
+    if (dialogBusy !== "") return;
+    setConnDialog(null);
+    setDialogToken("");
+    setDialogTest(null);
+    setDialogError("");
+  }
+
+  async function testAndShow(id: string) {
+    const result = await invoke<ConnectorTest>("assistant_connector_test", { id });
+    setTests(current => ({ ...current, [id]: result }));
+    if (result.tools[0]) setToolChoice(current => ({ ...current, [id]: result.tools.some(tool => tool.name === current[id]) ? current[id] : result.tools[0].name }));
+    setDialogTest(result);
+    setNotice(result.message);
+  }
+
+  async function signInConnector(connector: Connector) {
+    if (connBusy !== "") return;
+    setConnBusy(connector.id + "oauth");
+    setError("");
+    setNotice("Complete the sign-in in your browser. This window waits for the result.");
+    try {
+      const next = await invoke<View>("assistant_connector_oauth", { id: connector.id, name: connector.name, url: connector.url });
+      adopt(next);
+      const result = await invoke<ConnectorTest>("assistant_connector_test", { id: connector.id });
+      setTests(current => ({ ...current, [connector.id]: result }));
+      if (result.tools[0]) setToolChoice(current => ({ ...current, [connector.id]: result.tools.some(tool => tool.name === current[connector.id]) ? current[connector.id] : result.tools[0].name }));
+      setNotice(result.message);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setConnBusy("");
+    }
+  }
+
+  async function connectWithBrowser() {
+    if (!connDialog || dialogBusy !== "") return;
+    setDialogBusy("oauth");
+    setDialogError("");
+    setDialogTest(null);
+    setError("");
+    setNotice("Complete the sign-in in your browser. This window waits for the result.");
+    try {
+      const targetName = connName.trim() || connDialog.name;
+      const targetUrl = connUrl.trim() || connDialog.url;
+      const next = await invoke<View>("assistant_connector_oauth", { id: null, name: targetName, url: targetUrl });
+      adopt(next);
+      const created = [...next.connectors].reverse().find(item => item.name === targetName) ?? next.connectors[next.connectors.length - 1];
+      if (created) {
+        await testAndShow(created.id);
+      } else {
+        setNotice("Connector connected.");
+      }
+    } catch (reason) {
+      setDialogError(String(reason));
+    } finally {
+      setDialogBusy("");
+    }
+  }
+
+  async function connectWithToken() {
+    if (!connDialog || dialogBusy !== "") return;
+    if (!dialogToken.trim()) {
+      setDialogError("Paste an API token, or use Connect with browser.");
+      return;
+    }
+    setDialogBusy("token");
+    setDialogError("");
+    setDialogTest(null);
+    setError("");
+    try {
+      const targetName = connName.trim() || connDialog.name;
+      const targetUrl = connUrl.trim() || connDialog.url;
+      const next = await invoke<View>("assistant_connector_save", { id: null, name: targetName, url: targetUrl, token: dialogToken.trim() });
+      adopt(next);
+      setDialogToken("");
+      setConnToken("");
+      const created = [...next.connectors].reverse().find(item => item.name === targetName) ?? next.connectors[next.connectors.length - 1];
+      if (created) {
+        await testAndShow(created.id);
+      } else {
+        setNotice("Connector saved.");
+      }
+    } catch (reason) {
+      setDialogError(String(reason));
+    } finally {
+      setDialogBusy("");
+    }
+  }
+
+  const artifactEntries = view
+    ? view.messages.flatMap(message => message.artifacts.map(artifact => ({ ...artifact, messageId: message.id })))
+    : [];
+  const activeArtifact = artifactEntries.find(item => item.path === selectedArtifact) ?? artifactEntries[artifactEntries.length - 1] ?? null;
+  const latestPost = view ? [...view.messages].reverse().find(message => message.role === "assistant" && message.post)?.post ?? null : null;
 
   const pickerValue = (() => {
     if (!view) return "builtin";
@@ -529,6 +707,8 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
         <span>Downloads: {view.allowDownloads ? "on" : "off"} · Exports: {view.allowExports ? "on" : "off"} · Browser: {view.allowBrowserOpen ? "on" : "off"}</span>
         <button type="button" className="secondary" disabled={busy || view.messages.length === 0} onClick={() => void newChat()}>New chat</button>
       </div>
+      <div className="assistant-workspace" ref={workspaceRef} style={{ "--assistant-split": chatSplit + "%" } as CSSProperties}>
+      <div className="assistant-chat-pane">
       <div className="assistant-chat" aria-live="polite">
         {view.messages.length === 0 && <div className="assistant-empty">
           <h2>What should we make?</h2>
@@ -556,12 +736,13 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
             {message.toolRuns.map((run, index) => <span key={index} className={"assistant-tool " + (run.ok ? "ok" : "fail")}>{run.tool}: {run.summary}</span>)}
           </div>}
           {message.artifacts.length > 0 && <div className="assistant-artifacts">
-            {message.artifacts.map((artifact, index) => <div key={index} className="assistant-artifact">
-              {artifact.kind === "video" && <video controls preload="metadata" src={previewUrl(artifact.path)} />}
-              {artifact.kind === "audio" && <audio controls preload="metadata" src={previewUrl(artifact.path)} />}
+            {message.artifacts.map((artifact, index) => <div key={index} className={"assistant-artifact" + (activeArtifact?.path === artifact.path ? " selected" : "")}>
               <div className="assistant-artifact-row">
-                <span><strong>{artifact.label}</strong><small>{artifact.path}</small></span>
-                <button type="button" className="secondary" onClick={() => void openPath(artifact.path)}>{artifact.kind === "folder" ? "Open folder" : "Show file"}</button>
+                <span><strong>{kindIcon(artifact.kind)} {artifact.label}</strong><small>{artifact.kind} · {artifact.path}</small></span>
+                <div className="studio-actions">
+                  <button type="button" className="secondary" onClick={() => setSelectedArtifact(artifact.path)}>Preview</button>
+                  <button type="button" className="secondary" onClick={() => void openPath(artifact.path)}>{artifact.kind === "folder" ? "Open folder" : "Show file"}</button>
+                </div>
               </div>
             </div>)}
           </div>}
@@ -620,6 +801,48 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
           <button type="submit" className="primary" disabled={busy || (!text.trim() && attachments.length === 0)}>{busy ? "Working…" : "Send"}</button>
         </div>
       </form>
+      </div>
+      <div className="assistant-splitter" role="separator" aria-orientation="vertical" aria-label="Resize chat and preview"
+        aria-valuemin={32} aria-valuemax={76} aria-valuenow={chatSplit} tabIndex={0}
+        title="Drag to resize chat and preview. Use arrow keys to adjust."
+        onPointerDown={startSplitDrag} onKeyDown={onSplitKey}
+        onDoubleClick={() => updateSplit(58)}>
+        <span aria-hidden="true">⋮</span>
+      </div>
+      <aside className="assistant-preview panel" aria-label="Preview">
+        <div className="assistant-preview-head">
+          <h2>Preview</h2>
+          {artifactEntries.length > 1 && <select aria-label="Choose preview" value={activeArtifact?.path ?? ""} onChange={event => setSelectedArtifact(event.target.value)}>
+            {artifactEntries.map((item, index) => <option key={item.path + index} value={item.path}>{item.label}</option>)}
+          </select>}
+        </div>
+        {activeArtifact ? <>
+          <div className="assistant-preview-stage">
+            {activeArtifact.kind === "video" && <video key={activeArtifact.path} controls preload="metadata" src={previewUrl(activeArtifact.path)} aria-label={"Preview of " + activeArtifact.label} />}
+            {activeArtifact.kind === "image" && <img key={activeArtifact.path} src={previewUrl(activeArtifact.path)} alt={activeArtifact.label} />}
+            {activeArtifact.kind === "audio" && <audio key={activeArtifact.path} controls preload="metadata" src={previewUrl(activeArtifact.path)} aria-label={"Preview of " + activeArtifact.label} />}
+            {!["video", "image", "audio"].includes(activeArtifact.kind) && <div className="assistant-preview-empty"><span aria-hidden="true">▤</span><p>{activeArtifact.label} is ready.</p></div>}
+          </div>
+          <div className="assistant-preview-meta">
+            <strong>{kindIcon(activeArtifact.kind)} {activeArtifact.label}</strong>
+            <small>{activeArtifact.kind} · {activeArtifact.path}</small>
+          </div>
+          <div className="studio-actions">
+            <button type="button" className="secondary" onClick={() => void openPath(activeArtifact.path)}>{activeArtifact.kind === "folder" ? "Open folder" : "Show file"}</button>
+            {artifactEntries.length > 1 && <span className="muted">Use the list in chat to preview another result.</span>}
+          </div>
+        </> : <div className="assistant-preview-empty">
+          <span aria-hidden="true">▶</span>
+          <p>No preview yet. Results such as reels, audio or images show here beside the chat. Drag the divider to resize the panes.</p>
+        </div>}
+        {latestPost && <div className="assistant-post assistant-preview-post">
+          <p><strong>Latest post package</strong> · {latestPost.platform}</p>
+          <p>{latestPost.caption}</p>
+          <p className="muted">{latestPost.hashtags}</p>
+          <button type="button" className="primary" onClick={() => sendToPost(latestPost)}>Send to Post</button>
+        </div>}
+      </aside>
+      </div>
     </>}
 
     {tab === "setup" && view && <>
@@ -721,10 +944,13 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
               <strong>{item.name}</strong><small>{item.category}</small>
               <p>{item.description}</p>
               <small>{item.url}</small>
-              <button type="button" className="secondary" onClick={() => useTemplate(item)}>Use {item.name}</button>
+              <div className="studio-actions">
+                <button type="button" className="primary" onClick={() => openConnectorDialog(item)}>Connect {item.name}</button>
+                <button type="button" className="secondary" onClick={() => void openLink(item.docsUrl)}>Open page</button>
+              </div>
             </div>)}
           </div>
-          <form className="admin-form assistant-form" onSubmit={saveConnector}>
+          <form id="assistant-connector-form" className="admin-form assistant-form" onSubmit={saveConnector}>
             <h3>{editId ? "Edit connector" : "Add a connector"}</h3>
             <label>Name<input type="text" value={connName} maxLength={60} required placeholder="WaveSpeedAI"
               onChange={event => setConnName(event.target.value)} /></label>
@@ -747,8 +973,9 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
               <span className="muted">{connector.hasToken ? "Token saved" : "No token"} · {connector.url}</span>
               <div className="studio-actions">
                 <button type="button" className="secondary" disabled={connBusy !== ""}
-                  onClick={() => { setEditId(connector.id); setConnName(connector.name); setConnUrl(connector.url); setConnToken(""); }}>Edit</button>
+                  onClick={() => { useTemplate({ name: connector.name, category: "", description: "", url: connector.url, docsUrl: "", tokenHint: "Edit the connector details, then save." }); setEditId(connector.id); document.getElementById("assistant-connector-form")?.scrollIntoView({ block: "center" }); }}>Edit</button>
                 <button type="button" className="secondary" disabled={connBusy !== ""} onClick={() => void connectorAction("test", connector)}>{connBusy === connector.id + "test" ? "Testing…" : "Test"}</button>
+                <button type="button" className="secondary" disabled={connBusy !== ""} onClick={() => void signInConnector(connector)}>{connBusy === connector.id + "oauth" ? "Waiting for browser…" : "Browser sign-in"}</button>
                 <button type="button" className="secondary danger-button" disabled={connBusy !== ""} onClick={() => void connectorAction("remove", connector)}>Remove</button>
               </div>
             </div>
@@ -756,7 +983,7 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
               <p>{tests[connector.id].message}</p>
               {tests[connector.id].tools.length > 0 && <>
                 <label>Tool
-                  <select value={toolChoice[connector.id] ?? ""} onChange={event => setToolChoice(current => ({ ...current, [connector.id]: event.target.value }))}>
+                  <select value={toolChoice[connector.id] ?? tests[connector.id].tools[0]?.name ?? ""} onChange={event => setToolChoice(current => ({ ...current, [connector.id]: event.target.value }))}>
                     {tests[connector.id].tools.map(tool => <option key={tool.name} value={tool.name}>{tool.name}</option>)}
                   </select>
                 </label>
@@ -771,5 +998,50 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
         </>}
       </div>
     </>}
+
+    {connDialog && <div className="assistant-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeConnectorDialog(); }}>
+      <div className="assistant-dialog panel" role="dialog" aria-modal="true" aria-labelledby="assistant-connector-dialog-title">
+        <div className="assistant-dialog-head">
+          <h2 id="assistant-connector-dialog-title">Connect {connName.trim() || connDialog.name}</h2>
+          <button type="button" className="secondary" aria-label="Close connector setup" disabled={dialogBusy !== ""} onClick={closeConnectorDialog}>×</button>
+        </div>
+        <p>{connDialog.description}</p>
+        <p className="muted assistant-url">{connUrl || connDialog.url}</p>
+        {dialogTest ? <>
+          <p role="status" className="assistant-notice">{dialogTest.message}</p>
+          {dialogTest.tools.length > 0 && <div className="assistant-dialog-tools">
+            <strong>Available tools</strong>
+            <ul>{dialogTest.tools.map(tool => <li key={tool.name}><code>{tool.name}</code>{tool.description ? " — " + tool.description : ""}</li>)}</ul>
+            <p className="muted">The connector is saved and enabled. Close this window, then use Test or Run tool in Saved connectors.</p>
+          </div>}
+          <div className="studio-actions">
+            <button type="button" className="primary" onClick={closeConnectorDialog}>Done</button>
+          </div>
+        </> : <>
+          {dialogError && <p className="message error" role="alert">{dialogError}</p>}
+          <label className="assistant-dialog-field">Connector name
+            <input type="text" value={connName} maxLength={60} disabled={dialogBusy !== ""} onChange={event => setConnName(event.target.value)} />
+          </label>
+          <label className="assistant-dialog-field">Connector URL
+            <input type="url" value={connUrl} maxLength={500} disabled={dialogBusy !== ""} onChange={event => setConnUrl(event.target.value)} />
+          </label>
+          <label className="assistant-dialog-field">API token (not needed with browser sign-in)
+            <input type="password" value={dialogToken} maxLength={4096} autoComplete="off" disabled={dialogBusy !== ""}
+              placeholder="Paste an API token, or use Connect with browser" onChange={event => setDialogToken(event.target.value)} />
+          </label>
+          <p className="muted">{connDialog.tokenHint}</p>
+          <div className="studio-actions">
+            <button type="button" className="primary" disabled={dialogBusy !== ""} onClick={() => void connectWithBrowser()}>
+              {dialogBusy === "oauth" ? "Waiting for browser sign-in…" : "Connect with browser"}
+            </button>
+            <button type="button" className="secondary" disabled={dialogBusy !== "" || !dialogToken.trim()} onClick={() => void connectWithToken()}>
+              {dialogBusy === "token" ? "Connecting…" : "Save token and test"}
+            </button>
+            {connDialog.docsUrl && <button type="button" className="secondary" disabled={dialogBusy !== ""} onClick={() => void openLink(connDialog.docsUrl)}>Open page</button>}
+            <button type="button" className="secondary" disabled={dialogBusy !== ""} onClick={closeConnectorDialog}>Cancel</button>
+          </div>
+        </>}
+      </div>
+    </div>}
   </section>;
 }

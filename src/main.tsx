@@ -14,6 +14,7 @@ import { AppearanceSettings, LocalClock, useAppearance } from "./appearance";
 import { MediaLibrary } from "./MediaLibrary";
 import { ProjectsWorkspace } from "./ProjectsWorkspace";
 import { PostWorkspace } from "./PostWorkspace";
+import { HomePage, type HomeRoute } from "./HomePage";
 import "./style.css";
 
 type Workspace = "Home" | "Download" | "Post" | "Projects" | "Studio" | "Media Library" | "Settings" | "Help";
@@ -146,14 +147,21 @@ function App() {
   const busy = analyzing || activeId !== null || clearing;
 
 
-  const [workspace, setWorkspace] = useState<Workspace>("Download");
+  const [workspace, setWorkspace] = useState<Workspace>("Home");
+  const [homeRoute, setHomeRoute] = useState<HomeRoute>("landing");
   const [studioStatus, setStudioStatus] = useState<StudioStatus>({ name: "Untitled project", save: "No media", activity: "Ready" });
   const studioCommands = useRef<StudioCommands>(null);
   const overflow = useRef<HTMLDetailsElement>(null);
   const focusTarget = useRef<string | null>(null);
 
+  function openHome(route: HomeRoute) {
+    setHomeRoute(route);
+    setWorkspace("Home");
+  }
+
   function navigate(destination: Workspace, inPage?: string) {
     const target = inPage ?? headings[destination];
+    if (destination === "Home" && !inPage) setHomeRoute("landing");
     if (destination === workspace) {
       document.getElementById(target)?.focus();
       return;
@@ -177,8 +185,12 @@ function App() {
     } else if (command === "updates") {
       navigate("Settings", "settings-updates-heading");
       setUpdateCheckRequest(value => value + 1);
-    } else if (command === "shortcuts" || command === "privacy" || command === "about") {
-      navigate("Help", "help-" + command);
+    } else if (command === "privacy") {
+      openHome("privacy");
+    } else if (command === "about") {
+      openHome("about");
+    } else if (command === "shortcuts") {
+      navigate("Help", "help-shortcuts");
     } else {
       if (command !== "exit" || studioStatus.save === "Unsaved changes") navigate("Studio");
       studioCommands.current?.run(command);
@@ -612,17 +624,9 @@ function App() {
           </button>)}
         </nav>
         <div className="shell-content">
-          <section className="shell-page shell-home" aria-labelledby="home-heading" hidden={workspace !== "Home"}>
-            <h1 id="home-heading" tabIndex={-1}>Home</h1>
-            <div className="home-cards">
-              <article className="panel"><h2>Download media</h2><p>Save a video or audio file from an authorized link, or queue several links at once.</p>
-                <button className="primary" onClick={() => navigate("Download")}>Go to Download</button>
-              </article>
-              <article className="panel"><h2>Edit a project</h2><p>Arrange local clips, preview and trim them, and export your project as an MP4.</p>
-                <button className="primary" onClick={() => navigate("Studio")}>Go to Studio</button>
-              </article>
-            </div>
-          </section>
+          <HomePage visible={workspace === "Home"} version={version} route={homeRoute}
+            onRoute={route => setHomeRoute(route)}
+            onEnter={destination => navigate(destination)} />
           <section className="shell-page" aria-labelledby="settings-heading" hidden={workspace !== "Settings"}>
             <h1 id="settings-heading" tabIndex={-1}>Settings</h1>
             <div className="panel shell-info"><AppearanceSettings {...appearance} /></div>
@@ -901,8 +905,10 @@ function App() {
       <footer className="shell-footer" aria-label="Application status">
         <span>{active ? active.phase + " · " + (active.title ?? "Download") : pending ? pending + " queued" : "Downloads idle"}</span>
         <span>Studio · {studioStatus.activity}</span>
-        <button className="footer-link" type="button" onClick={() => dispatch("privacy")}>Privacy</button>
-        <button className="footer-link" type="button" onClick={() => dispatch("about")}>About</button>
+        <button className="footer-link" type="button" onClick={() => openHome("privacy")}>Privacy</button>
+        <button className="footer-link" type="button" onClick={() => openHome("terms")}>Terms</button>
+        <button className="footer-link" type="button" onClick={() => openHome("account")}>Account</button>
+        <button className="footer-link" type="button" onClick={() => openHome("about")}>About</button>
         <LocalClock />
         <span className="shell-version">XEN {version}</span>
       </footer>

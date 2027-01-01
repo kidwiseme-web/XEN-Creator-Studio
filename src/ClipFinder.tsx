@@ -11,7 +11,56 @@ const formatOptions = [
   { id: "widescreen", label: "Wide · 16:9 · 1920 × 1080", short: "widescreen" },
 ] as const;
 type FormatId = (typeof formatOptions)[number]["id"];
-const MAX_RANGES = 12;
+const MAX_RANGES = 100;
+const SERIES_STYLES = [
+  { id: "episode", label: "Episode 1, Episode 2, …" },
+  { id: "part", label: "Part 1, Part 2, …" },
+  { id: "reel", label: "Reel 1, Reel 2, …" },
+  { id: "movie", label: "Movie 1, Movie 2, …" },
+  { id: "season", label: "Season + episode (S01E01, …)" },
+] as const;
+type SeriesStyle = (typeof SERIES_STYLES)[number]["id"];
+
+function pad2(value: number) {
+  return String(value).padStart(2, "0");
+}
+
+function seriesLabel(style: SeriesStyle, base: string, index: number, start: number, season: number, perSeason: number) {
+  const title = base.trim() ? base.trim() + " " : "";
+  if (style === "season") {
+    return title + "S" + pad2(season + Math.floor(index / perSeason)) + "E" + pad2(index % perSeason + 1);
+  }
+  const word = style === "episode" ? "Episode" : style === "part" ? "Part" : style === "reel" ? "Reel" : "Movie";
+  return title + word + " " + (start + index);
+}
+
+function seriesParts(startMs: number, endMs: number, mode: "length" | "count", lengthMs: number, count: number, maxParts: number) {
+  const total = endMs - startMs;
+  if (total < 500) return { error: "The video is too short to split into parts." };
+  const parts: { startMs: number; endMs: number }[] = [];
+  if (mode === "count") {
+    if (count > Math.floor(total / 500)) return { error: "Choose fewer parts. Each part needs at least 0.5 seconds." };
+    for (let index = 0; index < count; index += 1) {
+      const partStart = startMs + Math.round(total * index / count);
+      const partEnd = startMs + Math.round(total * (index + 1) / count);
+      if (partEnd > partStart) parts.push({ startMs: partStart, endMs: partEnd });
+    }
+  } else {
+    if (lengthMs < 1000) return { error: "Enter a part length of at least 1 second." };
+    if (lengthMs > 3_600_000) return { error: "Keep each part at one hour or less." };
+    for (let cursor = startMs; cursor < endMs; cursor += lengthMs) {
+      parts.push({ startMs: cursor, endMs: Math.min(endMs, cursor + lengthMs) });
+      if (parts.length > maxParts) return { error: "This video needs more than " + maxParts + " parts at that length. Use a longer part length." };
+    }
+    const last = parts[parts.length - 1];
+    if (parts.length > 1 && last.endMs - last.startMs < 500) {
+      parts[parts.length - 2].endMs = last.endMs;
+      parts.pop();
+    }
+  }
+  if (parts.length > maxParts) return { error: "Use " + maxParts + " parts or fewer." };
+  return { parts };
+}
 
 function storageKey(project: string) {
   return "xen.clipfinder.ranges.v1:" + project.slice(0, 80);
@@ -91,6 +140,14 @@ export function ClipFinder({ busy, hasEditor, projectName, sourceName, durationM
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
   const [formats, setFormats] = useState<Record<FormatId, boolean>>({ vertical: true, square: true, widescreen: false });
+  const [seriesTitle, setSeriesTitle] = useState("");
+  const [seriesStyle, setSeriesStyle] = useState<SeriesStyle>("episode");
+  const [seriesNumber, setSeriesNumber] = useState("1");
+  const [seriesSeason, setSeriesSeason] = useState("1");
+  const [seriesPerSeason, setSeriesPerSeason] = useState("10");
+  const [seriesMode, setSeriesMode] = useState<"length" | "count">("length");
+  const [seriesLength, setSeriesLength] = useState("60");
+  const [seriesCount, setSeriesCount] = useState("5");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [last, setLast] = useState<ClipExport>(null);
@@ -186,6 +243,75 @@ export function ClipFinder({ busy, hasEditor, projectName, sourceName, durationM
     setNotice("Highlight range removed.");
   }
 
+  function renameRange(id: string, value: string) {
+    setRanges(current => current.map(range => range.id === id ? { ...range, name: value.slice(0, 40) } : range));
+  }
+
+  function generateSeries() {
+    setError("");
+    setNotice("");
+    if (sourceLimitMs <= 0) {
+      setError("Import a local video first, then split it into a series.");
+      return;
+    }
+    const start = Number(seriesNumber);
+    const season = Number(seriesSeason);
+    const perSeason = Number(seriesPerSeason);
+    if (seriesStyle !== "season" && (!Number.isInteger(start) || start < 1 || start > 9999)) {
+      setError("Enter a start number from 1 to 9999.");
+      return;
+    }
+    if (seriesStyle === "season" && (!Number.isInteger(season) || season < 1 || season > 999 || !Number.isInteger(perSeason) || perSeason < 1 || perSeason > 100)) {
+      setError("Enter a start season from 1 to 999 and episodes per season from 1 to 100.");
+      return;
+    }
+    let parts: { startMs: number; endMs: number }[] = [];
+    if (seriesMode === "length") {
+      const lengthMs = parseSeconds(seriesLength);
+      if (lengthMs === null) {
+        setError("Enter a part length in seconds, for example 60 or 1:30.");
+        return;
+      }
+      const result = seriesParts(0, sourceLimitMs, "length", lengthMs, 0, MAX_RANGES);
+      if ("error" in result) {
+        setError(result.error ?? "The series could not be built.");
+        return;
+      }
+      parts = result.parts ?? [];
+    } else {
+      const count = Number(seriesCount);
+      if (!Number.isInteger(count) || count < 1 || count > MAX_RANGES) {
+        setError("Enter a number of parts from 1 to " + MAX_RANGES + ".");
+        return;
+      }
+      const result = seriesParts(0, sourceLimitMs, "count", 0, count, MAX_RANGES);
+      if ("error" in result) {
+        setError(result.error ?? "The series could not be built.");
+        return;
+      }
+      parts = result.parts ?? [];
+    }
+    const generated: Highlight[] = parts.map((part, index) => ({
+      id: newId(),
+      name: seriesLabel(seriesStyle, seriesTitle, index,
+        seriesStyle === "season" ? 1 : start,
+        seriesStyle === "season" ? season : 1,
+        seriesStyle === "season" ? perSeason : 1),
+      startMs: part.startMs,
+      endMs: part.endMs,
+    }));
+    setRanges(generated);
+    setError("");
+    setNotice("Generated " + generated.length + " numbered " + (generated.length === 1 ? "part" : "parts")
+      + " from the video. Edit any label below, then export. This replaces the current clip list.");
+  }
+
+  function resetRanges() {
+    setRanges([]);
+    setError("");
+    setNotice("Clip list cleared.");
+  }
+
   function toggleFormat(id: FormatId, checked: boolean) {
     setFormats(current => ({ ...current, [id]: checked }));
     setError("");
@@ -251,20 +377,69 @@ export function ClipFinder({ busy, hasEditor, projectName, sourceName, durationM
     </div>
     {error && <p className="message error" role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
+    <section className="clip-finder-series" aria-labelledby="clip-series-heading">
+      <h3 id="clip-series-heading">Long video to Shorts series</h3>
+      <p>Split this video into numbered parts. Choose a fixed part length or a number of parts. Names fill in as Episode, Part, Reel, Movie or season and episode labels. You can edit every label before export.</p>
+      <div className="clip-finder-form clip-finder-series-grid">
+        <label>Series or movie title (optional)
+          <input type="text" value={seriesTitle} disabled={busy} maxLength={32} placeholder="For example: Zoo Movie"
+            onChange={event => { setSeriesTitle(event.target.value); setError(""); }} />
+        </label>
+        <label>Label style
+          <select value={seriesStyle} disabled={busy} onChange={event => { setSeriesStyle(event.target.value as SeriesStyle); setError(""); }}>
+            {SERIES_STYLES.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+          </select>
+        </label>
+        {seriesStyle === "season" ? <>
+          <label>Start season
+            <input type="number" min={1} max={999} value={seriesSeason} disabled={busy}
+              onChange={event => { setSeriesSeason(event.target.value); setError(""); }} />
+          </label>
+          <label>Episodes per season
+            <input type="number" min={1} max={100} value={seriesPerSeason} disabled={busy}
+              onChange={event => { setSeriesPerSeason(event.target.value); setError(""); }} />
+          </label>
+        </> : <label>Start number
+          <input type="number" min={1} max={9999} value={seriesNumber} disabled={busy}
+            onChange={event => { setSeriesNumber(event.target.value); setError(""); }} />
+        </label>}
+        <label>Split by
+          <select value={seriesMode} disabled={busy} onChange={event => { setSeriesMode(event.target.value as "length" | "count"); setError(""); }}>
+            <option value="length">Fixed part length</option>
+            <option value="count">Number of parts</option>
+          </select>
+        </label>
+        {seriesMode === "length" ? <label>Part length (seconds or m:ss)
+          <input type="text" inputMode="decimal" value={seriesLength} disabled={busy} placeholder="60"
+            onChange={event => { setSeriesLength(event.target.value); setError(""); }} />
+        </label> : <label>Number of parts
+          <input type="number" min={1} max={MAX_RANGES} value={seriesCount} disabled={busy}
+            onChange={event => { setSeriesCount(event.target.value); setError(""); }} />
+        </label>}
+      </div>
+      <div className="studio-caption-actions">
+        <button type="button" className="primary" disabled={busy || sourceLimitMs <= 0} onClick={generateSeries}>Generate numbered parts</button>
+        {ranges.length > 0 && <button type="button" className="secondary" disabled={busy} onClick={resetRanges}>Clear clip list</button>}
+      </div>
+    </section>
     {ranges.length > 0
-      ? <ol className="clip-finder-list" aria-label="Highlight ranges">
+      ? <ol className="clip-finder-list" aria-label="Clip ranges">
         {ranges.map((range, index) => <li key={range.id} className="clip-finder-item">
           <div className="clip-finder-item-head">
             <strong>{range.name || "Highlight " + (index + 1)}</strong>
             <span>{shortTime(range.startMs)} to {shortTime(range.endMs)} · {((range.endMs - range.startMs) / 1000).toFixed(1)} s</span>
           </div>
+          <label className="clip-finder-rename">Label
+            <input type="text" value={range.name} maxLength={40} disabled={busy} placeholder={"Highlight " + (index + 1)}
+              onChange={event => renameRange(range.id, event.target.value)} />
+          </label>
           <div className="post-actions">
             {seek && <button type="button" className="secondary" disabled={busy} onClick={() => seek(range.startMs / 1000)}>Go to start</button>}
             <button type="button" className="secondary" disabled={busy} onClick={() => removeRange(range.id)}>Remove</button>
           </div>
         </li>)}
       </ol>
-      : <p className="muted">No highlight ranges yet. Move the preview playhead and use Start at playhead and End at playhead, or type the times.</p>}
+      : <p className="muted">No clip ranges yet. Add a highlight above, or use the series splitter to create numbered parts from the full video.</p>}
     <fieldset className="clip-finder-formats" disabled={busy}>
       <legend>Export formats</legend>
       {formatOptions.map(option => <label key={option.id} className="settings-checkbox">

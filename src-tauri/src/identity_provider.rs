@@ -21,6 +21,7 @@ pub(super) enum Error {
     Storage,
     NeedsMfa,
     Busy,
+    Conflict,
 }
 
 impl Error {
@@ -38,6 +39,7 @@ impl Error {
             Self::Storage => "Windows could not access the credentials for this XEN profile.",
             Self::NeedsMfa => "Complete your authenticator verification first.",
             Self::Busy => "An account action is already in progress.",
+            Self::Conflict => "A device account already exists. Sign in or delete it first.",
         }
     }
 }

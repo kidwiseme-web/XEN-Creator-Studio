@@ -9,7 +9,8 @@ use provider::{Error, Provider};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::Mutex, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use sha2::{Digest, Sha256};
+use std::{fs, path::{Path, PathBuf}, sync::Mutex, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use tauri::{Manager, State, WebviewWindow};
 use uuid::Uuid;
 use vault::Vault;
@@ -25,6 +26,22 @@ struct Account {
     provider: Option<(Provider, Vault)>,
     session: Option<Session>,
     enrollment: Option<(Uuid, Instant)>,
+    local: Option<LocalAccount>,
+    local_loaded: bool,
+    local_signed_in: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalAccount {
+    email: String,
+    display_name: String,
+    salt: String,
+    password_hash: String,
+    recovery_salt: String,
+    recovery_hash: String,
+    session_hash: Option<String>,
+    created_ms: u64,
 }
 
 #[derive(Deserialize)]
@@ -79,6 +96,7 @@ pub(crate) enum Action {
     BeginMfa,
     VerifyMfa { code: String },
     CancelMfaEnrollment,
+    DeleteAccount { password: String },
 }
 
 #[derive(Serialize)]
@@ -93,7 +111,9 @@ pub(crate) struct View {
     mfa_enabled: bool,
     mfa_pending: bool,
     setup_key: Option<String>,
-    notice: Option<&'static str>,
+    device: bool,
+    recovery_code: Option<String>,
+    notice: Option<String>,
 }
 
 impl Identity {
@@ -115,28 +135,58 @@ impl Identity {
         account.provider = Some((provider, vault));
         Ok(true)
     }
+
+    fn device(&self, account: &mut Account) -> Result<(), Error> {
+        if account.local_loaded {
+            return Ok(());
+        }
+        account.local = load_device(&self.root)?;
+        if let Some(local) = &account.local {
+            if let Some(hash) = &local.session_hash {
+                if let Ok(vault) = Vault::new(&self.root, "local://device-account") {
+                    if let Ok(Some(token)) = vault.load() {
+                        if same_hash(hash, &secret_hash(&token, "device-session")) {
+                            account.local_signed_in = true;
+                        }
+                    }
+                }
+            }
+        }
+        account.local_loaded = true;
+        Ok(())
+    }
 }
 
 impl Account {
-    fn view(&self, notice: Option<&'static str>, setup_key: Option<String>) -> View {
+    fn view(&self, notice: Option<String>, setup_key: Option<String>) -> View {
         let session = self.session.as_ref();
-        let state = match session {
-            _ if self.provider.is_none() => "local",
-            None => "signedOut",
-            Some(session) if Instant::now() >= session.expires => "expired",
-            Some(session) if session.requires_factor => "mfaRequired",
-            Some(_) => "signedIn",
+        let device = self.provider.is_none();
+        let state = if device {
+            if self.local_signed_in && self.local.is_some() { "signedIn" } else { "signedOut" }
+        } else {
+            match session {
+                None => "signedOut",
+                Some(session) if Instant::now() >= session.expires => "expired",
+                Some(session) if session.requires_factor => "mfaRequired",
+                Some(_) => "signedIn",
+            }
         };
         View {
             configured: self.provider.is_some(),
+            device,
             state,
-            can_resume: session.is_some() || self.provider.as_ref().is_some_and(|(_, vault)| vault.exists()),
-            expires_in_seconds: session.map(|session| session.expires.saturating_duration_since(Instant::now()).as_secs().saturating_add(1)),
-            email: session.map(|session| session.email.clone()),
-            display_name: session.and_then(|session| session.display_name.clone()),
-            mfa_enabled: session.is_some_and(|session| session.verified_factor.is_some()),
-            mfa_pending: self.enrollment.is_some(),
-            setup_key,
+            can_resume: !device && (session.is_some() || self.provider.as_ref().is_some_and(|(_, vault)| vault.exists())),
+            expires_in_seconds: if device { None } else { session.map(|session| session.expires.saturating_duration_since(Instant::now()).as_secs().saturating_add(1)) },
+            email: if device {
+                if self.local_signed_in { self.local.as_ref().map(|local| local.email.clone()) } else { None }
+            } else { session.map(|session| session.email.clone()) },
+            display_name: if device {
+                if self.local_signed_in { self.local.as_ref().and_then(|local| (!local.display_name.is_empty()).then(|| local.display_name.clone())) } else { None }
+            } else { session.and_then(|session| session.display_name.clone()) },
+            mfa_enabled: !device && session.is_some_and(|session| session.verified_factor.is_some()),
+            mfa_pending: !device && self.enrollment.is_some(),
+            setup_key: if device { None } else { setup_key },
+            recovery_code: None,
             notice,
         }
     }
@@ -330,8 +380,245 @@ impl Account {
                 self.enrollment = None;
                 "Authenticator setup canceled."
             }
+            Action::DeleteAccount { password } => {
+                let session = full_session(&self.session)?;
+                if password.is_empty() || password.len() > 1024 {
+                    return Err(Error::InvalidInput);
+                }
+                provider.post("auth/v1/token?grant_type=password", None, json!({"email":session.email,"password":password}))?;
+                provider.request(Method::DELETE, "auth/v1/user", Some(&session.tokens.access_token), None)?;
+                self.session = None;
+                self.enrollment = None;
+                let _ = vault.clear();
+                "Account deleted. Local app data stays on this device until you delete it."
+            }
         };
-        Ok(self.view(Some(notice), setup_key))
+        Ok(self.view(Some(notice.to_string()), setup_key))
+    }
+
+    fn apply_device(&mut self, action: Action, root: &Path) -> Result<View, Error> {
+        let mut recovery_code = None;
+        let notice: String = match action {
+            Action::Register { email, password } => {
+                if self.local.is_some() {
+                    return Err(Error::Conflict);
+                }
+                let email = email_address(&email)?.to_ascii_lowercase();
+                new_password(&password)?;
+                let salt = new_salt();
+                let recovery_salt = new_salt();
+                let code = new_recovery_code();
+                let local = LocalAccount {
+                    email,
+                    display_name: String::new(),
+                    password_hash: secret_hash(&password, &salt),
+                    salt,
+                    recovery_hash: secret_hash(&code, &recovery_salt),
+                    recovery_salt,
+                    session_hash: None,
+                    created_ms: now_ms(),
+                };
+                save_device(root, Some(&local))?;
+                self.local = Some(local);
+                self.local_signed_in = false;
+                recovery_code = Some(code);
+                "Device account created. Save your recovery code, then sign in.".into()
+            }
+            Action::ConfirmEmail { .. } | Action::Resend { .. } => {
+                "Device accounts do not use email codes. Sign in with your password.".into()
+            }
+            Action::SignIn { email, password, remember } => {
+                let mut local = self.local.clone().ok_or(Error::Rejected)?;
+                let email = email_address(&email)?.to_ascii_lowercase();
+                if password.is_empty() || password.len() > 1024
+                    || local.email != email || !verify_secret(&password, &local.salt, &local.password_hash)
+                {
+                    return Err(Error::Rejected);
+                }
+                let vault = Vault::new(root, "local://device-account")?;
+                if remember {
+                    let token = Uuid::new_v4().simple().to_string();
+                    vault.save(&token)?;
+                    local.session_hash = Some(secret_hash(&token, "device-session"));
+                    save_device(root, Some(&local))?;
+                    self.local = Some(local);
+                } else {
+                    let _ = vault.clear();
+                    if local.session_hash.take().is_some() {
+                        save_device(root, Some(&local))?;
+                        self.local = Some(local);
+                    }
+                }
+                self.local_signed_in = true;
+                "Signed in to your device account.".into()
+            }
+            Action::Resume => {
+                let local = self.local.clone().ok_or(Error::Expired)?;
+                let vault = Vault::new(root, "local://device-account")?;
+                let token = vault.load()?.ok_or(Error::Expired)?;
+                if local.session_hash.as_deref() != Some(secret_hash(&token, "device-session").as_str()) {
+                    return Err(Error::Expired);
+                }
+                self.local_signed_in = true;
+                "Account session resumed.".into()
+            }
+            Action::SignOut => {
+                let _ = Vault::new(root, "local://device-account").and_then(|vault| vault.clear());
+                if let Some(mut local) = self.local.clone() {
+                    local.session_hash = None;
+                    save_device(root, Some(&local))?;
+                    self.local = Some(local);
+                }
+                self.local_signed_in = false;
+                "Signed out on this device.".into()
+            }
+            Action::SignOutOtherDevices => {
+                let _ = Vault::new(root, "local://device-account").and_then(|vault| vault.clear());
+                if let Some(mut local) = self.local.clone() {
+                    local.session_hash = None;
+                    save_device(root, Some(&local))?;
+                    self.local = Some(local);
+                }
+                "Other devices were signed out.".into()
+            }
+            Action::RequestReset { email } => {
+                let email = email_address(&email)?.to_ascii_lowercase();
+                if self.local.as_ref().is_some_and(|local| local.email == email) {
+                    "Enter your recovery code and a new password.".into()
+                } else {
+                    "If the email matches, enter your recovery code and a new password.".into()
+                }
+            }
+            Action::ResetPassword { email, code, password } => {
+                let email = email_address(&email)?.to_ascii_lowercase();
+                new_password(&password)?;
+                let mut local = self.local.clone().ok_or(Error::Rejected)?;
+                if local.email != email || !verify_secret(code.trim(), &local.recovery_salt, &local.recovery_hash) {
+                    return Err(Error::Rejected);
+                }
+                let salt = new_salt();
+                local.password_hash = secret_hash(&password, &salt);
+                local.salt = salt;
+                let recovery_salt = new_salt();
+                let code = new_recovery_code();
+                local.recovery_hash = secret_hash(&code, &recovery_salt);
+                local.recovery_salt = recovery_salt;
+                local.session_hash = None;
+                save_device(root, Some(&local))?;
+                self.local = Some(local);
+                self.local_signed_in = false;
+                let _ = Vault::new(root, "local://device-account").and_then(|vault| vault.clear());
+                recovery_code = Some(code);
+                "Password reset. Save your new recovery code, then sign in.".into()
+            }
+            Action::LoadProfile => {
+                if !self.local_signed_in || self.local.is_none() {
+                    return Err(Error::Expired);
+                }
+                "Profile loaded from this device.".into()
+            }
+            Action::SaveProfile { display_name } => {
+                if !self.local_signed_in {
+                    return Err(Error::Expired);
+                }
+                let label = display_name.trim();
+                if label.chars().count() > 80 || label.chars().any(char::is_control) {
+                    return Err(Error::InvalidInput);
+                }
+                let mut local = self.local.clone().ok_or(Error::Expired)?;
+                local.display_name = label.to_owned();
+                save_device(root, Some(&local))?;
+                self.local = Some(local);
+                "Account profile saved.".into()
+            }
+            Action::BeginMfa | Action::VerifyMfa { .. } | Action::CancelMfaEnrollment => {
+                return Err(Error::InvalidInput);
+            }
+            Action::DeleteAccount { password } => {
+                if self.local.is_none() {
+                    return Err(Error::Rejected);
+                }
+                if !self.local_signed_in {
+                    return Err(Error::Expired);
+                }
+                let local = self.local.clone().ok_or(Error::Rejected)?;
+                if password.is_empty() || password.len() > 1024 || !verify_secret(&password, &local.salt, &local.password_hash) {
+                    return Err(Error::Rejected);
+                }
+                save_device(root, None)?;
+                let _ = Vault::new(root, "local://device-account").and_then(|vault| vault.clear());
+                self.local = None;
+                self.local_signed_in = false;
+                "Account deleted from this device. You can also delete local app data below.".into()
+            }
+        };
+        let mut view = self.view(Some(notice), None);
+        view.recovery_code = recovery_code;
+        Ok(view)
+    }
+}
+
+fn new_salt() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+fn new_recovery_code() -> String {
+    let raw = Uuid::new_v4().simple().to_string().to_uppercase();
+    format!("{}-{}-{}", &raw[0..4], &raw[4..8], &raw[8..12])
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_millis() as u64).unwrap_or(0)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn secret_hash(secret: &str, salt: &str) -> String {
+    let mut digest = Sha256::digest(format!("{salt}:{secret}").as_bytes());
+    for _ in 0..60_000 {
+        let mut hash = Sha256::new();
+        hash.update(salt.as_bytes());
+        hash.update(digest);
+        digest = hash.finalize();
+    }
+    hex(&digest)
+}
+
+fn same_hash(left: &str, right: &str) -> bool {
+    left.len() == right.len() && left.bytes().zip(right.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+}
+
+fn verify_secret(secret: &str, salt: &str, expected: &str) -> bool {
+    same_hash(&secret_hash(secret, salt), expected)
+}
+
+fn device_path(root: &Path) -> PathBuf {
+    root.join("device-account.json")
+}
+
+fn load_device(root: &Path) -> Result<Option<LocalAccount>, Error> {
+    match fs::read(device_path(root)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|_| Error::Storage),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(Error::Storage),
+    }
+}
+
+fn save_device(root: &Path, local: Option<&LocalAccount>) -> Result<(), Error> {
+    let path = device_path(root);
+    match local {
+        Some(account) => {
+            fs::create_dir_all(root).map_err(|_| Error::Storage)?;
+            let bytes = serde_json::to_vec(account).map_err(|_| Error::Storage)?;
+            fs::write(&path, bytes).map_err(|_| Error::Storage)
+        }
+        None => match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(Error::Storage),
+        },
     }
 }
 
@@ -531,6 +818,38 @@ mod tests {
     }
 
     #[test]
+    fn device_account_register_sign_in_reset_and_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("identity-v1");
+        fs::create_dir_all(&root).unwrap();
+        let mut account = Account::default();
+        let first = "a-very-long-password-123";
+        let second = "another-long-password-456";
+        let made = account.apply_device(Action::Register { email: "Creator@Example.com".into(), password: first.into() }, &root).unwrap();
+        assert!(made.device);
+        assert_eq!(made.state, "signedOut");
+        let code = made.recovery_code.clone().unwrap();
+        assert!(account.apply_device(Action::Register { email: "two@example.com".into(), password: first.into() }, &root).is_err());
+        assert!(account.apply_device(Action::SignIn { email: "creator@example.com".into(), password: "wrong-long-password-000".into(), remember: false }, &root).is_err());
+        let signed = account.apply_device(Action::SignIn { email: "CREATOR@example.com".into(), password: first.into(), remember: false }, &root).unwrap();
+        assert_eq!(signed.state, "signedIn");
+        assert_eq!(signed.email.as_deref(), Some("creator@example.com"));
+        let saved = account.apply_device(Action::SaveProfile { display_name: "Zoo Creator".into() }, &root).unwrap();
+        assert_eq!(saved.display_name.as_deref(), Some("Zoo Creator"));
+        let reset = account.apply_device(Action::ResetPassword { email: "creator@example.com".into(), code, password: second.into() }, &root).unwrap();
+        assert_eq!(reset.state, "signedOut");
+        let fresh_code = reset.recovery_code.clone().unwrap();
+        assert_ne!(fresh_code, "");
+        assert!(account.apply_device(Action::SignIn { email: "creator@example.com".into(), password: first.into(), remember: false }, &root).is_err());
+        let signed = account.apply_device(Action::SignIn { email: "creator@example.com".into(), password: second.into(), remember: false }, &root).unwrap();
+        assert_eq!(signed.state, "signedIn");
+        assert!(account.apply_device(Action::DeleteAccount { password: first.into() }, &root).is_err());
+        let deleted = account.apply_device(Action::DeleteAccount { password: second.into() }, &root).unwrap();
+        assert_eq!(deleted.state, "signedOut");
+        assert!(!device_path(&root).exists());
+    }
+
+    #[test]
     fn identity_claims_require_exact_provider_and_current_session() {
         let issuer = "https://abcdefghijklmnopqrst.supabase.co/auth/v1";
         let subject = Uuid::from_u128(1);
@@ -582,6 +901,9 @@ pub(crate) fn identity_snapshot(window: WebviewWindow, state: State<'_, Identity
     let mut account = state.account.try_lock().map_err(|_| Error::Busy.message())?;
     let configured = state.bound(&mut account).map_err(Error::message)?;
     debug_assert_eq!(configured, account.provider.is_some());
+    if !configured {
+        state.device(&mut account).map_err(Error::message)?;
+    }
     Ok(account.view(None, None))
 }
 
@@ -595,8 +917,12 @@ pub(crate) async fn identity_action(window: WebviewWindow, action: Action) -> Re
             let app = window.state::<crate::AppState>();
             let _work = app.begin_work().map_err(|_| Error::Unavailable)?;
             let mut account = state.account.try_lock().map_err(|_| Error::Busy)?;
-            state.bound(&mut account)?;
-            account.apply(action)
+            if state.bound(&mut account)? {
+                account.apply(action)
+            } else {
+                state.device(&mut account)?;
+                account.apply_device(action, &state.root)
+            }
         })();
         redact(result, started)
     }).await.map_err(|_| "The identity request stopped.")?

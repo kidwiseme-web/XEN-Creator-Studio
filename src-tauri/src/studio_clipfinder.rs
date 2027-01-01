@@ -3,7 +3,7 @@
 
 use super::*;
 
-const MAX_HIGHLIGHTS: usize = 12;
+const MAX_HIGHLIGHTS: usize = 100;
 const MAX_RANGE_MS: u64 = 3_600_000;
 
 #[derive(Deserialize)]
@@ -89,7 +89,7 @@ fn prepare_ranges(asset: &Asset, ranges: &[HighlightRange]) -> Result<Vec<(Strin
     }
     if ranges.len() > MAX_HIGHLIGHTS {
         return Err(format!(
-            "Add {MAX_HIGHLIGHTS} highlight ranges or fewer, then export again."
+            "Add {MAX_HIGHLIGHTS} clip ranges or fewer, then export again."
         ));
     }
     let duration_ms = asset.media.duration_us / 1000;

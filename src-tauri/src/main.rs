@@ -790,6 +790,74 @@ pub(crate) fn post_destination_url(platform: &str, custom: Option<&str>) -> Resu
     Ok(url.to_string())
 }
 
+fn external_link_allowed(input: &str) -> bool {
+    let Ok(url) = url::Url::parse(input) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url.host_str() == Some("github.com")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && (url.path().starts_with("/kidwiseme-web/XEN-Creator-Studio")
+            || url.path().starts_with("/kidwiseme-web/XEN-Creator-Studio/"))
+}
+
+const LOCAL_DATA_FILES: &[&str] = &[
+    "settings.json",
+    "media-library.sqlite3",
+    "media-library.sqlite3-wal",
+    "media-library.sqlite3-shm",
+    "studio-worker-v1",
+    "studio-previews",
+    "transcription-v1",
+    "thumbnails",
+    "identity-v1",
+    "facebook-cookies.txt",
+];
+
+/// Remove XEN-owned local app data. Downloaded media, exports and source files in
+/// other folders are not touched, and symlinks are never followed.
+fn clear_local_data(root: &Path) -> Result<Vec<String>, String> {
+    let mut removed = Vec::new();
+    for name in LOCAL_DATA_FILES {
+        let path = root.join(name);
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("XEN could not read local app data.".into()),
+        };
+        if meta.file_type().is_symlink() {
+            return Err("XEN stopped local data deletion because a data entry is a link.".into());
+        }
+        if meta.is_dir() {
+            fs::remove_dir_all(&path).map_err(|_| format!("XEN could not delete {name}."))?;
+        } else {
+            fs::remove_file(&path).map_err(|_| format!("XEN could not delete {name}."))?;
+        }
+        removed.push((*name).to_string());
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+fn privacy_delete_local_data(app: AppHandle) -> Result<Vec<String>, String> {
+    let root = app.path().app_local_data_dir().map_err(|_| "XEN could not find its local app data folder.")?;
+    clear_local_data(&root)
+}
+
+#[tauri::command]
+async fn open_external_link(url: String, app: AppHandle) -> Result<(), String> {
+    if !external_link_allowed(&url) {
+        return Err("XEN can open only the official XEN Creator Studio project links.".into());
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| format!("Windows could not open the browser. {e}"))
+}
+
 #[tauri::command]
 async fn post_open_page(
     platform: String,
@@ -1122,6 +1190,8 @@ fn main() {
             set_cookies_file,
             post_facebook_cookie_status,
             post_open_page,
+            open_external_link,
+            privacy_delete_local_data,
             open_download,
             studio::studio_snapshot,
             studio::studio_draft_dirty,
@@ -1384,6 +1454,53 @@ mod path_tests {
             ("linkedin", "https://www.linkedin.com/shareArticle?url=https://evil.example"),
         ] {
             assert!(post_destination_url(platform, Some(bad)).is_err(), "{platform} {bad}");
+        }
+    }
+
+    #[test]
+    fn local_data_delete_removes_only_xen_owned_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("settings.json"), b"{}").unwrap();
+        fs::write(root.join("media-library.sqlite3"), b"db").unwrap();
+        fs::write(root.join("facebook-cookies.txt"), b"cookies").unwrap();
+        fs::write(root.join("keep-my-video.mp4"), b"user file").unwrap();
+        fs::create_dir(root.join("studio-previews")).unwrap();
+        fs::write(root.join("studio-previews").join("preview.bin"), b"x").unwrap();
+        fs::create_dir(root.join("identity-v1")).unwrap();
+        fs::write(root.join("identity-v1").join("device-account.json"), b"{}").unwrap();
+        let removed = clear_local_data(root).unwrap();
+        assert!(removed.contains(&"settings.json".to_string()));
+        assert!(removed.contains(&"identity-v1".to_string()));
+        assert!(!root.join("settings.json").exists());
+        assert!(!root.join("media-library.sqlite3").exists());
+        assert!(!root.join("facebook-cookies.txt").exists());
+        assert!(!root.join("studio-previews").exists());
+        assert!(!root.join("identity-v1").exists());
+        assert!(root.join("keep-my-video.mp4").exists());
+        assert!(clear_local_data(root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn external_links_allow_only_the_xen_project() {
+        for good in [
+            "https://github.com/kidwiseme-web/XEN-Creator-Studio",
+            "https://github.com/kidwiseme-web/XEN-Creator-Studio/releases/latest/download/XEN-Creator-Studio-0.1.48-windows-arm64.zip",
+            "https://github.com/kidwiseme-web/XEN-Creator-Studio/issues",
+        ] {
+            assert!(external_link_allowed(good), "{good}");
+        }
+        for bad in [
+            "http://github.com/kidwiseme-web/XEN-Creator-Studio",
+            "https://github.com/kidwiseme-web/XEN-Creator-Studio?x=1",
+            "https://github.com/kidwiseme-web/XEN-Creator-Studio#x",
+            "https://github.com/other/XEN-Creator-Studio",
+            "https://github.com.evil.example/kidwiseme-web/XEN-Creator-Studio",
+            "https://user:pass@github.com/kidwiseme-web/XEN-Creator-Studio",
+            "javascript:alert(1)",
+            "file:///C:/Windows/win.ini",
+        ] {
+            assert!(!external_link_allowed(bad), "{bad}");
         }
     }
 

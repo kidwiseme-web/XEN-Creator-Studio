@@ -1,15 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AccountSettings } from "./AccountSettings";
+import { LegalTracker } from "./LegalTracker";
 
-export type HomeRoute = "landing" | "privacy" | "terms" | "cookies" | "acceptable" | "refund" | "contact" | "about" | "account";
+export type HomeRoute = "landing" | "privacy" | "terms" | "cookies" | "acceptable" | "refund" | "contact" | "about" | "account" | "legal";
 
 type Props = {
   visible: boolean;
   version: string;
   route: HomeRoute;
   onRoute: (route: HomeRoute) => void;
-  onEnter: (workspace: "Download" | "Post" | "Studio" | "Projects" | "Media Library") => void;
+  onEnter: (workspace: "Download" | "Post" | "Studio" | "Projects" | "Media Library" | "Asset Library") => void;
 };
 
 type AccountSummary = { state: string; email: string | null; device?: boolean };
@@ -26,6 +27,7 @@ const docTitles: Record<Exclude<HomeRoute, "landing">, string> = {
   contact: "Contact and Support",
   about: "About XEN Creator Studio",
   account: "Your Account and Data",
+  legal: "Attorney Review Checklist and Privacy Tracker",
 };
 
 async function openExternal(url: string, setNotice: (value: string) => void) {
@@ -39,7 +41,7 @@ async function openExternal(url: string, setNotice: (value: string) => void) {
 function Doc({ title, children }: { title: string; children: ReactNode }) {
   return <article className="legal-doc">
     <h2>{title}</h2>
-    <p className="legal-updated">Last updated: January 1, 2027 · Version {`0.1.51`}</p>
+    <p className="legal-updated">Last updated: January 1, 2027 · Version 0.2.0 draft</p>
     <p className="legal-note"><strong>Important:</strong> This document is a detailed draft written for XEN Creator Studio. It has not been reviewed by a licensed attorney. Have a qualified lawyer in your operating state or country review and complete it (including entity name, address and governing law) before you publish or sell the app.</p>
     {children}
   </article>;
@@ -106,12 +108,11 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
     node?.focus({ preventScroll: true });
   }
 
-  function download() {
-    const asset = "XEN-Creator-Studio-" + version + "-windows-arm64.zip";
+  function download(asset: string) {
     void openExternal(REPO_URL + "/releases/latest/download/" + asset, setNotice);
   }
 
-  const windowsUrl = REPO_URL + "/releases/latest/download/XEN-Creator-Studio-" + version + "-windows-arm64.zip";
+  const releaseAsset = (suffix: string) => "XEN-Creator-Studio-" + version + "-" + suffix;
 
   if (route !== "landing") {
     return <div className="shell-page home-page" ref={rootRef} hidden={!visible}>
@@ -119,6 +120,12 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
         <button type="button" className="secondary" onClick={() => onRoute("landing")}>← Back to home</button>
         <span>{docTitles[route]}</span>
       </div>
+      {route === "legal" && <>
+        <LegalPages title="Attorney Review Checklist and Privacy Tracker">
+          <p>This page turns the policy drafts into a working checklist for a licensed attorney. It lists jurisdiction assumptions, open questions and the exact places in the policy pages that need confirmation. It also provides simple acceptance and privacy-request tracking stored only on this device.</p>
+          <LegalTracker />
+        </LegalPages>
+      </>}
       {route === "privacy" && <LegalPages title="Privacy Policy">
         <p>XEN Creator Studio ("XEN", "we", "us") respects your privacy. This policy explains what information the desktop app handles, why, and the choices you have. XEN is a local-first desktop application. Most of what you do stays on your computer.</p>
         <h3>1. Information we collect</h3>
@@ -246,7 +253,7 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
 
   return <div className="shell-page home-page" ref={rootRef} hidden={!visible}>
     <div className="home-banner" role="note">
-      <strong>Free to download</strong> · Version {version} for Windows ARM64 · No subscription, no paywall · No account needed for local tools
+      <strong>Free to download</strong> · Version {version} for Windows ARM64 and x64 · No subscription, no paywall · No account needed for local tools
     </div>
     <header className="home-nav">
       <div className="home-brand" aria-hidden="true"><img src="/brand/app-icon.svg" alt="" width="32" height="32" /><span><strong>XEN</strong> Creator Studio</span></div>
@@ -278,7 +285,7 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
       </div>
       <ul className="home-points">
         <li>100% free to download</li>
-        <li>Works on Windows ARM64</li>
+        <li>Works on Windows 11 ARM64 and x64</li>
         <li>Your media stays on your computer</li>
         <li>Local account available with no server</li>
       </ul>
@@ -298,6 +305,7 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
         <article><h3>Platform checks</h3><p>Check shape, length and file size for YouTube, TikTok, Instagram Reels, Facebook, Threads, X, Snapchat and LinkedIn before you export, then check the exported file in Post.</p></article>
         <article><h3>Post drafts and queue</h3><p>Keep one caption and hashtag draft per platform, save pages or channels, queue saved posts with reminders, and copy the post text in one click.</p></article>
         <article><h3>Download and media library</h3><p>Save authorized video or audio, manage a local media library, and send files straight into Studio.</p></article>
+        <article><h3>Bundled asset library</h3><p>Search 330 built-in items: backgrounds, textures, overlays, green and blue screens, sound effects, music loops, ambience, transitions and video backgrounds. Preview each item and save a verified copy for your edit.</p><button type="button" className="secondary" onClick={() => onEnter("Asset Library")}>Open the asset library</button></article>
       </div>
     </section>
 
@@ -317,10 +325,19 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
       <div className="home-download-grid">
         <article className="home-os home-os-ready">
           <h3>Windows ARM64</h3>
-          <p>Portable build for Windows 11 on ARM64. Includes FFmpeg, FFprobe, yt-dlp and Deno.</p>
-          <p className="home-os-note">Version {version} · ZIP file · Free</p>
-          <button type="button" className="primary" onClick={download}>Download free for Windows</button>
-          <button type="button" className="secondary" onClick={() => openExternal(windowsUrl, setNotice)}>Open download link</button>
+          <p>Setup and MSI installers for Windows 11 on ARM64. Includes FFmpeg, FFprobe, yt-dlp, Deno and the 330-item asset library.</p>
+          <p className="home-os-note">Version {version} · MSI or NSIS setup · Free</p>
+          <button type="button" className="primary" onClick={() => download(releaseAsset("windows-arm64-setup.exe"))}>Download ARM64 installer (.exe)</button>
+          <button type="button" className="secondary" onClick={() => download(releaseAsset("windows-arm64.msi"))}>Download ARM64 MSI</button>
+          <button type="button" className="secondary" onClick={() => download(releaseAsset("windows-arm64.zip"))}>Download ARM64 portable ZIP</button>
+        </article>
+        <article className="home-os home-os-ready">
+          <h3>Windows x64</h3>
+          <p>Setup and MSI installers for standard 64-bit Windows 10 and Windows 11. Includes FFmpeg, FFprobe, yt-dlp, Deno and the 330-item asset library.</p>
+          <p className="home-os-note">Version {version} · MSI or NSIS setup · Free</p>
+          <button type="button" className="primary" onClick={() => download(releaseAsset("windows-x64-setup.exe"))}>Download x64 installer (.exe)</button>
+          <button type="button" className="secondary" onClick={() => download(releaseAsset("windows-x64.msi"))}>Download x64 MSI</button>
+          <button type="button" className="secondary" onClick={() => download(releaseAsset("windows-x64.zip"))}>Download x64 portable ZIP</button>
         </article>
         <article className="home-os">
           <h3>macOS</h3>
@@ -346,7 +363,7 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
         <details><summary>Do I need an account?</summary><p>No account is needed to use the local Download and Studio tools. You can create a free device account on this PC to sign in, reset your password with a recovery code, and delete your account or local data. A hosted account option is available in builds where a XEN identity provider is configured.</p></details>
         <details><summary>Does XEN upload videos to social platforms for me?</summary><p>No. XEN prepares the caption, hashtags, page link and checks, then opens the platform's upload page in your browser. You sign in there and choose the video file.</p></details>
         <details><summary>What happens to my videos and personal data?</summary><p>Your media, projects, drafts and history stay on your computer unless you choose to export or share them. See the Privacy Policy for details, and use Home, Your account and data to delete your account or local app data.</p></details>
-        <details><summary>Will macOS and Linux builds be released?</summary><p>The current 0.1.51 build is for Windows ARM64. macOS and Linux builds are not yet available because the app uses Windows-only features. Check the project page for new releases.</p></details>
+        <details><summary>Will macOS and Linux builds be released?</summary><p>The current 0.2.0 build is tested for Windows ARM64 and Windows x64 only. macOS and Linux builds are not yet available because the app still uses Windows-only features. Check the project page for new releases.</p></details>
         <details><summary>Which platforms can I prepare posts for?</summary><p>YouTube / Shorts, TikTok, Instagram Reels, Facebook, Threads, X, Snapchat Spotlight and LinkedIn. Each has its own caption length and video checks.</p></details>
       </div>
     </section>
@@ -357,7 +374,7 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
         <div>
           <h3>XEN Creator Studio</h3>
           <p>Free video editing and posting tools that keep your media on your computer.</p>
-          <p className="muted">Version {version} · Windows ARM64</p>
+          <p className="muted">Version {version} · Windows ARM64 and x64</p>
         </div>
         <div>
           <h3>Product</h3>
@@ -368,6 +385,7 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
           <button type="button" onClick={() => onEnter("Studio")}>Studio</button>
           <button type="button" onClick={() => onEnter("Post")}>Post</button>
           <button type="button" onClick={() => onEnter("Projects")}>Projects</button>
+          <button type="button" onClick={() => onEnter("Asset Library")}>Asset Library</button>
         </div>
         <div>
           <h3>Legal</h3>
@@ -376,6 +394,7 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
           <button type="button" onClick={() => onRoute("cookies")}>Cookie Policy</button>
           <button type="button" onClick={() => onRoute("acceptable")}>Acceptable Use Policy</button>
           <button type="button" onClick={() => onRoute("refund")}>Refund Policy</button>
+          <button type="button" onClick={() => onRoute("legal")}>Attorney checklist and privacy tracker</button>
         </div>
         <div>
           <h3>Account and support</h3>

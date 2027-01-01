@@ -6,6 +6,8 @@ mod guardian;
 mod identity;
 mod admin;
 mod assistant;
+mod asset_library;
+mod legal;
 mod process;
 mod queue_store;
 mod studio;
@@ -1132,7 +1134,12 @@ fn main() {
         .register_asynchronous_uri_scheme_protocol("xen-preview", |context, request, responder| {
             let app = context.app_handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
-                responder.respond(studio::preview(&app, request))
+                let response = if request.uri().path().starts_with("/assets/") {
+                    asset_library::preview(&app, request)
+                } else {
+                    studio::preview(&app, request)
+                };
+                responder.respond(response)
             });
         })
         .on_menu_event(|app, event| studio_menu::run(app, event.id().as_ref()))
@@ -1181,6 +1188,16 @@ fn main() {
             admin::admin_status,
             admin::admin_snapshot,
             admin::admin_action,
+            asset_library::asset_library_catalog,
+            asset_library::asset_library_copy,
+            asset_library::asset_library_reveal,
+            legal::legal_status,
+            legal::legal_accept,
+            legal::legal_acceptance_clear,
+            legal::legal_checklist_toggle,
+            legal::legal_privacy_request_create,
+            legal::legal_privacy_request_update,
+            legal::legal_privacy_request_delete,
             assistant::assistant_snapshot,
             assistant::assistant_chat,
             assistant::assistant_reset,

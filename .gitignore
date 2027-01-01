@@ -61,3 +61,7 @@ src-tauri/gen/
 /recordings/
 /transcripts/
 /fixtures-local/
+
+# Bundled original asset library media
+!assets/library/**/*.wav
+!assets/library/**/*.mp4

@@ -2,20 +2,20 @@
 
 Free desktop video toolkit for downloading, editing, cutting and posting short videos.
 
-Current release: **0.1.51** (Windows ARM64).
+Current release: **0.2.0** (Windows ARM64 and Windows x64).
 
 ## Download
 
-Get the free Windows ARM64 build from the official release page:
+Get the free Windows builds from the official release page:
 
 <https://github.com/kidwiseme-web/XEN-Creator-Studio/releases/latest>
 
-Download the file `XEN-Creator-Studio-0.1.51-windows-arm64.zip`, unzip it, and run `XEN Creator Studio.exe`.
+For Windows 11 ARM64, download `XEN-Creator-Studio-0.2.0-windows-arm64-setup.exe` (NSIS installer) or `XEN-Creator-Studio-0.2.0-windows-arm64.msi`. For standard 64-bit Windows 10 and 11, use `XEN-Creator-Studio-0.2.0-windows-x64-setup.exe` or `XEN-Creator-Studio-0.2.0-windows-x64.msi`. Portable ZIP files are also published for both architectures.
 
 - The app is free to download and use. There is no subscription and no paywall.
-- The bundle includes its own FFmpeg, FFprobe, yt-dlp and Deno tools. Third-party tools remain under their own licenses in the `licenses` folder.
-- **macOS and Linux builds are not available yet.** The current code uses Windows-only features, so no tested macOS or Linux build is published.
-- This build is for Windows on ARM64. Standard Windows x64 builds are not published here.
+- The installers include FFmpeg, FFprobe, yt-dlp, Deno, license texts and the 330-item bundled asset library. Third-party tools remain under their own licenses in the `licenses` folder.
+- **macOS and Linux builds are not available yet.** The current code uses Windows-only features, so no tested macOS or Linux build is published. See `docs/CROSS_PLATFORM.md` for the code-path audit and the remaining work.
+- The Windows installers are not code-signed. Windows SmartScreen may show an unknown publisher warning.
 
 ## Main features
 
@@ -24,7 +24,8 @@ Download the file `XEN-Creator-Studio-0.1.51-windows-arm64.zip`, unzip it, and r
 - **Post**: check video shape and limits for common platforms, make thumbnails, save drafts and manage a post queue.
 - **Assistant**: a built-in production assistant (Chat and AI/connectors tabs). The Chat tab shows the chat and a live result preview side by side; drag the divider or use the arrow keys to resize them, and double-click to reset. The left side panel collapses to an icon rail with the header button (`«` / `»`). With no API key and no model it uses a local planner that understands download links, local video paths, reel/episode/movie/season counts, part lengths, labels, platforms and captions. It can download media, split a video into numbered vertical/square/wide MP4 reels with FFmpeg and verify each clip, show live previews, open the output folder, open supported platform upload pages in your browser, and send a caption, hashtags and video path to Post as a draft. Models are optional: the model picker in Chat can switch between the built-in planner, Automatic (uses an installed Ollama model when detected), FreeBuff API, Cloud (Claude API), ChatGPT (OpenAI API) and a custom OpenAI-compatible endpoint. The AI/connectors tab stores a separate API key per provider with Windows DPAPI protection (never shown back), lists models from the provider, lists installed Ollama models from `http://127.0.0.1:11434`, and supports today's Ollama chat API with images. The plus button in the chat composer attaches up to 6 files (video, image, audio or document, up to 4 GB each); attached videos can drive the built-in reel splitter and images can be sent to models that accept images (up to 4 images, 8 MB each). Send options include Send on Enter and Auto-send draft to Post; assistant replies have a Copy button. Remote MCP connectors (Streamable HTTP or SSE) can be added from templates or custom URLs. Each saved connector supports either an API token or browser sign-in through OAuth with dynamic client registration and PKCE where the server offers it; tokens are stored with DPAPI protection. Connections can be tested, tools listed, and tools run with JSON arguments. Assistant tool actions and settings are recorded in the admin audit log.
 - **Admin console** (signed-in admin emails only): Overview with account mode, download history counts, app version, data folder and assistant status; Admins tab to add or remove admin emails; Feature controls to switch Assistant, downloads, exports, browser open, remote AI and connectors on or off; Audit log with latest 100 actions and clear. Native commands check the signed-in email against the admin list on every call. Default admins are `kidwise.me@gmail.com` and `maksimumgreenelectronics@gmail.com`. Admin data is stored in `%LOCALAPPDATA%/local.xen.media-downloader/admin-v1/`.
-- **Home**: the app opens on a home page with feature tabs, a simple sponsor slot, download links, legal pages, contact, about and account pages. The Home button in the side panel returns to it from anywhere.
+- **Asset Library**: a new side-panel workspace with 330 bundled items: 160 images (backgrounds, textures, overlays, shapes, green screens, blue screens), 100 WAV audio files (sound effects, music loops, ambience, transitions), 40 H.264 MP4 video files (green screens, blue screens, animated backgrounds, test patterns) and 30 built-in tool entries. Search and category tabs filter the library. Images, audio and video have live previews through the internal preview protocol. Save a copy writes a verified file to `Downloads/XEN Assets/<category>/` without overwriting, and Show file reveals it. Tool cards open the matching workspace. All media files are original procedural XEN assets and are verified with SHA-256 on save.
+- **Home**: the app opens on a home page with feature tabs, a simple sponsor slot, installer download links for Windows ARM64 and x64, legal pages, contact, about and account pages. The Home button in the side panel returns to it from anywhere.
 
 ## Account and data
 
@@ -45,7 +46,9 @@ Download the file `XEN-Creator-Studio-0.1.51-windows-arm64.zip`, unzip it, and r
 
 The Privacy Policy, Terms of Service, Cookie Policy, Acceptable Use Policy, Refund and Free Software Policy, and Contact page are inside the app under Home.
 
-These documents are detailed drafts written to cover common US and international privacy and consumer rules. **They have not been reviewed by a licensed attorney and are not legal advice.** Have a qualified lawyer review them before commercial use.
+Home also has an **Attorney Review Checklist and Privacy Tracker** page. It lists jurisdiction assumptions, open questions for counsel and the exact policy sections that need confirmation. It also records policy acceptance and tracks privacy requests in a local file under `%LOCALAPPDATA%/local.xen.media-downloader/legal-v1/state.json`. The tracker does not send anything to a server.
+
+These documents and the checklist are detailed drafts written to cover common US and international privacy and consumer rules. **They have not been reviewed by a licensed attorney and are not legal advice.** Have a qualified lawyer review them before commercial use.
 
 ## Contact and issues
 

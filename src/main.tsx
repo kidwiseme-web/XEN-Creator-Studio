@@ -17,15 +17,17 @@ import { PostWorkspace } from "./PostWorkspace";
 import { HomePage, type HomeRoute } from "./HomePage";
 import { AdminWorkspace } from "./AdminWorkspace";
 import { AssistantWorkspace } from "./AssistantWorkspace";
+import { AssetLibrary } from "./AssetLibrary";
 import "./style.css";
+import "./asset-legal.css";
 
-type Workspace = "Home" | "Download" | "Post" | "Projects" | "Studio" | "Media Library" | "Assistant" | "Admin" | "Settings" | "Help";
+type Workspace = "Home" | "Download" | "Post" | "Projects" | "Studio" | "Media Library" | "Asset Library" | "Assistant" | "Admin" | "Settings" | "Help";
 const baseDestinations: [Workspace, string][] = [
-  ["Home", "⌂"], ["Download", "↓"], ["Post", "↗"], ["Projects", "▤"], ["Studio", "▣"], ["Media Library", "▦"], ["Assistant", "✦"], ["Settings", "⚙"], ["Help", "?"],
+  ["Home", "⌂"], ["Download", "↓"], ["Post", "↗"], ["Projects", "▤"], ["Studio", "▣"], ["Media Library", "▦"], ["Asset Library", "◈"], ["Assistant", "✦"], ["Settings", "⚙"], ["Help", "?"],
 ];
 const headings: Record<Workspace, string> = {
   Home: "home-heading", Download: "download-heading", Post: "post-heading", Projects: "projects-heading", Studio: "studio-heading", "Media Library": "library-heading",
-  Assistant: "assistant-heading", Admin: "admin-heading", Settings: "settings-heading", Help: "help-heading",
+  "Asset Library": "asset-library-heading", Assistant: "assistant-heading", Admin: "admin-heading", Settings: "settings-heading", Help: "help-heading",
 };
 
 
@@ -162,7 +164,7 @@ function App() {
     });
   }
   const destinations: [Workspace, string][] = isAdmin
-    ? [...baseDestinations.slice(0, 7), ["Admin", "⛨"], ...baseDestinations.slice(7)]
+    ? [...baseDestinations.slice(0, 8), ["Admin", "⛨"], ...baseDestinations.slice(8)]
     : baseDestinations;
   const [homeRoute, setHomeRoute] = useState<HomeRoute>("landing");
   const [studioStatus, setStudioStatus] = useState<StudioStatus>({ name: "Untitled project", save: "No media", activity: "Ready" });
@@ -726,6 +728,12 @@ function App() {
             onCustomTemplate={id => { navigate("Studio"); studioCommands.current?.newFromCustom(id); }}
             onImportPackage={() => { navigate("Studio"); studioCommands.current?.run("import-package"); }} />
           <PostWorkspace visible={workspace === "Post"} />
+          <AssetLibrary visible={workspace === "Asset Library"} onOpenTool={target => {
+            if (target === "Legal Checklist") { openHome("legal"); return; }
+            if (target === "Account and Data") { openHome("account"); return; }
+            const known = Object.prototype.hasOwnProperty.call(headings, target) && target !== "Admin" && target !== "Home" ? target as Workspace : "Studio";
+            navigate(known);
+          }} />
           <AssistantWorkspace visible={workspace === "Assistant"} onNavigate={destination => navigate(destination)} />
           <AdminWorkspace visible={workspace === "Admin"} />
           <StudioWorkspace ref={studioCommands} visible={workspace === "Studio"} onStatus={setStudioStatus} />
@@ -952,6 +960,7 @@ function App() {
         <span>Studio · {studioStatus.activity}</span>
         <button className="footer-link" type="button" onClick={() => openHome("privacy")}>Privacy</button>
         <button className="footer-link" type="button" onClick={() => openHome("terms")}>Terms</button>
+        <button className="footer-link" type="button" onClick={() => openHome("legal")}>Legal checklist</button>
         <button className="footer-link" type="button" onClick={() => openHome("account")}>Account</button>
         <button className="footer-link" type="button" onClick={() => openHome("about")}>About</button>
         <LocalClock />

@@ -1,0 +1,34 @@
+{
+  "mainBinaryName": "XEN Creator Studio",
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis",
+      "msi"
+    ],
+    "resources": {
+      "../.toolchain/mission-047/x64-tools/yt-dlp.exe": "tools/yt-dlp.exe",
+      "../.toolchain/mission-047/x64-tools/ffmpeg.exe": "tools/ffmpeg.exe",
+      "../.toolchain/mission-047/x64-tools/ffprobe.exe": "tools/ffprobe.exe",
+      "../.toolchain/mission-047/x64-tools/deno.exe": "tools/deno.exe",
+      "../assets/library": "assets/library",
+      "../assets/library-manifest.json": "assets/library-manifest.json",
+      "../licenses/deno.txt": "licenses/deno.txt",
+      "../licenses/ffmpeg.txt": "licenses/ffmpeg.txt",
+      "../licenses/yt-dlp.txt": "licenses/yt-dlp.txt"
+    },
+    "windows": {
+      "allowDowngrades": false,
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      },
+      "wix": {
+        "language": "en-US"
+      }
+    }
+  }
+}

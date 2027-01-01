@@ -1,0 +1,74 @@
+/* Asset Library */
+.asset-library-page { display: grid; gap: 14px; align-content: start; }
+.asset-library-page .page-heading { margin-bottom: 0; }
+.asset-library-summary { display: grid; justify-items: end; gap: 2px; }
+.asset-library-summary strong { font-size: 28px; line-height: 1; }
+.asset-library-summary span { color: var(--muted); font-size: 12px; }
+.asset-library-toolbar { display: grid; grid-template-columns: minmax(220px, 380px) 1fr; gap: 14px; align-items: end; }
+.asset-search { display: grid; gap: 5px; font-size: 13px; font-weight: 600; }
+.asset-search input { width: 100%; }
+.asset-license { margin: 0; font-size: 12px; line-height: 1.5; }
+.asset-category-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.asset-tab { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 5px 11px; border-radius: 999px; border: 1px solid var(--control-line); background: var(--control); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; }
+.asset-tab span { color: var(--muted); font-weight: 400; font-size: 11px; }
+.asset-tab.active { border-color: var(--active-line); background: var(--active-surface); }
+.asset-tab:hover { background: var(--hover); }
+.asset-category-note { margin: 0; font-size: 12px; }
+.asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
+.asset-card { display: grid; grid-template-rows: auto 1fr; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; min-width: 0; }
+.asset-preview { aspect-ratio: 16 / 9; background: #06090f; display: grid; place-items: center; overflow: hidden; border-bottom: 1px solid var(--line); }
+.asset-preview img, .asset-preview video { width: 100%; height: 100%; object-fit: cover; display: block; background: #06090f; }
+.asset-audio { width: 100%; padding: 12px; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px; color: var(--muted); }
+.asset-audio > span { font-size: 24px; color: var(--link); }
+.asset-audio audio { width: 100%; min-width: 0; height: 36px; }
+.asset-tool-mark { display: grid; justify-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.asset-tool-mark > span { font-size: 32px; color: var(--link); }
+.asset-body { padding: 11px 12px 12px; display: grid; gap: 7px; align-content: start; min-width: 0; }
+.asset-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.asset-title-row h3 { margin: 0; font-size: 14px; line-height: 1.3; overflow-wrap: anywhere; }
+.asset-badge { flex: 0 0 auto; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; border: 1px solid var(--line); border-radius: 999px; padding: 2px 7px; color: var(--muted); white-space: nowrap; }
+.asset-body p { margin: 0; font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
+.asset-meta { font-size: 11px !important; }
+.asset-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.asset-actions button { min-height: 32px; padding: 5px 10px; font-size: 12px; }
+.asset-saved-path { font-size: 11px !important; color: var(--text) !important; }
+.asset-saved-path code { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.asset-footnote { font-size: 12px; line-height: 1.5; }
+
+/* Legal review checklist and tracker */
+.legal-tracker { display: grid; gap: 14px; }
+.legal-tracker .legal-note { margin: 0; line-height: 1.55; }
+.legal-tracker-section { display: grid; gap: 10px; }
+.legal-tracker-section h3 { margin: 0; font-size: 18px; }
+.legal-tracker-section h4 { margin: 8px 0 2px; font-size: 14px; }
+.legal-tracker-section p { margin: 0; font-size: 13px; line-height: 1.5; }
+.legal-checklist-group { border-top: 1px solid var(--line); padding-top: 8px; }
+.legal-checklist { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.legal-check { border: 1px solid var(--line); border-radius: 8px; background: var(--inset-surface); }
+.legal-check label { display: grid; grid-template-columns: 20px 1fr; gap: 8px; padding: 8px 10px; cursor: pointer; }
+.legal-check input { width: 16px !important; height: 16px; min-width: 0 !important; margin: 2px 0 0; accent-color: var(--primary); }
+.legal-check span { display: grid; gap: 3px; min-width: 0; }
+.legal-check strong { font-size: 13px; }
+.legal-check small { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.legal-check.done { border-color: var(--active-line); background: var(--active-surface); }
+.legal-form-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.legal-form-row label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; min-width: 170px; }
+.legal-form-row .legal-grow { flex: 1 1 220px; min-width: 0; }
+.legal-form-row input, .legal-form-row select { width: 100%; }
+.legal-form-row button { min-height: 36px; }
+.legal-record-list, .legal-request-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.legal-record-list li { display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--inset-surface); font-size: 12px; }
+.legal-record-list small { color: var(--muted); }
+.legal-request-list li { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--inset-surface); }
+.legal-request-list li > div:first-child { display: grid; gap: 3px; flex: 1 1 220px; min-width: 0; }
+.legal-request-list small { color: var(--muted); font-size: 11px; }
+.legal-request-list p { margin: 3px 0 0; font-size: 12px; overflow-wrap: anywhere; }
+.legal-request-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.legal-request-actions select { width: auto; min-width: 130px; }
+.danger-button { border-color: #8b3b3b !important; }
+@media (max-width: 760px) {
+  .asset-library-toolbar { grid-template-columns: minmax(0, 1fr); }
+  .asset-library-summary { justify-items: start; }
+  .asset-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+  .legal-form-row button { width: 100%; }
+}

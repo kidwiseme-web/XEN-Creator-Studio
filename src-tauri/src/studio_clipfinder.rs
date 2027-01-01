@@ -2,6 +2,7 @@
 //! in vertical, square and wide formats.
 
 use super::*;
+use crate::{admin, Tools};
 
 const MAX_HIGHLIGHTS: usize = 100;
 const MAX_RANGE_MS: u64 = 3_600_000;
@@ -148,12 +149,14 @@ async fn choose_folder(window: &WebviewWindow) -> Result<Option<PathBuf>, String
 pub(crate) async fn studio_clip_export(
     ranges: Vec<HighlightRange>,
     formats: Vec<ExportPreset>,
+    smart_reframe: Option<bool>,
     operation_id: Option<u32>,
     progress: Channel<ExportProgress>,
     window: WebviewWindow,
     app: State<'_, AppState>,
     studio: State<'_, Studio>,
 ) -> Result<Option<ClipExportResult>, String> {
+    let smart_reframe = smart_reframe.unwrap_or(false);
     let work = studio.begin(&app, operation_id)?;
     if formats.is_empty() {
         return Err("Choose at least one format: vertical, square or wide.".into());
@@ -193,6 +196,16 @@ pub(crate) async fn studio_clip_export(
         .unwrap_or("video")
         .to_string();
     let folder_text = folder.to_string_lossy().into_owned();
+    let audit_folder = folder_text.clone();
+    let audit_app = window.app_handle().clone();
+    let identity = audit_app.state::<crate::identity::Identity>();
+    let actor = format!(
+        "studio ({})",
+        crate::identity::signed_in_email(&identity)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "local user".into())
+    );
     let cancel = Arc::clone(&work.cancel);
     let recovery = studio.recovery.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -200,9 +213,37 @@ pub(crate) async fn studio_clip_export(
         let mut files = Vec::new();
         let mut bytes_total = 0u64;
         let mut done = 0usize;
+        let mut ran_paths: Vec<reframe::ReframeView> = Vec::new();
+        let audit_note = |ran: &[reframe::ReframeView]| -> String {
+            if !smart_reframe {
+                return "off".into();
+            }
+            let names: Vec<&str> = formats
+                .iter()
+                .filter(|preset| reframe::applicable(**preset))
+                .map(|preset| preset_label(*preset))
+                .collect();
+            if names.is_empty() {
+                "off (wide stays unchanged)".into()
+            } else if ran.is_empty() {
+                "on but did not run".into()
+            } else {
+                format!("ran for {} ({})", names.join(", "), reframe::summary(ran))
+            }
+        };
+        let audit = |outcome: &str, ran: &[reframe::ReframeView]| {
+            admin::audit(
+                &audit_app,
+                &actor,
+                "studio clip export",
+                &format!("{outcome}; smart reframe: {}; folder: {audit_folder}.", audit_note(ran)),
+            );
+        };
+        let tools = Tools::detect()?;
         for (index, (label, trim)) in highlights.iter().enumerate() {
             for preset in &formats {
                 if cancel.load(Ordering::Acquire) {
+                    audit("Cancelled highlight clip export", &ran_paths);
                     return Ok(Some(ClipExportResult::Cancelled));
                 }
                 let destination = unique_destination(
@@ -214,7 +255,8 @@ pub(crate) async fn studio_clip_export(
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
-                let sequence = media::sequence_export::Sequence {
+                let job_label = format!("{label} · {}", preset_label(*preset));
+                let mut sequence = media::sequence_export::Sequence {
                     clips: vec![(asset.clone(), *trim)],
                     cards: media::composition::Composition {
                         intro: None,
@@ -227,8 +269,38 @@ pub(crate) async fn studio_clip_export(
                     logo: None,
                     redactions: Vec::new(),
                     crop: None,
+                    reframe: None,
                 };
-                let job_label = format!("{label} · {}", preset_label(*preset));
+                if smart_reframe && reframe::applicable(*preset) {
+                    let analysis = reframe::analyze(
+                        &tools,
+                        &asset,
+                        *trim,
+                        *preset,
+                        &cancel,
+                        &mut |percent| {
+                            let overall = ((done * 100 + usize::from(percent)) / total).min(99) as u8;
+                            let _ = progress.send(ExportProgress {
+                                phase: format!("Analyzing smart reframe · {job_label}"),
+                                percent: overall,
+                            });
+                        },
+                    );
+                    match analysis {
+                        Ok(path) => {
+                            ran_paths.push(path.clone());
+                            sequence.reframe = Some(vec![path]);
+                        }
+                        Err(error) => {
+                            if error == CANCELLED {
+                                audit("Cancelled highlight clip export", &ran_paths);
+                                return Ok(Some(ClipExportResult::Cancelled));
+                            }
+                            audit("Failed highlight clip export", &ran_paths);
+                            return Err(error);
+                        }
+                    }
+                }
                 let result = export_staged(&destination, &recovery, &cancel, |staging, receipt| {
                     let mut published = |identity: FileIdentity| {
                         receipt(identity)?;
@@ -250,9 +322,11 @@ pub(crate) async fn studio_clip_export(
                         files.push(stored);
                     }
                     Err(error) if error == CANCELLED => {
+                        audit("Cancelled highlight clip export", &ran_paths);
                         return Ok(Some(ClipExportResult::Cancelled));
                     }
                     Err(error) => {
+                        audit("Failed highlight clip export", &ran_paths);
                         if files.is_empty() {
                             return Err(error);
                         }
@@ -268,6 +342,10 @@ pub(crate) async fn studio_clip_export(
             phase: "Highlight clips saved".into(),
             percent: 100,
         });
+        audit(
+            &format!("Exported {} highlight clip(s) ({})", files.len(), files.join(", ")),
+            &ran_paths,
+        );
         Ok(Some(ClipExportResult::Saved {
             folder: folder_text,
             files,

@@ -808,6 +808,7 @@ fn native_studio_caption_burn_frame_and_project_roundtrip() {
         logo: None,
         redactions: Vec::new(),
         crop: None,
+        reframe: None,
     };
     let preview = seq.preview(&folder, &cancel).unwrap();
     let output = Command::new(&ffmpeg)

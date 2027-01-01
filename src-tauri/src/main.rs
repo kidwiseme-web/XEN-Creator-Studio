@@ -1301,6 +1301,8 @@ fn main() {
             studio::redact::studio_redaction_edit,
             studio::captions::studio_caption_file,
             studio::studio_set_production_format,
+            studio::studio_reframe_set,
+            studio::studio_reframe_analyze,
             studio::transitions::studio_transition_edit,
             #[cfg(all(
                 feature = "studio-appcontainer",

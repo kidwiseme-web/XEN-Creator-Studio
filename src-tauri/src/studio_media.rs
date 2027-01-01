@@ -136,6 +136,10 @@ impl Timeline {
 }
 
 impl Asset {
+    pub(super) fn video_stream(&self) -> u64 {
+        self.video
+    }
+
     pub fn snap(&self, trim: Trim) -> Result<Trim, String> {
         self.clock.snap(trim)
     }
@@ -199,11 +203,11 @@ pub(super) fn target(path: &Path, extension: &str) -> Result<PathBuf, String> {
     Ok(parent.join(name))
 }
 
-fn path_arg(path: &Path) -> String {
+pub(super) fn path_arg(path: &Path) -> String {
     format!("file:{}", path.to_string_lossy())
 }
 
-fn input_args(path: &Path) -> Vec<String> {
+pub(super) fn input_args(path: &Path) -> Vec<String> {
     strings(&[
         "-protocol_whitelist",
         "file",
@@ -216,7 +220,7 @@ fn input_args(path: &Path) -> Vec<String> {
     .collect()
 }
 
-fn strings(values: &[&str]) -> Vec<String> {
+pub(super) fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|v| (*v).into()).collect()
 }
 

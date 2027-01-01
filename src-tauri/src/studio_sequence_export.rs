@@ -15,6 +15,7 @@ pub(in crate::studio) struct Sequence {
     pub logo: Option<(Arc<composition::Image>, crate::studio::logo::Settings)>,
     pub redactions: Vec<crate::studio::redact::Region>,
     pub crop: Option<crate::studio::redact::Crop>,
+    pub reframe: Option<Vec<crate::studio::reframe::ReframeView>>,
 }
 
 impl Sequence {
@@ -261,8 +262,22 @@ impl Sequence {
                         tail - 1
                     ));
                 }
+                let picture = match self
+                    .reframe
+                    .as_ref()
+                    .filter(|_| crate::studio::reframe::applicable(self.preset))
+                    .and_then(|paths| paths.get(index))
+                {
+                    Some(path) => format!(
+                        "{},scale={w}:{h}:flags=bicubic,setsar=1",
+                        crate::studio::reframe::crop_filter(path)
+                    ),
+                    None => format!(
+                        "scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+                    ),
+                };
                 graph.push(format!(
-                "[{input}:{video}]trim=start_frame={start_frame}:end_frame={end_frame},setpts=PTS-STARTPTS,fps={FPS}:start_time=0,tpad=stop_mode=clone:stop={clip_frames},trim=end_frame={clip_frames},scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,settb=1/{FPS},setpts=N{fade}[v{id}]",
+                "[{input}:{video}]trim=start_frame={start_frame}:end_frame={end_frame},setpts=PTS-STARTPTS,fps={FPS}:start_time=0,tpad=stop_mode=clone:stop={clip_frames},trim=end_frame={clip_frames},{picture},format=yuv420p,settb=1/{FPS},setpts=N{fade}[v{id}]",
             ));
                 labels.push_str(&format!("[v{id}]"));
             }
@@ -699,6 +714,7 @@ mod tests {
             logo: None,
             redactions: Vec::new(),
             crop: None,
+            reframe: None,
             clips: vec![
                 (blue_asset.clone(), blue_asset.full()),
                 (red_asset.clone(), trimmed),
@@ -1043,6 +1059,7 @@ mod tests {
                     .map(|(logo, settings, _)| (logo.clone(), *settings)),
                 redactions: Vec::new(),
                 crop: None,
+                reframe: None,
                 clips,
                 cards: composition::Composition::default(),
                 mix: audio_fixture

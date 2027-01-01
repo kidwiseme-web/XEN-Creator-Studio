@@ -492,6 +492,7 @@ pub(crate) async fn studio_transcribe_production(
                     logo: None,
                     redactions: Vec::new(),
                     crop: None,
+                    reframe: None,
                 },
                 (offset as u64 * 1000 + 15) / 30,
                 name.to_owned(),

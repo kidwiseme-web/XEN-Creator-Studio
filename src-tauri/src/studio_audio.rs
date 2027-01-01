@@ -962,6 +962,7 @@ fn native_studio_audio_project_round_trip_and_muted_original() {
         logo: None,
         redactions: Vec::new(),
         crop: None,
+        reframe: None,
         clips: vec![(Arc::new(source), reopened.clips[0].trim)],
         cards: Composition::default(),
         mix: Some(sources_for(reopened.audio.as_ref().unwrap(), &relinked).unwrap()),

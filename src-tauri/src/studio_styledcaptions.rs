@@ -837,6 +837,7 @@ pub(crate) async fn studio_styled_caption_export(
                 logo: None,
                 redactions: Vec::new(),
                 crop: None,
+                reframe: None,
             };
             let export = export_staged(&destination, &recovery, &cancel, |staging, receipt| {
                 let mut published = |identity: FileIdentity| {

@@ -72,7 +72,7 @@ fn run_caption_render(
     run_worker(exe, args, Some(output), cancel, Some(timeout), lines)
 }
 
-use crate::{guardian::{self, DataOperation, Outcome}, process, queue_store::FileIdentity, AppState, Worker};
+use crate::{admin, guardian::{self, DataOperation, Outcome}, process, queue_store::FileIdentity, AppState, Tools, Worker};
 #[path = "studio_media.rs"]
 mod media;
 
@@ -123,6 +123,8 @@ pub(crate) mod logo;
 pub(crate) mod redact;
 #[path = "studio_transitions.rs"]
 pub(crate) mod transitions;
+#[path = "studio_reframe.rs"]
+pub(crate) mod reframe;
 #[path = "studio_thumbnail.rs"]
 pub(crate) mod thumbnail;
 #[path = "studio_package.rs"]
@@ -167,6 +169,7 @@ struct Session {
     images: [Option<Arc<Image>>; 2],
     logo_sources: std::collections::VecDeque<Arc<Image>>,
     composed: Option<Preview>,
+    reframe: Option<reframe::Cached>,
     recovery_notice: Option<String>,
     catalog_notice: Option<String>,
     dirty: bool,
@@ -192,6 +195,8 @@ pub(crate) struct View {
     redactions: Vec<redact::Region>,
     crop: Option<redact::Crop>,
     export_preset: ExportPreset,
+    smart_reframe: bool,
+    reframe: Option<reframe::ReframeView>,
     can_redo: bool,
     source_name: Option<String>,
     has_location: bool,
@@ -330,6 +335,15 @@ impl Session {
                 .project
                 .as_ref()
                 .map_or(ExportPreset::H264Mp4, |project| project.export_preset),
+            smart_reframe: self
+                .project
+                .as_ref()
+                .is_some_and(|project| project.smart_reframe),
+            reframe: self
+                .project
+                .as_ref()
+                .filter(|project| project.smart_reframe)
+                .and_then(|_| self.current_reframe()),
 
             project_name: self
                 .location
@@ -806,7 +820,7 @@ pub(crate) enum ExportPreset {
 }
 
 impl ExportPreset {
-    fn size(self, source: (u32, u32)) -> (u32, u32) {
+    pub(super) fn size(self, source: (u32, u32)) -> (u32, u32) {
         match self {
             Self::H264Mp4 => source,
             Self::Widescreen => (1920, 1080),
@@ -849,6 +863,86 @@ pub(crate) fn studio_set_production_format(
         let selected = session.selected;
         session.record_edit(Some(previous), selected);
     }
+    Ok(session.view())
+}
+
+#[tauri::command]
+pub(crate) fn studio_reframe_set(
+    enabled: bool,
+    studio: State<'_, Studio>,
+) -> Result<View, String> {
+    let mut session = studio.session()?;
+    if studio
+        .work
+        .lock()
+        .map_err(|_| "Studio work state is unavailable.")?
+        .is_some()
+    {
+        return Err("Finish the active Studio job first.".into());
+    }
+    let previous = session
+        .project
+        .clone()
+        .ok_or("Open a Studio project first.")?;
+    if previous.smart_reframe != enabled {
+        let mut next = previous.clone();
+        next.smart_reframe = enabled;
+        validate_project(&next)?;
+        session.project = Some(next);
+        let selected = session.selected;
+        session.record_edit(Some(previous), selected);
+    }
+    Ok(session.view())
+}
+
+#[tauri::command]
+pub(crate) async fn studio_reframe_analyze(
+    operation_id: Option<u32>,
+    progress: Channel<ExportProgress>,
+    app: State<'_, AppState>,
+    studio: State<'_, Studio>,
+) -> Result<View, String> {
+    let work = studio.begin(&app, operation_id)?;
+    let (asset, trim, preset, key) = {
+        let session = studio.session()?;
+        let project = session
+            .project
+            .as_ref()
+            .ok_or("Open a Studio project first.")?;
+        if !reframe::applicable(project.export_preset) {
+            return Err("Choose vertical or square production format first.".into());
+        }
+        let clip = session
+            .clip()
+            .ok_or("Import or open a video project first.")?
+            .clone();
+        let asset = session
+            .asset_for(&clip)
+            .ok_or_else(|| format!("Locate {} before analyzing smart reframe.", clip.source_name))?
+            .clone();
+        let trim = clip.trim;
+        let preset = project.export_preset;
+        let key = reframe::cache_key(&clip, &asset, preset);
+        (asset, trim, preset, key)
+    };
+    let cancel = Arc::clone(&work.cancel);
+    let view = tauri::async_runtime::spawn_blocking(move || -> Result<reframe::ReframeView, String> {
+        let tools = Tools::detect()?;
+        let _ = progress.send(ExportProgress {
+            phase: "Analyzing smart reframe".into(),
+            percent: 5,
+        });
+        reframe::analyze(&tools, &asset, trim, preset, &cancel, &mut |percent| {
+            let _ = progress.send(ExportProgress {
+                phase: "Analyzing smart reframe".into(),
+                percent,
+            });
+        })
+    })
+    .await
+    .map_err(|_| "The smart reframe worker stopped unexpectedly.")??;
+    let mut session = studio.session()?;
+    session.reframe = Some(reframe::Cached { key, view });
     Ok(session.view())
 }
 
@@ -897,6 +991,21 @@ impl Session {
         })
     }
 
+    fn current_reframe(&self) -> Option<reframe::ReframeView> {
+        let project = self.project.as_ref()?;
+        if !reframe::applicable(project.export_preset) {
+            return None;
+        }
+        let clip = self.clip()?;
+        let asset = self.asset_for(clip)?;
+        let cached = self.reframe.as_ref()?;
+        if cached.key == reframe::cache_key(clip, asset, project.export_preset) {
+            Some(cached.view.clone())
+        } else {
+            None
+        }
+    }
+
     fn sequence_plan(&self) -> Result<media::sequence_export::Sequence, String> {
         require_sequence_worker()?;
         let project = self.project.as_ref().ok_or("Open a project first.")?;
@@ -925,6 +1034,7 @@ impl Session {
             logo: self.logo_plan()?,
             redactions: project.redactions.clone(),
             crop: project.crop,
+            reframe: None,
         })
     }
 
@@ -2082,7 +2192,7 @@ pub(crate) async fn studio_export(
     studio: State<'_, Studio>,
 ) -> Result<Option<ExportResult>, String> {
     let work = studio.begin(&app, operation_id)?;
-    let (plan, location, provenance) = {
+    let (plan, location, provenance, reframe_preset, reframe_on) = {
         let session = studio.session()?;
         let project = session
             .project
@@ -2112,7 +2222,9 @@ pub(crate) async fn studio_export(
             )
         };
         (plan, session.location.as_ref().map(|location| location.path.clone()),
-         catalog::Output::for_project(project, catalog::ArtifactKind::Video)?)
+         catalog::Output::for_project(project, catalog::ArtifactKind::Video)?,
+         project.export_preset,
+         project.smart_reframe && reframe::applicable(project.export_preset))
     };
     let picker = window
         .dialog()
@@ -2128,6 +2240,15 @@ pub(crate) async fn studio_export(
     let cancel = Arc::clone(&work.cancel);
     let recovery = studio.recovery.clone();
     let catalog = Arc::clone(&studio.catalog);
+    let audit_app = window.app_handle().clone();
+    let identity = audit_app.state::<crate::identity::Identity>();
+    let actor = format!(
+        "studio ({})",
+        crate::identity::signed_in_email(&identity)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "local user".into())
+    );
     tauri::async_runtime::spawn_blocking(move || {
         let report = |phase: &str, percent| {
             let _ = progress.send(ExportProgress {
@@ -2135,6 +2256,41 @@ pub(crate) async fn studio_export(
                 percent,
             });
         };
+        let mut plan = plan;
+        let mut audit_reframe = if reframe_on {
+            "on but did not run".to_string()
+        } else if reframe_preset == ExportPreset::Widescreen {
+            "off (wide stays unchanged)".to_string()
+        } else if reframe::applicable(reframe_preset) {
+            "off".to_string()
+        } else {
+            "off (source size export)".to_string()
+        };
+        if reframe_on {
+            if let ExportPlan::Sequence(sequence) = &mut plan {
+                let tools = Tools::detect()?;
+                let total = sequence.clips.len().max(1);
+                let mut paths = Vec::with_capacity(sequence.clips.len());
+                for (index, (asset, trim)) in sequence.clips.iter().enumerate() {
+                    let path = reframe::analyze(
+                        &tools,
+                        asset,
+                        *trim,
+                        reframe_preset,
+                        &cancel,
+                        &mut |percent| {
+                            report(
+                                "Smart reframe analysis",
+                                ((index * 100 + usize::from(percent)) / total) as u8,
+                            );
+                        },
+                    )?;
+                    paths.push(path);
+                }
+                audit_reframe = format!("ran ({})", reframe::summary(&paths));
+                sequence.reframe = Some(paths);
+            }
+        }
         let mut verified = None;
         let result = export_staged(&path, &recovery, &cancel, |staging, receipt| {
             let mut published_identity = |identity: FileIdentity| {
@@ -2153,8 +2309,30 @@ pub(crate) async fn studio_export(
         });
         let bytes = match result {
             Ok(bytes) => bytes,
-            Err(error) if error == CANCELLED => return Ok(Some(ExportResult::Cancelled)),
-            Err(error) => return Err(error),
+            Err(error) if error == CANCELLED => {
+                admin::audit(
+                    &audit_app,
+                    &actor,
+                    "studio export",
+                    &format!(
+                        "Cancelled MP4 export ({}, smart reframe: {audit_reframe}).",
+                        reframe::preset_label(reframe_preset)
+                    ),
+                );
+                return Ok(Some(ExportResult::Cancelled));
+            }
+            Err(error) => {
+                admin::audit(
+                    &audit_app,
+                    &actor,
+                    "studio export",
+                    &format!(
+                        "Failed MP4 export ({}, smart reframe: {audit_reframe}): {error}",
+                        reframe::preset_label(reframe_preset)
+                    ),
+                );
+                return Err(error);
+            }
         };
         let filename = path
             .file_name()
@@ -2166,6 +2344,15 @@ pub(crate) async fn studio_export(
             catalog.register(&path, location.as_deref(), provenance, identity).is_ok()
         });
         guardian::observe_data(DataOperation::Artifact, start, if cataloged { Outcome::Completed } else { Outcome::StorageFailed });
+        admin::audit(
+            &audit_app,
+            &actor,
+            "studio export",
+            &format!(
+                "Exported {filename} ({}, smart reframe: {audit_reframe}).",
+                reframe::preset_label(reframe_preset)
+            ),
+        );
         Ok(Some(ExportResult::Saved { filename, bytes, cataloged }))
     })
     .await

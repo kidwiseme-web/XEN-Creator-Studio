@@ -102,6 +102,7 @@ fn fixture_process() {
             logo: None,
             redactions: Vec::new(),
             crop: None,
+            reframe: None,
             clips: vec![(asset.clone(), trim), (asset, trim)],
             cards: Composition::default(),
             mix: None,

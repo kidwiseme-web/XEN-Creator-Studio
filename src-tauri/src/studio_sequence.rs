@@ -58,6 +58,12 @@ pub(super) struct Project {
     pub redactions: Vec<redact::Region>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<redact::Crop>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub smart_reframe: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Deserialize, Serialize)]
@@ -104,6 +110,7 @@ impl Project {
             production: None,
             redactions: Vec::new(),
             crop: None,
+            smart_reframe: false,
         }
     }
 
@@ -157,6 +164,7 @@ impl ProjectFile {
                     production: None,
                     redactions: Vec::new(),
                     crop: None,
+                    smart_reframe: false,
                 }
             }
         };

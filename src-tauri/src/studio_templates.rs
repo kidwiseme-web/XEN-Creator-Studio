@@ -90,6 +90,7 @@ pub(super) fn instantiate(id: TemplateId) -> Project {
         logo: None,
         redactions: Vec::new(),
         crop: None,
+        smart_reframe: false,
         production: Some(Production {
             template: id, version: template.version, allow_variance: false, custom: None,
             caption_style: if template.preset == ExportPreset::Vertical {

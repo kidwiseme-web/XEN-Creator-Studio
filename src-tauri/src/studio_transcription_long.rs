@@ -471,6 +471,7 @@ mod tests {
                 logo: None,
                 redactions: Vec::new(),
                 crop: None,
+                reframe: None,
             };
             let production = root.join(format!("{seconds}-production.wav"));
             assert_eq!(

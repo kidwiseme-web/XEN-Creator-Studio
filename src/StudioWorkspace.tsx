@@ -21,6 +21,43 @@ import { AudioWorkspace, type AudioView, type AudioEdit, type Track } from "./Au
 import { ImageCardEditor, type Card, type Slot, type CardSettings, type Composition } from "./ImageCardEditor";
 import { ThumbnailComposer, ThumbnailOutput, type Thumbnail } from "./ThumbnailTool";
 
+
+type ReframePoint = { tMs: number; x: number; y: number };
+type ReframeView = {
+  preset: string; sourceWidth: number; sourceHeight: number; cropWidth: number; cropHeight: number;
+  clipStartUs: number; clipEndUs: number; sampleFps: number; sampleCount: number; points: ReframePoint[];
+  durationMs: number; firstCenter: [number, number]; lastCenter: [number, number];
+  movementPxPerSec: number; clampedFrames: number; clampedSamples: number; subjectInsideSamples: number; analysisMs: number;
+};
+/** Measured on the ARM64 development machine; the UI shows a rough seconds estimate from this. */
+export const REFRAME_SECONDS_PER_MINUTE = 3;
+
+export function reframeCropAt(reframe: ReframeView, timeMs: number) {
+  const t = Math.max(0, Math.min(reframe.durationMs, timeMs));
+  const points = reframe.points;
+  if (!points.length) return { x: 0, y: 0 };
+  if (points.length === 1 || t <= points[0].tMs) return { x: points[0].x, y: points[0].y };
+  for (let index = 1; index < points.length; index += 1) {
+    const previous = points[index - 1];
+    const next = points[index];
+    if (t <= next.tMs) {
+      const span = Math.max(1, next.tMs - previous.tMs);
+      const k = Math.max(0, Math.min(1, (t - previous.tMs) / span));
+      return { x: previous.x + (next.x - previous.x) * k, y: previous.y + (next.y - previous.y) * k };
+    }
+  }
+  const last = points[points.length - 1];
+  return { x: last.x, y: last.y };
+}
+
+function ReframeGuide({ reframe, timeMs }: { reframe: ReframeView; timeMs: number }) {
+  const position = reframeCropAt(reframe, timeMs);
+  return <svg className="studio-reframe-guide" viewBox={"0 0 " + reframe.sourceWidth + " " + reframe.sourceHeight} preserveAspectRatio="none" aria-hidden="true" focusable="false">
+    <rect x={position.x} y={position.y} width={reframe.cropWidth} height={reframe.cropHeight}
+      vectorEffect="non-scaling-stroke" />
+  </svg>;
+}
+
 type Media = {
   filename: string; durationUs: number; width: number; height: number; fps: string;
   videoCodec: string; audioCodec: string | null; bytes: number;
@@ -37,6 +74,7 @@ type View = {
   redactions: CleanupRegion[];
   crop: CleanupCrop | null;
   exportPreset: "h264Mp4" | "widescreen" | "vertical" | "portrait" | "square";
+  smartReframe: boolean; reframe: ReframeView | null;
   projectName: string; sourceName: string | null; hasLocation: boolean; dirty: boolean;
   media: Media | null; trim: Trim | null; previewUrl: string | null;
   intro: Card | null; outro: Card | null; composition: Composition | null; recoveryNotice: string | null;
@@ -44,7 +82,7 @@ type View = {
   catalogNotice?: string | null;
   packageBytes?: number | null;
 };
-type Job = VoiceJob | TranscriptionJob | "Finding highlights" | "Making transcript" | "Exporting captioned clips" | "Removing long pauses" | "Exporting highlight clips" | "Importing captions" | "Saving captions" | "Importing video" | "Exporting project package" | "Importing project package" | "Opening project" | "Saving project" | "Exporting MP4" | "Importing image" | "Preparing composition preview" | "Preparing clip preview" | "Importing audio" | "Reading waveform";
+type Job = VoiceJob | TranscriptionJob | "Finding highlights" | "Making transcript" | "Exporting captioned clips" | "Removing long pauses" | "Exporting highlight clips" | "Importing captions" | "Saving captions" | "Importing video" | "Exporting project package" | "Importing project package" | "Opening project" | "Saving project" | "Exporting MP4" | "Analyzing smart reframe" | "Importing image" | "Preparing composition preview" | "Preparing clip preview" | "Importing audio" | "Reading waveform";
 type Replacement = "new" | "import" | "open" | "exit" | "import-package" | { recentId: string } | { templateId: TemplateId } | { customId: string };
 
 export type StudioStatus = { name: string; save: string; activity: string };
@@ -52,7 +90,7 @@ export type StudioCommands = { newFromTemplate: (id: TemplateId) => void; newFro
 
 const empty: View = {
   clips: [], selectedClipId: null, sequenceDurationUs: 0, sequenceImportAvailable: false, clipLimit: 0, canExport: false, canUndo: false, canRedo: false, audio: null,
-  exportPreset: "h264Mp4", captions: null, transitions: [], title: null, logo: null, redactions: [], crop: null, projectName: "Untitled project", sourceName: null, hasLocation: false, dirty: false,
+  exportPreset: "h264Mp4", smartReframe: false, reframe: null, captions: null, transitions: [], title: null, logo: null, redactions: [], crop: null, projectName: "Untitled project", sourceName: null, hasLocation: false, dirty: false,
   media: null, trim: null, previewUrl: null, intro: null, outro: null, composition: null, recoveryNotice: null,
 };
 
@@ -788,6 +826,35 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
     return box.value;
   }
 
+  async function setSmartReframe(enabled: boolean) {
+    if (busy.current) return;
+    let next: View | null = null;
+    await changeTrim(async () => {
+      next = await invoke<View>("studio_reframe_set", { enabled });
+      adopt(next);
+    });
+    const applied = next as View | null;
+    if (enabled && applied && applied.smartReframe && applied.reframe === null && applied.sequenceImportAvailable
+        && (applied.exportPreset === "vertical" || applied.exportPreset === "square") && applied.clips.length > 0) {
+      runReframeAnalysis();
+    }
+  }
+
+  function runReframeAnalysis() {
+    if (busy.current) return;
+    void withJob("Analyzing smart reframe", async operationId => {
+      const channel = new Channel<{ phase: string; percent: number }>();
+      channel.onmessage = value => setProgress(value);
+      const next = await invoke<View>("studio_reframe_analyze", { progress: channel, operationId });
+      adopt(next);
+      if (next.reframe) {
+        announce("Smart reframe ready: " + next.reframe.sampleCount + " samples, crop moves "
+          + next.reframe.movementPxPerSec.toFixed(1) + " px per second, "
+          + next.reframe.clampedFrames + " frames at the frame edge.");
+      }
+    });
+  }
+
   function changeFormat(preset: View["exportPreset"]) {
     setExportConfirm(null);
     void changeTrim(async () => {
@@ -1076,7 +1143,7 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
         {phaseDetail && <p className="studio-phase-detail">{phaseDetail}</p>}
         <progress aria-label={phase ?? job} max={100} value={percent} />
       </div>
-      {(job === "Transcribing local media" || job === "Verifying transcription pack" || job === "Finding highlights" || job === "Making transcript" || job === "Exporting captioned clips" || job === "Removing long pauses" || job === "Generating voice" || job === "Verifying voice pack" || job === "Importing video" || job === "Importing audio" || job === "Reading waveform" || job === "Exporting MP4" || job === "Exporting highlight clips" || job === "Exporting project package" || job === "Importing project package" || job === "Importing image" || (job === "Preparing composition preview" || job === "Preparing clip preview")) && <button className="secondary" aria-disabled={cancelling || undefined} onClick={cancel}>Cancel operation</button>}
+      {(job === "Transcribing local media" || job === "Verifying transcription pack" || job === "Finding highlights" || job === "Making transcript" || job === "Exporting captioned clips" || job === "Removing long pauses" || job === "Generating voice" || job === "Verifying voice pack" || job === "Importing video" || job === "Importing audio" || job === "Reading waveform" || job === "Exporting MP4" || job === "Analyzing smart reframe" || job === "Exporting highlight clips" || job === "Exporting project package" || job === "Importing project package" || job === "Importing image" || (job === "Preparing composition preview" || job === "Preparing clip preview")) && <button className="secondary" aria-disabled={cancelling || undefined} onClick={cancel}>Cancel operation</button>}
     </div>}
     <Timeline clips={view.clips} selected={view.selectedClipId} position={timelinePosition} limit={view.clipLimit}
       busy={job !== null} playing={sequencePlaying} canUndo={view.canUndo} canRedo={view.canRedo}
@@ -1124,6 +1191,21 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
         <option value="square">Square post · 1:1 · 1080 × 1080</option>
       </select>
     </label>}
+    {hasProject && view.sequenceImportAvailable && (view.exportPreset === "vertical" || view.exportPreset === "square") && (() => {
+      const label = view.exportPreset === "vertical" ? "9:16" : "1:1";
+      const seconds = Math.max(1, Math.ceil(((clipDurationMs > 0 ? clipDurationMs : 1000) / 60000) * REFRAME_SECONDS_PER_MINUTE + 0.4));
+      const samples = Math.max(1, Math.round(clipDurationMs / 1000 * 2));
+      return <div className="panel studio-reframe-panel">
+        <label className="settings-checkbox">
+          <input type="checkbox" checked={view.smartReframe} disabled={job !== null}
+            onChange={event => void setSmartReframe(event.target.checked)} />
+          Smart reframe
+        </label>
+        <p className="studio-reframe-help">Smart reframe follows the subject with a moving {label} crop window instead of a fixed center crop, so the subject stays in frame. It samples 2 frames per second (about {samples} samples for this clip) and takes about {seconds} s per clip. A thin guide on the preview shows the crop window. Vertical and square exports fill the frame with no black bars; wide stays unchanged.</p>
+        {view.smartReframe && view.reframe && <p className="studio-reframe-status">Ready: {view.reframe.sampleCount} samples at 2 per second, crop center ({view.reframe.firstCenter[0].toFixed(0)}, {view.reframe.firstCenter[1].toFixed(0)}) to ({view.reframe.lastCenter[0].toFixed(0)}, {view.reframe.lastCenter[1].toFixed(0)}) source px, movement {view.reframe.movementPxPerSec.toFixed(1)} px/s, {view.reframe.clampedFrames} frames at the frame edge, subject inside crop in {view.reframe.subjectInsideSamples}/{view.reframe.sampleCount} samples. Analysis took {(view.reframe.analysisMs / 1000).toFixed(1)} s.</p>}
+        {view.smartReframe && !view.reframe && <p className="studio-reframe-status">Smart reframe is on. This clip has no analysis yet. <button type="button" className="secondary" disabled={job !== null} onClick={runReframeAnalysis}>Analyze this clip</button></p>}
+      </div>;
+    })()}
     {canExport && exportVideo && exportVerdict && <ExportPlatformCheck video={exportVideo} verdict={exportVerdict}
       platformId={exportPlatform} onPlatformChange={id => { setExportPlatform(id); setExportConfirm(null); }} />}
     {view.sequenceImportAvailable && (view.clips.length > 1 || view.transitions.length > 0) &&
@@ -1169,6 +1251,10 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
               onEnded={event => {setPlaying(false); timelineFrame(event.currentTarget, true);}}
               onTimeUpdate={event => timelineFrame(event.currentTarget)}
               onError={() => { stopSequence(); setReady(false); setError("Windows could not play this generated preview."); }} />
+              {ready && !compositionMode && view.smartReframe && view.reframe && view.trim
+                && view.reframe.clipStartUs === view.trim.startUs && view.reframe.clipEndUs === view.trim.endUs
+                && position * 1_000_000 >= view.trim.startUs && position * 1_000_000 <= view.trim.endUs && <ReframeGuide
+                  reframe={view.reframe} timeMs={Math.round(position * 1000 - view.reframe.clipStartUs / 1000)} />}
               {ready && compositionMode && showSafeAreas && <SafeAreaGuide key={playbackUrl} video={video} platform={safePlatform} />}
               {ready && !compositionMode && caption && <p className={"studio-caption-text " + (view.captions?.style ?? "standard")}>{caption.text}</p>}
               {ready && !compositionMode && view.title && view.title.startMs <= captionTime && captionTime < view.title.endMs &&

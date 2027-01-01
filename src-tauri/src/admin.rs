@@ -217,7 +217,7 @@ pub(crate) fn audit(app: &AppHandle, actor: &str, action: &str, detail: &str) {
         at: now_ms(),
         actor: actor.to_string(),
         action: action.to_string(),
-        detail: detail.chars().take(400).collect(),
+        detail: detail.chars().take(800).collect(),
     };
     let Ok(line) = serde_json::to_string(&entry) else { return };
     let path = audit_path(&root);

@@ -198,6 +198,8 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [smartReframe, setSmartReframe] = useState(false);
+  const [reframeBusy, setReframeBusy] = useState(false);
   const [attachments, setAttachments] = useState<AttachmentView[]>([]);
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const [plusOpen, setPlusOpen] = useState(false);
@@ -264,6 +266,23 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
     setView(next);
   }
 
+  async function toggleSmartReframe(enabled: boolean) {
+    if (reframeBusy) return;
+    setReframeBusy(true);
+    setError("");
+    try {
+      const applied = await invoke<boolean>("smart_reframe_set", { enabled });
+      setSmartReframe(applied);
+      setNotice(applied
+        ? "Smart reframe is on for Studio, captions, clip finder and Assistant reels. Vertical and square follow the subject; wide stays unchanged. Send the request again to update a waiting preview."
+        : "Smart reframe is off for all export paths.");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setReframeBusy(false);
+    }
+  }
+
   useEffect(() => {
     if (!visible) return;
     let live = true;
@@ -272,6 +291,9 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
     void invoke<View>("assistant_snapshot")
       .then(next => { if (live) { setView(next); hydrateSetup(next); } })
       .catch((reason: unknown) => { if (live) setError(String(reason)); });
+    void invoke<boolean>("smart_reframe_get")
+      .then(enabled => { if (live) setSmartReframe(enabled); })
+      .catch(() => undefined);
     return () => { live = false; };
   }, [visible]);
 
@@ -1134,6 +1156,10 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
           </select>
         </label>
         <span>Downloads: {view.allowDownloads ? "on" : "off"} · Exports: {view.allowExports ? "on" : "off"} · Browser: {view.allowBrowserOpen ? "on" : "off"}</span>
+        <label className="settings-checkbox" title="One shared setting for Studio exports, captions, clip finder and Assistant reels. Vertical and square only; wide stays unchanged.">
+          <input type="checkbox" checked={smartReframe} disabled={busy || reframeBusy} onChange={event => void toggleSmartReframe(event.target.checked)} />
+          Smart reframe
+        </label>
         <button type="button" className="secondary" disabled={busy || view.messages.length === 0} onClick={() => void newChat()}>New chat</button>
       </div>
       <div className="assistant-workspace" ref={workspaceRef} style={{ "--assistant-split": chatSplit + "%" } as CSSProperties}>

@@ -4,6 +4,7 @@
 
 use crate::admin::{self, Controls};
 use crate::browser;
+use crate::studio::{reframe, ExportPreset};
 use crate::{engine, process, queue_store, AppState, Entry};
 use base64::{engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD}, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -477,6 +478,7 @@ enum PreparedAction {
         count: Option<u32>,
         part_seconds: Option<f64>,
         formats: Vec<String>,
+        smart_reframe: bool,
         folder: String,
         outputs: Vec<PlannedClip>,
         fail_reason: Option<String>,
@@ -555,6 +557,7 @@ struct PreviewEnv {
     allow_exports: bool,
     allow_browser_open: bool,
     allow_connectors: bool,
+    smart_reframe: bool,
 }
 
 struct PreparedPlan {
@@ -594,6 +597,28 @@ fn download_preview_warning(env: &PreviewEnv, url: &str, mode: &str, folder: &st
         }
     }
     warning
+}
+
+fn reframe_preview_note(smart_reframe: bool, formats: &[String], planned: &[PlannedClip]) -> String {
+    let applicable = formats.iter().any(|format| matches!(format.as_str(), "vertical" | "square"));
+    if !smart_reframe {
+        return "Smart reframe: off.".into();
+    }
+    if !applicable {
+        return "Smart reframe: on (wide stays unchanged).".into();
+    }
+    let samples: u32 = planned
+        .iter()
+        .filter(|clip| matches!(clip.format.as_str(), "vertical" | "square"))
+        .map(|clip| {
+            reframe::expected_samples_ms(clip.start_ms, clip.end_ms)
+        })
+        .sum();
+    if samples == 0 {
+        "Smart reframe: on (subject follows; sample count is set when the clip length is known).".into()
+    } else {
+        format!("Smart reframe: on (subject follows, {samples} samples at 2 per second).")
+    }
 }
 
 fn build_preview(plan: &Plan, env: &PreviewEnv, probe: &dyn Fn(&Path) -> Result<f64, String>) -> PreparedPlan {
@@ -697,7 +722,7 @@ fn build_preview(plan: &Plan, env: &PreviewEnv, probe: &dyn Fn(&Path) -> Result<
                     preview.push(PreviewAction {
                         action: "create_reels".into(),
                         title: "Split into clips".into(),
-                        summary: format!("Split the downloaded video into {count_text} numbered {style_value} clips in {folder_text}."),
+                        summary: format!("Split the downloaded video into {count_text} numbered {style_value} clips in {folder_text}. {}", reframe_preview_note(env.smart_reframe, &chosen_formats, &[])),
                         inputs: vec!["The video from the download above".into()],
                         output_folder: folder_text,
                         outputs: Vec::new(),
@@ -711,7 +736,7 @@ fn build_preview(plan: &Plan, env: &PreviewEnv, probe: &dyn Fn(&Path) -> Result<
                     actions.push(PreparedAction::CreateReels {
                         input: String::new(), title: display_title, style: style_value, start_number: start_number_value,
                         start_season: start_season_value, per_season: per_season_value, count: *count,
-                        part_seconds: *part_seconds, formats: chosen_formats, folder: String::new(),
+                        part_seconds: *part_seconds, formats: chosen_formats, smart_reframe: env.smart_reframe, folder: String::new(),
                         outputs: Vec::new(), fail_reason: None, dynamic: true,
                     });
                     after_download = false;
@@ -777,11 +802,13 @@ fn build_preview(plan: &Plan, env: &PreviewEnv, probe: &dyn Fn(&Path) -> Result<
                     "Nothing is created if the job fails. A failed job has nothing to undo.".to_string()
                 };
                 let input_label = input_path.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| "the video".into());
-                let preview_summary = if planned.is_empty() {
+                let mut preview_summary = if planned.is_empty() {
                     format!("Split {} into clips in {} at {} size.", input_label, folder_text, chosen_formats.join(", "))
                 } else {
                     format!("Split {} into {} clip(s) in {} at {} size.", input_label, planned.len(), folder_text, chosen_formats.join(", "))
                 };
+                preview_summary.push(' ');
+                preview_summary.push_str(&reframe_preview_note(env.smart_reframe, &chosen_formats, &planned));
                 preview.push(PreviewAction {
                     action: "create_reels".into(),
                     title: "Split into clips".into(),
@@ -801,7 +828,7 @@ fn build_preview(plan: &Plan, env: &PreviewEnv, probe: &dyn Fn(&Path) -> Result<
                     input: input_path.map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
                     title: display_title, style: style_value, start_number: start_number_value,
                     start_season: start_season_value, per_season: per_season_value, count: *count,
-                    part_seconds: *part_seconds, formats: chosen_formats, folder: folder_text,
+                    part_seconds: *part_seconds, formats: chosen_formats, smart_reframe: env.smart_reframe, folder: folder_text,
                     outputs: planned, fail_reason, dynamic: false,
                 });
                 after_download = false;
@@ -1075,7 +1102,7 @@ fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) -> Result<(St
     if !ctx.controls.allow_exports {
         return Err("Exports are disabled for the assistant by the admin.".into());
     }
-    let PreparedAction::CreateReels { input, title, style, start_number, start_season, per_season, count, part_seconds, formats, folder, outputs, fail_reason, dynamic } = prepared else {
+    let PreparedAction::CreateReels { input, title, style, start_number, start_season, per_season, count, part_seconds, formats, smart_reframe, folder, outputs, fail_reason, dynamic } = prepared else {
         return Err("Wrong action type.".into());
     };
     if let Some(reason) = fail_reason {
@@ -1095,7 +1122,7 @@ fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) -> Result<(St
             output_folder: None,
         };
         let before = ctx.artifacts.len();
-        let summary = run_create_reels(ctx, &action)?;
+        let summary = run_create_reels(ctx, &action, *smart_reframe)?;
         let mut created = Vec::new();
         for artifact in &ctx.artifacts[before..] {
             if artifact.kind == "video" || artifact.kind == "audio" {
@@ -1131,6 +1158,15 @@ fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) -> Result<(St
     let ffmpeg = tools.root.join("ffmpeg.exe");
     let cancel = AtomicBool::new(false);
     let folder_text = folder_path.to_string_lossy().into_owned();
+    let formats_for_audit: Vec<ExportPreset> = formats.iter().map(|format| reel_preset(format)).collect();
+    let needs_reframe = *smart_reframe
+        && formats_for_audit.iter().any(|preset| reframe::applicable(*preset));
+    let source_dimensions = if needs_reframe {
+        Some(probe_video_dimensions(&tools, &input_path)?)
+    } else {
+        None
+    };
+    let mut ran_paths: Vec<reframe::ReframeView> = Vec::new();
     let mut created: Vec<PathBuf> = Vec::new();
     for clip in outputs {
         let dest = PathBuf::from(&clip.path);
@@ -1140,7 +1176,24 @@ fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) -> Result<(St
             "widescreen" => ("1920", "1080"),
             _ => ("1080", "1920"),
         };
-        let filter = format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black", w = size.0, h = size.1);
+        let preset = reel_preset(&clip.format);
+        let filter = if *smart_reframe && reframe::applicable(preset) {
+            let path = reframe::analyze_file(
+                &tools,
+                &input_path,
+                source_dimensions.unwrap_or((1920, 1080)),
+                clip.start_ms,
+                clip.end_ms,
+                preset,
+                &cancel,
+                &mut |_| {},
+            )?;
+            let filter = reframe::filter_for(&path, size.0.parse().unwrap_or(1080), size.1.parse().unwrap_or(1920));
+            ran_paths.push(path);
+            filter
+        } else {
+            format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black", w = size.0, h = size.1)
+        };
         let args: Vec<String> = vec![
             "-hide_banner".into(),
             "-nostdin".into(),
@@ -1202,7 +1255,14 @@ fn run_prepared_reels(ctx: &mut RunCtx, prepared: &PreparedAction) -> Result<(St
         ctx.last_video = Some(video.clone());
     }
     ctx.made_reels = saved.clone();
-    Ok((format!("Created {} verified clip(s) in {}.", saved.len(), folder_text), saved))
+    let mut summary = format!("Created {} verified clip(s) in {}.", saved.len(), folder_text);
+    if *smart_reframe && formats_for_audit.iter().any(|preset| reframe::applicable(*preset)) {
+        summary.push_str(&format!(
+            " smart reframe: {}.",
+            reframe::audit_note(*smart_reframe, &formats_for_audit, &ran_paths)
+        ));
+    }
+    Ok((summary, saved))
 }
 
 fn execute_prepared(ctx: &mut RunCtx, prepared: &PreparedAction, post: Option<&PostDraft>) -> Result<(String, Vec<String>), String> {
@@ -1946,6 +2006,7 @@ pub(crate) fn preview_tube_download(app: &AppHandle, url: &str, title: Option<&s
         allow_exports: controls.allow_exports,
         allow_browser_open: controls.allow_browser_open,
         allow_connectors: controls.allow_connectors,
+        smart_reframe: app.state::<crate::AppState>().smart_reframe(),
     };
     let tools = engine::Tools::detect();
     let probe = |path: &Path| -> Result<f64, String> {
@@ -3098,6 +3159,41 @@ fn probe_duration(tools: &engine::Tools, input: &Path) -> Result<f64, String> {
         .ok_or("The video duration could not be read.".into())
 }
 
+fn probe_video_dimensions(tools: &engine::Tools, input: &Path) -> Result<(u32, u32), String> {
+    let ffprobe = tools.root.join("ffprobe.exe");
+    let args: Vec<String> = [
+        "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+        "-of", "default=nw=1:nk=1", &input.to_string_lossy(),
+    ]
+    .iter()
+    .map(|value| value.to_string())
+    .collect();
+    let mut output = String::new();
+    let cancel = AtomicBool::new(false);
+    process::run(&ffprobe, &args, &cancel, Some(Duration::from_secs(60)), |line| {
+        if !output.is_empty() {
+            output.push('\n');
+        }
+        output.push_str(line);
+    })
+    .map_err(|error| format!("Could not read the video size. {error}"))?;
+    let mut numbers = output
+        .lines()
+        .filter_map(|line| line.trim().parse::<u32>().ok());
+    match (numbers.next(), numbers.next()) {
+        (Some(width), Some(height)) if width > 0 && height > 0 => Ok((width, height)),
+        _ => Err("The video size could not be read.".into()),
+    }
+}
+
+fn reel_preset(format: &str) -> ExportPreset {
+    match format {
+        "square" => ExportPreset::Square,
+        "widescreen" => ExportPreset::Widescreen,
+        _ => ExportPreset::Vertical,
+    }
+}
+
 fn segment_parts(duration_ms: u64, count: Option<u32>, part_seconds: Option<f64>) -> Result<Vec<(u64, u64)>, String> {
     let mut parts = Vec::new();
     if let Some(seconds) = part_seconds {
@@ -3803,7 +3899,7 @@ fn run_download(ctx: &mut RunCtx, url: &str, mode_name: Option<&str>, folder: Op
     Ok(summary)
 }
 
-fn run_create_reels(ctx: &mut RunCtx, action_args: &PlanAction) -> Result<String, String> {
+fn run_create_reels(ctx: &mut RunCtx, action_args: &PlanAction, smart_reframe: bool) -> Result<String, String> {
     if !ctx.controls.allow_exports {
         return Err("Exports are disabled for the assistant by the admin.".into());
     }
@@ -3887,6 +3983,15 @@ fn run_create_reels(ctx: &mut RunCtx, action_args: &PlanAction) -> Result<String
     let ffmpeg = tools.root.join("ffmpeg.exe");
     let source_stem = input_path.file_stem().and_then(|value| value.to_str()).unwrap_or("video");
     let cancel = AtomicBool::new(false);
+    let formats_for_audit: Vec<ExportPreset> = chosen_formats.iter().map(|format| reel_preset(format)).collect();
+    let needs_reframe = smart_reframe
+        && formats_for_audit.iter().any(|preset| reframe::applicable(*preset));
+    let source_dimensions = if needs_reframe {
+        Some(probe_video_dimensions(&tools, &input_path)?)
+    } else {
+        None
+    };
+    let mut ran_paths: Vec<reframe::ReframeView> = Vec::new();
     let mut saved: Vec<String> = Vec::new();
     for (index, (start_ms, end_ms)) in parts.iter().enumerate() {
         let label = part_label(&display_title, &style, index, start_number, start_season, per_season);
@@ -3896,11 +4001,28 @@ fn run_create_reels(ctx: &mut RunCtx, action_args: &PlanAction) -> Result<String
                 "widescreen" => ("1920", "1080"),
                 _ => ("1080", "1920"),
             };
-            let filter = format!(
-                "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black",
-                w = size.0,
-                h = size.1
-            );
+            let preset = reel_preset(format);
+            let filter = if smart_reframe && reframe::applicable(preset) {
+                let path = reframe::analyze_file(
+                    &tools,
+                    &input_path,
+                    source_dimensions.unwrap_or((1920, 1080)),
+                    *start_ms,
+                    *end_ms,
+                    preset,
+                    &cancel,
+                    &mut |_| {},
+                )?;
+                let filter = reframe::filter_for(&path, size.0.parse().unwrap_or(1080), size.1.parse().unwrap_or(1920));
+                ran_paths.push(path);
+                filter
+            } else {
+                format!(
+                    "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black",
+                    w = size.0,
+                    h = size.1
+                )
+            };
             let file_name = format!(
                 "XEN-{}-{}-{}.mp4",
                 safe_part(source_stem, "video", 30),
@@ -3959,7 +4081,14 @@ fn run_create_reels(ctx: &mut RunCtx, action_args: &PlanAction) -> Result<String
         ctx.last_video = Some(video.clone());
     }
     ctx.made_reels = saved.clone();
-    Ok(format!("Created {} verified clip(s) in {}.", saved.len(), folder_text))
+    let mut summary = format!("Created {} verified clip(s) in {}.", saved.len(), folder_text);
+    if smart_reframe && formats_for_audit.iter().any(|preset| reframe::applicable(*preset)) {
+        summary.push_str(&format!(
+            " smart reframe: {}.",
+            reframe::audit_note(smart_reframe, &formats_for_audit, &ran_paths)
+        ));
+    }
+    Ok(summary)
 }
 
 fn run_open_browser(ctx: &RunCtx, platform: &str, page_url: Option<&str>) -> Result<String, String> {
@@ -4567,6 +4696,7 @@ fn chat_impl(app: &AppHandle, text: &str, attachment_paths: &[String]) -> Result
         allow_exports: ctx.controls.allow_exports,
         allow_browser_open: ctx.controls.allow_browser_open,
         allow_connectors: ctx.controls.allow_connectors,
+        smart_reframe: app.state::<crate::AppState>().smart_reframe(),
     };
     let tools = engine::Tools::detect();
     let probe = |path: &Path| -> Result<f64, String> {
@@ -5032,6 +5162,7 @@ mod tests {
             allow_exports: true,
             allow_browser_open: true,
             allow_connectors: true,
+            smart_reframe: false,
         };
         let plan = Plan {
             say: "I will split it.".into(),
@@ -5237,5 +5368,47 @@ mod tests {
         assert!(failed.summary.contains("Next step: Check that the input video exists"));
         assert!(failure_summary("download", "The link is not valid.").contains("Check the link"));
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn preview_names_shared_smart_reframe_setting_and_sample_count() {
+        assert_eq!(reframe_preview_note(false, &["vertical".into()], &[]), "Smart reframe: off.");
+        assert_eq!(reframe_preview_note(true, &["widescreen".into()], &[]), "Smart reframe: on (wide stays unchanged).");
+        let dir = std::env::temp_dir().join(format!("xen-assistant-reframe-{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("moving.mp4");
+        fs::write(&input, b"not a real video").unwrap();
+        let env = PreviewEnv {
+            downloads_dir: dir.join("Downloads"),
+            last_video: Some(input.to_string_lossy().into_owned()),
+            recent_videos: Vec::new(),
+            allow_downloads: true,
+            allow_exports: true,
+            allow_browser_open: true,
+            allow_connectors: true,
+            smart_reframe: true,
+        };
+        let plan = Plan {
+            say: "I will split it.".into(),
+            actions: vec![PlanAction::CreateReels {
+                input: Some(input.to_string_lossy().into_owned()),
+                title: Some("Moving".into()),
+                count: Some(1),
+                part_seconds: None,
+                style: Some("reel".into()),
+                start_number: None,
+                start_season: None,
+                episodes_per_season: None,
+                formats: Some(vec!["vertical".into()]),
+                output_folder: None,
+            }],
+            post: None,
+        };
+        let prepared = build_preview(&plan, &env, &|_| Ok(6.0));
+        assert!(prepared.preview[0].summary.contains("Smart reframe: on (subject follows, 12 samples at 2 per second)."), "{}", prepared.preview[0].summary);
+        match &prepared.actions[0] {
+            PreparedAction::CreateReels { smart_reframe, .. } => assert!(*smart_reframe),
+            other => panic!("unexpected prepared action {other:?}"),
+        }
     }
 }

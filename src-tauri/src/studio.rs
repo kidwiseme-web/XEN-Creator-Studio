@@ -869,8 +869,10 @@ pub(crate) fn studio_set_production_format(
 #[tauri::command]
 pub(crate) fn studio_reframe_set(
     enabled: bool,
+    app: State<'_, AppState>,
     studio: State<'_, Studio>,
 ) -> Result<View, String> {
+    app.set_smart_reframe(enabled)?;
     let mut session = studio.session()?;
     if studio
         .work
@@ -2257,15 +2259,7 @@ pub(crate) async fn studio_export(
             });
         };
         let mut plan = plan;
-        let mut audit_reframe = if reframe_on {
-            "on but did not run".to_string()
-        } else if reframe_preset == ExportPreset::Widescreen {
-            "off (wide stays unchanged)".to_string()
-        } else if reframe::applicable(reframe_preset) {
-            "off".to_string()
-        } else {
-            "off (source size export)".to_string()
-        };
+        let mut audit_reframe = reframe::audit_note(reframe_on, &[reframe_preset], &[]);
         if reframe_on {
             if let ExportPlan::Sequence(sequence) = &mut plan {
                 let tools = Tools::detect()?;
@@ -2287,7 +2281,7 @@ pub(crate) async fn studio_export(
                     )?;
                     paths.push(path);
                 }
-                audit_reframe = format!("ran ({})", reframe::summary(&paths));
+                audit_reframe = reframe::audit_note(true, &[reframe_preset], &paths);
                 sequence.reframe = Some(paths);
             }
         }

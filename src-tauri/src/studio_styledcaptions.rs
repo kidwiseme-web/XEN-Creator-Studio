@@ -32,7 +32,7 @@ pub(crate) struct Segment {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum CaptionPreset {
     TikTok,
     Reels,
@@ -711,6 +711,7 @@ pub(crate) async fn studio_styled_caption_export(
     studio: State<'_, Studio>,
 ) -> Result<Option<StyledExportResult>, String> {
     let work = studio.begin(&app, operation_id)?;
+    let smart_reframe = app.smart_reframe();
     if formats.is_empty() {
         return Err("Choose at least one format: vertical, square or wide.".into());
     }
@@ -748,10 +749,8 @@ pub(crate) async fn studio_styled_caption_export(
         if range_end_ms > duration_ms as u64 + 1 {
             return Err("The clip end time is past the end of the video.".into());
         }
-        let trim = asset.snap(Trim {
-            start_us: (range_start_ms as i64) * 1000,
-            end_us: (range_end_ms as i64) * 1000,
-        })?;
+        let (start_us, end_us) = reframe::clamped_range_us(asset.media.duration_us, range_start_ms, range_end_ms);
+        let trim = asset.snap(Trim { start_us, end_us })?;
         (asset, clip.source_name.clone(), trim)
     };
     let start_ms = (trim.start_us / 1000) as u64;
@@ -800,9 +799,10 @@ pub(crate) async fn studio_styled_caption_export(
         .collect::<Vec<_>>()
         .join(", ");
     let audit_detail = format!(
-        "Exported captioned clip for {source_name} ({start_ms} to {end_ms} ms, {cue_count} cues, preset {}, formats: {format_list}, SRT and VTT, folder: {folder_text}).",
+        "Exported captioned clip for {source_name} ({start_ms} to {end_ms} ms, {cue_count} cues, preset {}, formats: {format_list}, SRT and VTT, folder: {folder_text})",
         preset_name(style.preset)
     );
+    let audit_formats = formats.clone();
     let cancel = Arc::clone(&work.cancel);
     let recovery = studio.recovery.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -811,9 +811,12 @@ pub(crate) async fn studio_styled_caption_export(
         let mut files = Vec::new();
         let mut bytes_total = 0u64;
         let mut done = 0usize;
+        let mut ran_paths: Vec<reframe::ReframeView> = Vec::new();
+        let mut audit_detail = audit_detail;
+        let tools = Tools::detect()?;
         for preset in &formats {
             if cancel.load(Ordering::Acquire) {
-                return Ok(Some(StyledExportResult::Cancelled));
+                return Ok((Some(StyledExportResult::Cancelled), audit_detail));
             }
             let dimensions = preset.size((asset.media.width, asset.media.height));
             let ass = build_ass(&cues, &style, dimensions, clip_ms)?;
@@ -824,6 +827,24 @@ pub(crate) async fn studio_styled_caption_export(
                 .to_string_lossy()
                 .into_owned();
             let job_preset = preset_label(*preset).to_string();
+            let mut reframe_paths: Vec<reframe::ReframeView> = Vec::new();
+            if smart_reframe && reframe::applicable(*preset) {
+                let path = reframe::analyze(
+                    &tools,
+                    &asset,
+                    trim,
+                    *preset,
+                    &cancel,
+                    &mut |percent| {
+                        let _ = progress.send(ExportProgress {
+                            phase: format!("Analyzing smart reframe · captions · {job_preset}"),
+                            percent: ((done * 100 + usize::from(percent)) / total).min(99) as u8,
+                        });
+                    },
+                )?;
+                ran_paths.push(path.clone());
+                reframe_paths.push(path);
+            }
             let sequence = media::sequence_export::Sequence {
                 clips: vec![(asset.clone(), trim)],
                 cards: media::composition::Composition {
@@ -837,7 +858,7 @@ pub(crate) async fn studio_styled_caption_export(
                 logo: None,
                 redactions: Vec::new(),
                 crop: None,
-                reframe: None,
+                reframe: if reframe_paths.is_empty() { None } else { Some(reframe_paths) },
             };
             let export = export_staged(&destination, &recovery, &cancel, |staging, receipt| {
                 let mut published = |identity: FileIdentity| {
@@ -860,7 +881,7 @@ pub(crate) async fn studio_styled_caption_export(
                     files.push(stored);
                 }
                 Err(error) if error == CANCELLED => {
-                    return Ok(Some(StyledExportResult::Cancelled));
+                    return Ok((Some(StyledExportResult::Cancelled), audit_detail));
                 }
                 Err(error) => {
                     return Err(if files.is_empty() {
@@ -875,7 +896,7 @@ pub(crate) async fn studio_styled_caption_export(
             }
         }
         if cancel.load(Ordering::Acquire) {
-            return Ok(Some(StyledExportResult::Cancelled));
+            return Ok((Some(StyledExportResult::Cancelled), audit_detail));
         }
         let _ = progress.send(ExportProgress {
             phase: "Writing SRT and VTT subtitle files".into(),
@@ -894,15 +915,24 @@ pub(crate) async fn studio_styled_caption_export(
             phase: "Captioned clip saved".into(),
             percent: 100,
         });
-        Ok(Some(StyledExportResult::Saved {
+        let has_applicable = audit_formats.iter().any(|preset| reframe::applicable(*preset));
+        if smart_reframe && has_applicable {
+            audit_detail.push_str(&format!(
+                ", smart reframe: {}",
+                reframe::audit_note(smart_reframe, &audit_formats, &ran_paths)
+            ));
+        }
+        audit_detail.push('.');
+        Ok((Some(StyledExportResult::Saved {
             folder: folder_text,
             files,
             bytes: bytes_total,
             cues: cue_count,
-        }))
+        }), audit_detail))
     })
     .await
     .map_err(|_| "The captioned clip export worker stopped unexpectedly.")??;
+    let (result, audit_detail) = result;
     if let Some(StyledExportResult::Saved { .. }) = &result {
         let identity = app_handle.state::<crate::identity::Identity>();
         let actor = format!(
@@ -1150,5 +1180,49 @@ mod tests {
         let cues = build_cues(&[segment(0, 1000, "letter", vec![])], 0, 1000, "");
         let ass = build_ass(&cues, &style, (1080, 1920), 1000).unwrap();
         assert!(!ass.contains("&H4DE1FF"));
+    }
+
+    #[test]
+    fn captions_for_reframed_output_use_the_output_frame_and_safe_margins() {
+        let cues = build_cues(&[segment(0, 2000, "Hello world.", vec![])], 0, 2000, "");
+        let mut style = base_style();
+        style.safe_margin = 5;
+        style.position = Position::Bottom;
+        let vertical = build_ass(&cues, &style, (1080, 1920), 2000).unwrap();
+        assert!(vertical.contains("PlayResX: 1080
+PlayResY: 1920"));
+        assert!(vertical.contains(",2,54,54,96,1"), "{vertical}");
+        let square = build_ass(&cues, &style, (1080, 1080), 2000).unwrap();
+        assert!(square.contains("PlayResX: 1080
+PlayResY: 1080"));
+        assert!(square.contains(",2,54,54,54,1"), "{square}");
+    }
+
+    #[test]
+    fn styled_caption_smart_reframe_skips_wide_and_off() {
+        assert_eq!(reframe::audit_note(false, &[ExportPreset::Vertical], &[]), "off");
+        assert_eq!(reframe::audit_note(true, &[ExportPreset::Widescreen], &[]), "off (wide stays unchanged)");
+        assert!(!reframe::applicable(ExportPreset::Widescreen));
+    }
+
+    #[test]
+    fn caption_preset_names_match_the_ui() {
+        for (wire, expected) in [
+            ("tiktok", CaptionPreset::TikTok),
+            ("reels", CaptionPreset::Reels),
+            ("shorts", CaptionPreset::Shorts),
+            ("broadcast", CaptionPreset::Broadcast),
+        ] {
+            let parsed: CaptionPreset = serde_json::from_str(&format!("\"{wire}\"")).unwrap();
+            assert_eq!(parsed, expected);
+        }
+    }
+
+    #[test]
+    fn full_clip_range_clamps_to_rounded_asset_duration() {
+        let (start, end) = reframe::clamped_range_us(12_999_999, 0, 13_000);
+        assert_eq!((start, end), (0, 12_999_999));
+        let (start, end) = reframe::clamped_range_us(13_000_000, 1_000, 13_000);
+        assert_eq!((start, end), (1_000_000, 13_000_000));
     }
 }

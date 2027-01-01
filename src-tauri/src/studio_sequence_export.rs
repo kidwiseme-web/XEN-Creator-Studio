@@ -268,10 +268,7 @@ impl Sequence {
                     .filter(|_| crate::studio::reframe::applicable(self.preset))
                     .and_then(|paths| paths.get(index))
                 {
-                    Some(path) => format!(
-                        "{},scale={w}:{h}:flags=bicubic,setsar=1",
-                        crate::studio::reframe::crop_filter(path)
-                    ),
+                    Some(path) => crate::studio::reframe::filter_for(path, w, h),
                     None => format!(
                         "scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
                     ),

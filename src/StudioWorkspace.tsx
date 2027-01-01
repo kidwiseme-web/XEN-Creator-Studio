@@ -1181,7 +1181,8 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
       projectName={view.projectName} sourceName={view.sourceName}
       durationMs={Math.round((view.media?.durationUs ?? 0) / 1000)}
       position={compositionMode ? null : position} seek={ready && !compositionMode ? seek : undefined}
-      run={withJob} announce={announce} reportProgress={setProgress} />
+      run={withJob} announce={announce} reportProgress={setProgress}
+      smartReframe={view.smartReframe} onSmartReframeChange={enabled => { void setSmartReframe(enabled); }} />
     {hasProject && view.sequenceImportAvailable && <label className="panel studio-format">Production format
       <select value={view.exportPreset} disabled={job !== null} onChange={event => changeFormat(event.target.value as View["exportPreset"])}>
         <option value="h264Mp4">Match first clip (source size)</option>
@@ -1255,6 +1256,8 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
                 && view.reframe.clipStartUs === view.trim.startUs && view.reframe.clipEndUs === view.trim.endUs
                 && position * 1_000_000 >= view.trim.startUs && position * 1_000_000 <= view.trim.endUs && <ReframeGuide
                   reframe={view.reframe} timeMs={Math.round(position * 1000 - view.reframe.clipStartUs / 1000)} />}
+              {ready && compositionMode && view.smartReframe && view.reframe && <ReframeGuide
+                reframe={view.reframe} timeMs={Math.max(0, Math.min(view.reframe.durationMs, Math.round(position * 1000 - view.reframe.clipStartUs / 1000)))} />}
               {ready && compositionMode && showSafeAreas && <SafeAreaGuide key={playbackUrl} video={video} platform={safePlatform} />}
               {ready && !compositionMode && caption && <p className={"studio-caption-text " + (view.captions?.style ?? "standard")}>{caption.text}</p>}
               {ready && !compositionMode && view.title && view.title.startMs <= captionTime && captionTime < view.title.endMs &&
@@ -1263,6 +1266,7 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
                 <StyledCaptionOverlay config={captionConfig} cues={styledCues} rangeStartMs={captionPreviewRange.startMs} rangeEndMs={captionPreviewRange.endMs}
                   position={position} playing={playing} getTime={() => video.current?.currentTime ?? position} />}
             </div>
+            {compositionMode && view.smartReframe && <p className="studio-reframe-status studio-reframe-note" role="status">Smart reframe is on: the export will follow the subject{view.reframe ? ", and the yellow guide shows the crop path." : ". Analyze this clip to see the crop path guide."}</p>}
             <div className="studio-transport">
               <button className="secondary" disabled={!ready} onClick={play}>{playing ? "Pause" : "Play"}</button>
               <button className="secondary" disabled={!ready} onClick={() => seek(0)}>Restart</button>

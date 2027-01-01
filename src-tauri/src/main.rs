@@ -74,6 +74,8 @@ struct Settings {
     recovery: Option<queue_store::Recovery>,
     #[serde(default)]
     cookies: Option<PathBuf>,
+    #[serde(default)]
+    smart_reframe: bool,
 }
 
 #[derive(Serialize)]
@@ -197,6 +199,28 @@ impl AppState {
             .clone())
     }
 
+    pub(crate) fn smart_reframe(&self) -> bool {
+        self.settings
+            .lock()
+            .map(|settings| settings.smart_reframe)
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn set_smart_reframe(&self, enabled: bool) -> Result<(), String> {
+        let mut settings = self
+            .settings
+            .lock()
+            .map_err(|_| "Local settings are unavailable.")?;
+        if settings.smart_reframe == enabled {
+            return Ok(());
+        }
+        let mut next = settings.clone();
+        next.smart_reframe = enabled;
+        self.save(&next)?;
+        *settings = next;
+        Ok(())
+    }
+
     pub(crate) fn cookies(&self) -> Option<PathBuf> {
         self.settings
             .lock()
@@ -295,6 +319,17 @@ fn save_queue(mut jobs: Vec<queue_store::Job>, state: State<AppState>) -> Result
     state.save(&next)?;
     *settings = next;
     Ok(())
+}
+
+#[tauri::command]
+fn smart_reframe_get(state: State<AppState>) -> Result<bool, String> {
+    Ok(state.smart_reframe())
+}
+
+#[tauri::command]
+fn smart_reframe_set(enabled: bool, state: State<AppState>) -> Result<bool, String> {
+    state.set_smart_reframe(enabled)?;
+    Ok(enabled)
 }
 
 #[tauri::command]
@@ -1311,6 +1346,8 @@ fn main() {
             studio::studio_set_production_format,
             studio::studio_reframe_set,
             studio::studio_reframe_analyze,
+            smart_reframe_get,
+            smart_reframe_set,
             studio::transitions::studio_transition_edit,
             #[cfg(all(
                 feature = "studio-appcontainer",
@@ -1397,6 +1434,28 @@ fn main() {
 #[cfg(test)]
 mod path_tests {
     use super::*;
+
+    #[test]
+    fn smart_reframe_is_one_shared_saved_setting() {
+        let directory = tempfile::tempdir().unwrap();
+        let settings_file = directory.path().join("settings.json");
+        let state = AppState {
+            settings_file: settings_file.clone(),
+            default_folder: directory.path().into(),
+            settings: Mutex::new(Settings::default()),
+            active: Arc::new(Mutex::new(None)),
+            load_warning: None,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            workers: Arc::new(AtomicUsize::new(0)),
+        };
+        assert!(!state.smart_reframe());
+        state.set_smart_reframe(true).unwrap();
+        assert!(state.smart_reframe());
+        assert!(load_settings(&settings_file).0.smart_reframe);
+        state.set_smart_reframe(false).unwrap();
+        assert!(!state.smart_reframe());
+        assert!(!load_settings(&settings_file).0.smart_reframe);
+    }
 
     #[test]
     fn post_destinations_only_allow_the_platform_own_https_sites() {

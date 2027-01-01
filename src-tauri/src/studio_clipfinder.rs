@@ -114,10 +114,8 @@ fn prepare_ranges(asset: &Asset, ranges: &[HighlightRange]) -> Result<Vec<(Strin
                     "Highlight {number}: the end time is past the end of the video."
                 ));
             }
-            let trim = asset.snap(Trim {
-                start_us: (range.start_ms as i64) * 1000,
-                end_us: (range.end_ms as i64) * 1000,
-            })?;
+            let (start_us, end_us) = reframe::clamped_range_us(asset.media.duration_us, range.start_ms, range.end_ms);
+            let trim = asset.snap(Trim { start_us, end_us })?;
             Ok((label_part(&range.name, &format!("highlight-{number}")), trim))
         })
         .collect()
@@ -156,7 +154,8 @@ pub(crate) async fn studio_clip_export(
     app: State<'_, AppState>,
     studio: State<'_, Studio>,
 ) -> Result<Option<ClipExportResult>, String> {
-    let smart_reframe = smart_reframe.unwrap_or(false);
+    let _ = smart_reframe;
+    let smart_reframe = app.smart_reframe();
     let work = studio.begin(&app, operation_id)?;
     if formats.is_empty() {
         return Err("Choose at least one format: vertical, square or wide.".into());
@@ -215,21 +214,7 @@ pub(crate) async fn studio_clip_export(
         let mut done = 0usize;
         let mut ran_paths: Vec<reframe::ReframeView> = Vec::new();
         let audit_note = |ran: &[reframe::ReframeView]| -> String {
-            if !smart_reframe {
-                return "off".into();
-            }
-            let names: Vec<&str> = formats
-                .iter()
-                .filter(|preset| reframe::applicable(**preset))
-                .map(|preset| preset_label(*preset))
-                .collect();
-            if names.is_empty() {
-                "off (wide stays unchanged)".into()
-            } else if ran.is_empty() {
-                "on but did not run".into()
-            } else {
-                format!("ran for {} ({})", names.join(", "), reframe::summary(ran))
-            }
+            reframe::audit_note(smart_reframe, &formats, ran)
         };
         let audit = |outcome: &str, ran: &[reframe::ReframeView]| {
             admin::audit(

@@ -121,7 +121,7 @@ function newId() {
   return typeof crypto.randomUUID === "function" ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
 }
 
-export function ClipFinder({ busy, hasEditor, projectName, sourceName, durationMs, position, seek, run, announce, reportProgress }: {
+export function ClipFinder({ busy, hasEditor, projectName, sourceName, durationMs, position, seek, run, announce, reportProgress, smartReframe, onSmartReframeChange }: {
   busy: boolean;
   hasEditor: boolean;
   projectName: string;
@@ -132,6 +132,8 @@ export function ClipFinder({ busy, hasEditor, projectName, sourceName, durationM
   run: (name: ClipJob, task: (operationId: number) => Promise<void>) => Promise<void>;
   announce: (message: string) => void;
   reportProgress: (value: { phase: string; percent: number }) => void;
+  smartReframe: boolean;
+  onSmartReframeChange?: (enabled: boolean) => void;
 }) {
   const projectRef = useRef(projectName);
   const panelRef = useRef<HTMLDetailsElement>(null);
@@ -140,7 +142,6 @@ export function ClipFinder({ busy, hasEditor, projectName, sourceName, durationM
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
   const [formats, setFormats] = useState<Record<FormatId, boolean>>({ vertical: true, square: true, widescreen: false });
-  const [smartReframe, setSmartReframe] = useState(false);
   const [seriesTitle, setSeriesTitle] = useState("");
   const [seriesStyle, setSeriesStyle] = useState<SeriesStyle>("episode");
   const [seriesNumber, setSeriesNumber] = useState("1");
@@ -456,7 +457,7 @@ export function ClipFinder({ busy, hasEditor, projectName, sourceName, durationM
       const samplesPerClip = Math.max(1, Math.round((ranges.reduce((sum, range) => sum + (range.endMs - range.startMs), 0) / Math.max(1, ranges.length)) / 1000 * 2));
       return <>
         <label className="settings-checkbox">
-          <input type="checkbox" checked={smartReframe} disabled={busy} onChange={event => setSmartReframe(event.target.checked)} />
+          <input type="checkbox" checked={smartReframe} disabled={busy} onChange={event => onSmartReframeChange?.(event.target.checked)} />
           Smart reframe
         </label>
         <p className="muted">Smart reframe follows the subject with a moving crop window for vertical and square clips instead of a fixed center crop, so the subject stays in frame. It samples 2 frames per second (about {samplesPerClip} samples per clip) and takes about {estimate} s for this list. Progress shows during export; Cancel operation stops it. Wide clips stay unchanged.</p>

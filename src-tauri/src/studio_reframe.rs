@@ -21,7 +21,7 @@ const MAX_SEGMENTS: usize = 400;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct ReframePoint {
+pub(crate) struct ReframePoint {
     pub t_ms: u32,
     pub x: i32,
     pub y: i32,
@@ -29,7 +29,7 @@ pub(super) struct ReframePoint {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct ReframeView {
+pub(crate) struct ReframeView {
     pub preset: String,
     pub source_width: u32,
     pub source_height: u32,
@@ -56,7 +56,7 @@ pub(super) struct Cached {
     pub view: ReframeView,
 }
 
-pub(super) fn preset_label(preset: ExportPreset) -> &'static str {
+pub(crate) fn preset_label(preset: ExportPreset) -> &'static str {
     match preset {
         ExportPreset::Vertical => "vertical",
         ExportPreset::Square => "square",
@@ -66,7 +66,7 @@ pub(super) fn preset_label(preset: ExportPreset) -> &'static str {
     }
 }
 
-pub(super) fn applicable(preset: ExportPreset) -> bool {
+pub(crate) fn applicable(preset: ExportPreset) -> bool {
     matches!(preset, ExportPreset::Vertical | ExportPreset::Square)
 }
 
@@ -439,6 +439,46 @@ pub(super) fn analyze(
     cancel: &AtomicBool,
     report: &mut dyn FnMut(u8),
 ) -> Result<ReframeView, String> {
+    analyze_source(
+        tools,
+        &asset.path,
+        (asset.media.width, asset.media.height),
+        Some(format!("0:{}", asset.video_stream())),
+        trim,
+        preset,
+        cancel,
+        report,
+    )
+}
+
+/// Same analysis for any local video file (used by Assistant reels).
+pub(crate) fn analyze_file(
+    tools: &Tools,
+    path: &Path,
+    dimensions: (u32, u32),
+    start_ms: u64,
+    end_ms: u64,
+    preset: ExportPreset,
+    cancel: &AtomicBool,
+    report: &mut dyn FnMut(u8),
+) -> Result<ReframeView, String> {
+    let trim = Trim {
+        start_us: (start_ms as i64) * 1000,
+        end_us: (end_ms as i64) * 1000,
+    };
+    analyze_source(tools, path, dimensions, None, trim, preset, cancel, report)
+}
+
+fn analyze_source(
+    tools: &Tools,
+    path: &Path,
+    dimensions: (u32, u32),
+    video_map: Option<String>,
+    trim: Trim,
+    preset: ExportPreset,
+    cancel: &AtomicBool,
+    report: &mut dyn FnMut(u8),
+) -> Result<ReframeView, String> {
     if !applicable(preset) {
         return Err("Smart reframe works only for vertical and square exports.".into());
     }
@@ -466,9 +506,9 @@ pub(super) fn analyze(
     .iter()
     .map(|value| (*value).to_string())
     .collect();
-    args.extend(media::input_args(&asset.path));
+    args.extend(media::input_args(path));
     args.extend(media::strings(&["-map"]));
-    args.push(format!("0:{}", asset.video_stream()));
+    args.push(video_map.unwrap_or_else(|| "0:v:0".into()));
     args.extend(media::strings(&[
         "-an",
         "-vf",
@@ -514,18 +554,18 @@ pub(super) fn analyze(
     report(60);
     let targets: Vec<(f64, f64)> = (0..frames.len()).map(|index| subject_target(&frames, index)).collect();
     report(80);
-    let canvas = preset.size((asset.media.width, asset.media.height));
+    let canvas = preset.size(dimensions);
     let data = build_path(
         &targets,
         SAMPLE_INTERVAL_MS,
         duration_ms,
-        (asset.media.width, asset.media.height),
+        dimensions,
         canvas,
     )?;
     let view = ReframeView {
         preset: preset_label(preset).into(),
-        source_width: asset.media.width,
-        source_height: asset.media.height,
+        source_width: dimensions.0,
+        source_height: dimensions.1,
         crop_width: data.crop_width,
         crop_height: data.crop_height,
         clip_start_us: trim.start_us,
@@ -546,8 +586,54 @@ pub(super) fn analyze(
     Ok(view)
 }
 
+/// FFmpeg picture filter for one reframed clip: crop window that follows the path, then fill the target canvas.
+pub(crate) fn filter_for(path: &ReframeView, width: u32, height: u32) -> String {
+    format!("{},scale={width}:{height}:flags=bicubic,setsar=1", crop_filter(path))
+}
+
+/// Expected sample count at 2 per second for a clip range. Used in previews before analysis runs.
+pub(crate) fn expected_samples_ms(start_ms: u64, end_ms: u64) -> u32 {
+    let duration_ms = end_ms.saturating_sub(start_ms).max(1);
+    ((duration_ms * u64::from(SAMPLE_FPS) / 1000).max(1)) as u32
+}
+
+/// Clamp a millisecond UI range to the exact asset clock, so a rounded full-clip
+/// end (for example 13000 ms for a 12.999999 s asset) snaps to the last frame.
+pub(crate) fn clamped_range_us(duration_us: i64, start_ms: u64, end_ms: u64) -> (i64, i64) {
+    let end = ((end_ms as i64) * 1000).clamp(0, duration_us.max(0));
+    let start = ((start_ms as i64) * 1000).clamp(0, end);
+    (start, end)
+}
+
+/// One shared "smart reframe: ..." phrase for every audit entry.
+pub(crate) fn audit_note(enabled: bool, formats: &[ExportPreset], ran: &[ReframeView]) -> String {
+    let mut applicable_formats: Vec<ExportPreset> = Vec::new();
+    for preset in formats {
+        if applicable(*preset) && !applicable_formats.contains(preset) {
+            applicable_formats.push(*preset);
+        }
+    }
+    if applicable_formats.is_empty() {
+        if formats.iter().any(|preset| *preset == ExportPreset::Widescreen) {
+            return "off (wide stays unchanged)".into();
+        }
+        if formats.iter().any(|preset| matches!(preset, ExportPreset::H264Mp4 | ExportPreset::Portrait)) {
+            return "off (source size export)".into();
+        }
+        return "off".into();
+    }
+    if !enabled {
+        return "off".into();
+    }
+    if ran.is_empty() {
+        return "on but did not run".into();
+    }
+    let names: Vec<&str> = applicable_formats.iter().map(|preset| preset_label(*preset)).collect();
+    format!("ran for {} ({})", names.join(", "), summary(ran))
+}
+
 /// Short plain summary for the export audit line.
-pub(super) fn summary(paths: &[ReframeView]) -> String {
+pub(crate) fn summary(paths: &[ReframeView]) -> String {
     let samples: u32 = paths.iter().map(|path| path.sample_count).sum();
     let clamped: u32 = paths.iter().map(|path| path.clamped_frames).sum();
     let movement = if paths.is_empty() {
@@ -777,5 +863,51 @@ mod tests {
         assert!((0.30..0.42).contains(&moving.0), "center should be near the object: {moving:?}");
         let still = subject_target(&frames[..1], 0);
         assert!((0.12..0.28).contains(&still.0), "single frame uses skin/detail at the box: {still:?}");
+    }
+
+    #[test]
+    fn audit_note_is_shared_and_preserves_off_and_wide_wording() {
+        assert_eq!(audit_note(false, &[ExportPreset::Vertical], &[]), "off");
+        assert_eq!(audit_note(false, &[ExportPreset::Widescreen], &[]), "off (wide stays unchanged)");
+        assert_eq!(audit_note(true, &[ExportPreset::Widescreen], &[]), "off (wide stays unchanged)");
+        assert_eq!(audit_note(true, &[ExportPreset::Vertical], &[]), "on but did not run");
+        assert!(!applicable(ExportPreset::Widescreen));
+        assert!(!applicable(ExportPreset::H264Mp4));
+        assert!(applicable(ExportPreset::Vertical));
+        assert!(applicable(ExportPreset::Square));
+        assert_eq!(expected_samples_ms(0, 6000), 12);
+        assert_eq!(expected_samples_ms(4000, 9000), 10);
+    }
+
+    #[test]
+    fn filter_for_uses_crop_then_target_canvas_and_audit_names_the_preset() {
+        let data = build_path(&vec![(0.5, 0.5); 4], 500, 2000, (1072, 720), (1080, 1920)).unwrap();
+        let view = ReframeView {
+            preset: "vertical".into(),
+            source_width: 1072,
+            source_height: 720,
+            crop_width: data.crop_width,
+            crop_height: data.crop_height,
+            clip_start_us: 0,
+            clip_end_us: 2_000_000,
+            sample_fps: 2,
+            sample_count: 4,
+            points: data.points,
+            duration_ms: data.duration_ms,
+            first_center: data.first_center,
+            last_center: data.last_center,
+            movement_px_per_sec: data.movement_px_per_sec,
+            clamped_frames: data.clamped_frames,
+            clamped_samples: data.clamped_samples,
+            subject_inside_samples: data.subject_inside_samples,
+            analysis_ms: 0,
+        };
+        let filter = filter_for(&view, 1080, 1920);
+        assert!(filter.starts_with("crop=404:720:"), "{filter}");
+        assert!(filter.ends_with(",scale=1080:1920:flags=bicubic,setsar=1"), "{filter}");
+        assert_eq!(
+            audit_note(true, &[ExportPreset::Vertical], &[view.clone()]),
+            format!("ran for vertical ({})", summary(&[view]))
+        );
     }
 }

@@ -1173,6 +1173,7 @@ body.assistant-resizing { cursor: col-resize; user-select: none; }
 .studio-reframe-panel { display: grid; gap: .4rem; }
 .studio-reframe-help, .studio-reframe-status { margin: 0; font-size: .92rem; }
 .studio-reframe-status { color: #d8f3dc; }
+.studio-reframe-note { margin: 0 0 .5rem; }
 
 
 /* Tube (0.7.0) */

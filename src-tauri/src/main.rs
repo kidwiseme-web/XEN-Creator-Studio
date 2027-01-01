@@ -14,6 +14,7 @@ mod process;
 mod queue_store;
 mod studio;
 mod tube;
+mod external_media;
 mod capabilities;
 mod studio_menu;
 
@@ -1231,6 +1232,11 @@ fn main() {
             asset_library::asset_library_catalog,
             asset_library::asset_library_copy,
             asset_library::asset_library_reveal,
+            external_media::external_media_view,
+            external_media::external_save_key,
+            external_media::external_clear_key,
+            external_media::external_search,
+            studio_actions::external_download,
             legal::legal_status,
             legal::legal_accept,
             legal::legal_acceptance_clear,

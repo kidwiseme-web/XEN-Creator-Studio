@@ -2,7 +2,7 @@
 
 Free desktop video toolkit for downloading, editing, cutting and posting short videos.
 
-Current release: **0.11.0** (Windows ARM64 and Windows x64).
+Current release: **0.12.0** (Windows ARM64 and Windows x64).
 
 ## Download
 
@@ -10,7 +10,7 @@ Get the free Windows builds from the official release page:
 
 <https://github.com/kidwiseme-web/XEN-Creator-Studio/releases/latest>
 
-For Windows 11 ARM64, download `XEN-Creator-Studio-0.11.0-windows-arm64-setup.exe` (NSIS installer) or `XEN-Creator-Studio-0.11.0-windows-arm64.msi`. For standard 64-bit Windows 10 and 11, use `XEN-Creator-Studio-0.11.0-windows-x64-setup.exe` or `XEN-Creator-Studio-0.11.0-windows-x64.msi`. Portable ZIP files are also published for both architectures.
+For Windows 11 ARM64, download `XEN-Creator-Studio-0.12.0-windows-arm64-setup.exe` (NSIS installer) or `XEN-Creator-Studio-0.12.0-windows-arm64.msi`. For standard 64-bit Windows 10 and 11, use `XEN-Creator-Studio-0.12.0-windows-x64-setup.exe` or `XEN-Creator-Studio-0.12.0-windows-x64.msi`. Portable ZIP files are also published for both architectures.
 
 - The app is free to download and use. There is no subscription and no paywall.
 - The installers include FFmpeg, FFprobe, yt-dlp, Deno, license texts and the 330-item bundled asset library. Third-party tools remain under their own licenses in the `licenses` folder.

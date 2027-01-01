@@ -770,7 +770,7 @@ pub(crate) fn prepare_registry_call(
 ) -> Result<(PreviewAction, PreparedAction), String> {
     let spec = crate::studio_actions::registry_spec(action)?;
     let studio = app.state::<crate::studio::Studio>();
-    if crate::studio_actions::is_project_asset_action(action) || action == crate::studio_actions::POST_PUBLISH {
+    if crate::studio_actions::is_project_asset_action(action) || action == crate::studio_actions::POST_PUBLISH || action == crate::studio_actions::EXTERNAL_IMPORT {
         match crate::studio_actions::registry_preview(app, &studio, action, inputs) {
             Ok(preview) => Ok((preview_from_action_preview(preview), PreparedAction::Registry { action_id: action.into(), inputs: inputs.clone() })),
             Err(error) => Ok((registry_warning_preview(action, &spec.title, &error), PreparedAction::Registry { action_id: action.into(), inputs: inputs.clone() })),
@@ -802,7 +802,7 @@ pub(crate) fn execute_registry_call(
     action: &str,
     inputs: &BTreeMap<String, String>,
 ) -> Result<ActionOutcome, String> {
-    if crate::studio_actions::is_project_asset_action(action) || action == crate::studio_actions::POST_PUBLISH {
+    if crate::studio_actions::is_project_asset_action(action) || action == crate::studio_actions::POST_PUBLISH || action == crate::studio_actions::EXTERNAL_IMPORT {
         let studio = ctx.app.state::<crate::studio::Studio>();
         return crate::studio_actions::dispatch_registry_call(&ctx.app, &studio, action, inputs);
     }
@@ -3864,8 +3864,15 @@ fn local_registry_plan(app: &AppHandle, text: &str) -> Option<Plan> {
         (" as watermark", &["asset_send_logo"]),
     ];
     let verbs = ["move ", "add ", "use ", "put ", "send ", "place ", "set ", "save a copy of "];
+    let mentions_provider = |value: &str| {
+        let clean = value.to_lowercase();
+        ["pixabay", "pexels", "giphy", "freesound", "openverse", "wikimedia"].iter().any(|name| clean.contains(name))
+    };
     for (marker, actions) in asset_markers {
         if let Some((pos, query)) = registry_clause_asset(text, &lower, marker, &verbs) {
+            if mentions_provider(&query) {
+                continue;
+            }
             let action = actions[0];
             if !found.iter().any(|(_, existing, _)| existing == action) {
                 let mut inputs = BTreeMap::new();
@@ -3886,6 +3893,9 @@ fn local_registry_plan(app: &AppHandle, text: &str) -> Option<Plan> {
         }
         for marker in markers {
             if let Some((pos, query)) = registry_clause_asset(text, &lower, marker, &verbs) {
+                if mentions_provider(&query) {
+                    continue;
+                }
                 let mut inputs = BTreeMap::new();
                 inputs.insert("assetId".into(), registry_asset_query(app, &studio, &query));
                 add_step(&mut found, pos, action, inputs);
@@ -3926,6 +3936,115 @@ fn local_registry_plan(app: &AppHandle, text: &str) -> Option<Plan> {
                 let mut inputs = BTreeMap::new();
                 inputs.insert("assetId".into(), registry_asset_query(app, &studio, query));
                 add_step(&mut found, pos, "asset_preview", inputs);
+            }
+        }
+    }
+
+    // Outside media: search a provider and bring the result into the Asset Library.
+    if !found.iter().any(|(_, existing, _)| existing == crate::studio_actions::EXTERNAL_IMPORT) {
+        let aliases: [(&str, &str); 7] = [
+            ("pixabay", "pixabay"),
+            ("pexels", "pexels"),
+            ("giphy", "giphy"),
+            ("freesound", "freesound"),
+            ("openverse", "openverse"),
+            ("wikimedia commons", "wikimedia"),
+            ("wikimedia", "wikimedia"),
+        ];
+        let chosen = aliases
+            .iter()
+            .filter_map(|(alias, id)| lower.find(alias).map(|position| (position, *alias, *id)))
+            .min_by_key(|(position, _, _)| *position);
+        if let Some((provider_pos, alias, provider)) = chosen {
+            let after_start = provider_pos + alias.len();
+            let text_after = text.get(after_start..).unwrap_or("");
+            let lower_after = lower.get(after_start..).unwrap_or("");
+            let clean_query = |raw: &str| -> String {
+                let mut value = raw.trim().to_string();
+                for (marker, _) in [(" as an overlay", ""), (" as overlay", ""), (" as a title background", ""), (" as title background", ""), (" as a logo", ""), (" as logo", ""), (" as a background clip", ""), (" as background clip", ""), (" as a clip", ""), (" as clip", ""), (" as sfx", ""), (" as an sfx", ""), (" as music", ""), (" to music", ""), (" to project", ""), (" to the project", ""), (" to studio", ""), (" into the library", ""), (" to the library", ""), (" in the library", "")] {
+                    if let Some(position) = value.to_lowercase().find(marker) {
+                        value = value[..position].trim().to_string();
+                    }
+                }
+                value.split([',', ';', '.', '\n']).next().unwrap_or("").trim().to_string()
+            };
+            let mut query = String::new();
+            if let Some(position) = lower_after.find(" about ") {
+                query = clean_query(text_after.get(position + 7..).unwrap_or(""));
+            } else if let Some(position) = lower_after.find(" for ") {
+                query = clean_query(text_after.get(position + 5..).unwrap_or(""));
+            }
+            if query.is_empty() {
+                let before = text.get(..provider_pos).unwrap_or("").trim();
+                let mut segment = before.rsplit(" and ").next().unwrap_or(before).trim().to_string();
+                if segment.to_lowercase().ends_with(" from") {
+                    segment = segment[..segment.len() - 5].trim().to_string();
+                }
+                let lower_segment = segment.to_lowercase();
+                for verb in ["search for ", "search ", "find ", "add ", "get ", "download ", "bring in ", "bring ", "use ", "grab ", "take ", "pick ", "show "] {
+                    if lower_segment.starts_with(verb) {
+                        segment = segment[verb.len()..].trim().to_string();
+                        break;
+                    }
+                }
+                for article in ["the ", "a ", "an "] {
+                    if segment.to_lowercase().starts_with(article) {
+                        segment = segment[article.len()..].trim().to_string();
+                    }
+                }
+                for media in ["photo", "image", "picture", "video", "clip", "gif", "music track", "music", "track", "song", "audio", "sound effect", "sfx", "sound"] {
+                    let lower_seg = segment.to_lowercase();
+                    if lower_seg.ends_with(&format!(" {media}")) {
+                        segment = segment[..segment.len() - media.len() - 1].trim().to_string();
+                        break;
+                    }
+                }
+                for media in ["music track", "music", "track", "song", "audio", "sound effect", "sfx", "sound", "photo", "image", "picture", "video", "clip", "gif"] {
+                    let lower_seg = segment.to_lowercase();
+                    if lower_seg.starts_with(&format!("{media} ")) {
+                        segment = segment[media.len() + 1..].trim().to_string();
+                        break;
+                    }
+                }
+                query = clean_query(&segment);
+            }
+            if !query.is_empty() && query.chars().count() <= 100 {
+                let role = if lower.contains("as a title background") || lower.contains("as title background") {
+                    "title_background"
+                } else if lower.contains("as an overlay") || lower.contains("as overlay") {
+                    "overlay"
+                } else if lower.contains("as a logo") || lower.contains("as logo") {
+                    "logo"
+                } else if lower.contains("as a background clip") || lower.contains("as background clip") {
+                    "background"
+                } else if lower.contains("as a clip") || lower.contains("as clip") {
+                    "clip"
+                } else if lower.contains("sound effect") || lower.contains(" as sfx") || lower.contains(" as an sfx") {
+                    "sfx"
+                } else if lower.contains("music") || lower.contains("song") || lower.contains(" track") || lower.contains("audio") {
+                    "music"
+                } else {
+                    "none"
+                };
+                let kind = if lower.contains("music") || lower.contains("audio") || lower.contains("song") || lower.contains("track") || lower.contains("sound") || lower.contains("sfx") {
+                    "audio"
+                } else if lower.contains("video") || lower.contains("clip") || lower.contains("footage") {
+                    "video"
+                } else if lower.contains("photo") || lower.contains("picture") || lower.contains("image") || lower.contains("gif") {
+                    "image"
+                } else if provider == "freesound" {
+                    "audio"
+                } else {
+                    "image"
+                };
+                let mut inputs = BTreeMap::new();
+                inputs.insert("provider".into(), provider.to_string());
+                inputs.insert("query".into(), query);
+                inputs.insert("kind".into(), kind.to_string());
+                inputs.insert("role".into(), role.to_string());
+                inputs.insert("page".into(), "1".into());
+                inputs.insert("resultIndex".into(), "1".into());
+                add_step(&mut found, provider_pos, crate::studio_actions::EXTERNAL_IMPORT, inputs);
             }
         }
     }

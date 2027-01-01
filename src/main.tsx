@@ -18,10 +18,12 @@ import { HomePage, type HomeRoute } from "./HomePage";
 import { AdminWorkspace } from "./AdminWorkspace";
 import { AssistantWorkspace } from "./AssistantWorkspace";
 import { Tube, TubeSettings } from "./Tube";
+import { ExternalMediaSettings } from "./ExternalMediaSettings";
 import { AssetLibrary } from "./AssetLibrary";
 import { CommandBar } from "./CommandBar";
 import "./style.css";
 import "./asset-legal.css";
+import "./outside-media.css";
 
 type Workspace = "Home" | "Download" | "Tube" | "Post" | "Projects" | "Studio" | "Media Library" | "Asset Library" | "Assistant" | "Admin" | "Settings" | "Help";
 const baseDestinations: [Workspace, string][] = [
@@ -696,6 +698,7 @@ function App() {
               <label className="settings-checkbox"><input type="checkbox" checked={clipboard} onChange={event => updateClipboard(event.target.checked)} /> Enable clipboard shortcut</label>
             </div>
             <TubeSettings />
+            <ExternalMediaSettings />
             {workspace === "Settings" && <AccountSettings />}
             <WorkerDiagnostics />
             <UpdatesSettings status={updateStatus} onStatus={setUpdateStatus} checkRequest={updateCheckRequest} />

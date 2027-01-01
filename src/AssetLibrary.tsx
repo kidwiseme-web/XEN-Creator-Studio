@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState } from "react";
+import { OutsideMedia } from "./OutsideMedia";
 
 type Category = { id: string; label: string; description: string };
 type Asset = {
@@ -7,6 +8,8 @@ type Asset = {
   mime?: string | null; width?: number | null; height?: number | null; durationMs?: number | null;
   channels?: number | null; bytes: number; sha256: string; tags: string[]; description: string;
   toolTarget?: string | null; license: string; source: string; previewUrl?: string | null;
+  provider?: string; author?: string; licenseUrl?: string; sourceUrl?: string;
+  licenseNote?: string; attribution?: string; external?: boolean; providerId?: string; fetchedAt?: number;
 };
 type Catalog = {
   name: string; version: string; license: { name: string; summary: string };
@@ -74,21 +77,52 @@ export function AssetLibrary({ visible, onOpenTool }: Props) {
   const [pending, setPending] = useState<ActionPreview | null>(null);
   const [previewAsset, setPreviewAsset] = useState<Asset | null>(null);
   const [lastJob, setLastJob] = useState("");
+  const [undoBusy, setUndoBusy] = useState(false);
+
+  async function reloadCatalog() {
+    try {
+      const value = await invoke<Catalog>("asset_library_catalog");
+      setCatalog(value);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
 
   useEffect(() => {
     if (!visible) return;
     let live = true;
     setError("");
-    void invoke<Catalog>("asset_library_catalog").then(value => {
+    invoke<Catalog>("asset_library_catalog").then(value => {
       if (live) setCatalog(value);
     }).catch(reason => {
       if (live) setError(String(reason));
     });
-    void invoke<ProjectState>("project_state_get").then(value => {
+    invoke<ProjectState>("project_state_get").then(value => {
       if (live) setProjectState(value);
     }).catch(() => {});
     return () => { live = false; };
   }, [visible]);
+
+  async function undoLast() {
+    if (!lastJob || undoBusy) return;
+    setUndoBusy(true);
+    setError("");
+    try {
+      await invoke("assistant_undo_job", { jobId: lastJob });
+      setNotice("Last action undone.");
+      setLastJob("");
+      setSaved({});
+      await reloadCatalog();
+      try {
+        const state = await invoke<ProjectState>("project_state_get");
+        setProjectState(state);
+      } catch { /* project state reload is optional */ }
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setUndoBusy(false);
+    }
+  }
 
   const filtered = useMemo(() => {
     if (!catalog) return [];
@@ -172,7 +206,9 @@ export function AssetLibrary({ visible, onOpenTool }: Props) {
     </div>
 
     {error && <p className="message error" role="alert">{error}</p>}
-    {notice && <p className="message notice" role="status">{notice} {lastJob && <span className="muted">Job logged in Assistant ({lastJob.slice(0, 8)}). Undo is available there.</span>}</p>}
+    {notice && <p className="message notice" role="status">{notice} {lastJob && <span className="muted">Job logged in Assistant ({lastJob.slice(0, 8)}). <button type="button" className="secondary" disabled={undoBusy} onClick={() => void undoLast()}>{undoBusy ? "Undoing…" : "Undo last action"}</button></span>}</p>}
+
+    <OutsideMedia onLibraryChanged={reloadCatalog} onDownloaded={(jobId, summary, undoable) => { setNotice(summary); setLastJob(undoable ? jobId : ""); setPending(null); }} />
     {projectState && <div className="panel asset-project-state" role="status">
       <strong>Shared project: {projectState.name}</strong>
       <span>{projectState.clips.length} clip(s) · {projectState.music.length} audio · logo {projectState.logo ? projectState.logo.name : "none"} · {projectState.overlays.length} overlay(s) · {projectState.captions.count} caption(s) · transcript {projectState.transcript.segments} segment(s) · {projectState.outputs.length} output(s)</span>
@@ -243,6 +279,15 @@ export function AssetLibrary({ visible, onOpenTool }: Props) {
                 <span className="asset-badge">{categoryLabel(asset.category)}</span>
               </div>
               <p>{asset.description}</p>
+              {asset.external && <div className="asset-outside-meta">
+                <p><strong>From {asset.provider === "wikimedia" ? "Wikimedia Commons" : asset.provider === "giphy" ? "Giphy" : asset.provider === "pexels" ? "Pexels" : asset.provider === "pixabay" ? "Pixabay" : asset.provider === "freesound" ? "Freesound" : "Openverse"}</strong> · By {asset.author || "Unknown"} · Licence: <strong>{asset.license || "Unknown"}</strong>{asset.license?.toLowerCase() === "unknown" ? " (not free until you check the source page)" : ""}</p>
+                {asset.licenseNote && <p className="muted">{asset.licenseNote}</p>}
+                <p className="asset-outside-links">
+                  {asset.licenseUrl && <button type="button" className="link-button" onClick={() => void invoke("assistant_open_link", { url: asset.licenseUrl }).catch(reason => setError(String(reason)))}>Licence page</button>}
+                  {asset.sourceUrl && <button type="button" className="link-button" onClick={() => void invoke("assistant_open_link", { url: asset.sourceUrl }).catch(reason => setError(String(reason)))}>Source page</button>}
+                </p>
+                {asset.attribution && <p className="muted">{asset.attribution}</p>}
+              </div>}
               <p className="asset-meta">
                 {asset.kind !== "tool" && <>
                   {asset.width && asset.height ? asset.width + " × " + asset.height + " · " : ""}
@@ -263,13 +308,15 @@ export function AssetLibrary({ visible, onOpenTool }: Props) {
                     onClick={() => void startAction(asset, item.id)}>{item.label}</button>)}
                   <button type="button" className="secondary" disabled={busyId !== "" || !asset.previewUrl}
                     onClick={() => void startAction(asset, "asset_save_copy")}>Save a copy</button>
+                  {asset.external && <button type="button" className="secondary" disabled={busyId !== "" || !asset.previewUrl}
+                    onClick={() => void startAction(asset, "asset_show_in_folder")}>Show in folder</button>}
                   {saved[asset.id] && <button type="button" className="secondary" onClick={() => void revealAsset(asset)}>Show in folder</button>}
                 </div>}
               {saved[asset.id] && <p className="asset-saved-path" title={saved[asset.id]}><code>{saved[asset.id]}</code></p>}
             </div>
           </article>)}
         </div>}
-      {catalog.license.name && <p className="muted asset-footnote">License: {catalog.license.name}. {catalog.license.summary} Source: original XEN procedural assets. No third-party media files are bundled.</p>}
+      {catalog.license.name && <p className="muted asset-footnote">Bundled license: {catalog.license.name}. {catalog.license.summary} Bundled assets are original XEN procedural assets. Outside media downloaded from providers keeps its own stored author, licence name, licence URL, source page URL and licence note; if a provider gives no licence, the item says Unknown and is not treated as free.</p>}
     </>}
   </section>;
 }

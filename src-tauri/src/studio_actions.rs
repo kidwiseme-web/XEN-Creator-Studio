@@ -22,6 +22,7 @@ pub(crate) const ASSET_SEND_CLIP: &str = "asset_send_clip";
 pub(crate) const ASSET_SAVE_COPY: &str = "asset_save_copy";
 pub(crate) const ASSET_SHOW_IN_FOLDER: &str = "asset_show_in_folder";
 pub(crate) const POST_PUBLISH: &str = "post_publish";
+pub(crate) const EXTERNAL_IMPORT: &str = "external_import";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,6 +88,17 @@ pub(crate) fn action_catalog() -> Vec<ActionSpec> {
         asset_spec(ASSET_SEND_CLIP, "Add asset as clip", "Append a video asset as a Studio clip.", true, true),
         asset_spec(ASSET_SAVE_COPY, "Save a copy of asset", "Copy an asset or Media Library item to Downloads/XEN Assets and verify its SHA-256.", true, true),
         asset_spec(ASSET_SHOW_IN_FOLDER, "Show in folder", "Reveal a Media Library file in File Explorer.", true, false),
+        ActionSpec {
+            id: EXTERNAL_IMPORT.into(),
+            title: "Bring in outside media".into(),
+            description: "Search Pixabay, Pexels, Giphy, Freesound, Openverse or Wikimedia Commons and download one result into the Asset Library with its author and licence, then optionally use it in Studio.".into(),
+            group: "Assets".into(),
+            inputs: vec![input("provider", "provider"), input("query", "search"), optional_input("kind", "kind"), optional_input("role", "role"), optional_input("page", "page"), optional_input("resultIndex", "number")],
+            outputs: vec!["Asset Library item".into()],
+            tags: vec!["outside".into(), "external".into(), "stock".into(), "media".into(), "search".into(), "download".into(), "pixabay".into(), "pexels".into(), "giphy".into(), "freesound".into(), "openverse".into(), "wikimedia".into(), "commons".into(), "rain".into(), "sunrise".into()],
+            can_preview: true,
+            can_undo: true,
+        },
         ActionSpec {
             id: POST_PUBLISH.into(),
             title: "Publish post".into(),
@@ -531,6 +543,7 @@ fn action_title(action: &str) -> Result<&'static str, String> {
         ASSET_SEND_CLIP => Ok("Add asset as clip"),
         ASSET_SAVE_COPY => Ok("Save a copy of asset"),
         ASSET_SHOW_IN_FOLDER => Ok("Show in folder"),
+        EXTERNAL_IMPORT => Ok("Bring in outside media"),
         POST_PUBLISH => Ok("Publish post"),
         _ => Err(format!("Unknown action \"{action}\".")),
     }
@@ -581,11 +594,22 @@ pub(crate) fn describe_asset_action(asset: &Asset, action: &str, studio: &Studio
             if kind != "video" { return Err("This asset is not a video. Choose a video asset to add as a clip.".into()); }
             (format!("Append {} as a new clip in the Studio project.", asset.title), Vec::new(), "Studio project".into(), true, "Undo removes the clip this action adds.".into())
         }
+        ASSET_SHOW_IN_FOLDER => {
+            if !asset.external {
+                return Err("Show in folder in the library is for outside media downloaded into the Asset Library. Use Save a copy for bundled assets, then Show in folder on the saved copy.".into());
+            }
+            (format!("Show {} in File Explorer in the Asset Library download folder.", asset.title), vec![asset.title.clone()], "Asset Library · external".into(), false, "Showing a file does not change it or the project.".into())
+        }
         ASSET_SAVE_COPY => {
             if kind == "tool" { return Err("This library item is a built-in tool, not a file.".into()); }
             let category = if asset.category.is_empty() { "misc" } else { asset.category.as_str() };
             let file = asset.file.as_deref().and_then(|value| Path::new(value).file_name()).and_then(|value| value.to_str()).unwrap_or("asset");
-            (format!("Copy {} to Downloads/XEN Assets/{}/{} and verify its SHA-256.", asset.title, category, file), vec![format!("Downloads/XEN Assets/{category}/{file}")], format!("Downloads/XEN Assets/{category}"), true, "Undo removes the saved copy this job creates. Other files in the folder stay.".into())
+            let shown = if asset.external {
+                let stem = asset.title.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect::<String>();
+                let ext = Path::new(file).extension().and_then(|value| value.to_str()).unwrap_or("");
+                if ext.is_empty() { format!("{stem}.bin") } else { format!("{stem}.{ext}") }
+            } else { file.to_string() };
+            (format!("Copy {} to Downloads/XEN Assets/{}/{} and verify its SHA-256.", asset.title, category, shown), vec![format!("Downloads/XEN Assets/{category}/{shown}")], format!("Downloads/XEN Assets/{category}"), true, "Undo removes the saved copy this job creates. Other files in the folder stay.".into())
         }
         _ => return Err(format!("Unknown action \"{action}\".")),
     };
@@ -816,6 +840,7 @@ enum UndoOp {
     RemoveClip { id: Uuid },
     RestoreLogo { logo: Option<logo::Logo> },
     RemoveFile { path: String },
+    RemoveExternalAsset { id: String },
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -854,6 +879,13 @@ pub(crate) fn undo_action(app: &AppHandle, token: &str) -> Result<String, String
             UndoOp::RemoveOverlay { id } => { studio.action_remove_overlay(*id)?; removed += 1; }
             UndoOp::RemoveClip { id } => { studio.action_remove_clip(*id)?; removed += 1; }
             UndoOp::RestoreLogo { logo } => { studio.action_restore_logo(logo.clone())?; removed += 1; }
+            UndoOp::RemoveExternalAsset { id } => {
+                if asset_library::remove_external_asset(app, id)? {
+                    removed += 1;
+                } else {
+                    return Err("The downloaded asset is no longer in the Asset Library, so there is nothing to remove.".into());
+                }
+            }
             UndoOp::RemoveFile { path } => {
                 let downloads = app.path().download_dir().map_err(|_| "The Downloads folder is unavailable.")?;
                 let allowed = downloads.join("XEN Assets");
@@ -877,6 +909,14 @@ fn outcome(summary: String, outputs: Vec<String>, undo_token: Option<String>, un
 
 pub(crate) fn dispatch_asset(app: &AppHandle, studio: &Studio, action: &str, asset_id: &str) -> Result<ActionOutcome, String> {
     let asset = asset_library::resolve_asset(app, asset_id)?;
+    if action == ASSET_SHOW_IN_FOLDER {
+        if !asset.external {
+            return Err("Show in folder in the library is for outside media downloaded into the Asset Library. Use Save a copy for bundled assets, then Show in folder on the saved copy.".into());
+        }
+        let path = asset_library::asset_path(app, &asset)?;
+        app.opener().reveal_item_in_dir(dunce::simplified(&path)).map_err(|error| format!("Windows could not show the file. {error}"))?;
+        return Ok(outcome(format!("Showed {} in File Explorer.", asset.title), vec![path.to_string_lossy().to_string()], None, false, "Showing a file does not change it or the project."));
+    }
     if action == ASSET_PREVIEW {
         let url = format!("http://xen-preview.localhost/assets/{}", asset.id);
         return Ok(outcome(format!("Preview ready for {} at {url}", asset.title), Vec::new(), None, false, "Preview only."));
@@ -1192,6 +1232,16 @@ pub(crate) fn command_inputs(
             ("mcp_call", "tool") => (String::new(), "Tool name".into()),
             ("mcp_call", "arguments") => ("{}".into(), "JSON arguments".into()),
             ("publish_facebook", "page") => (String::new(), "Optional Facebook Page name".into()),
+            (EXTERNAL_IMPORT, "provider") => ("openverse".into(), "pixabay, pexels, giphy, freesound, openverse or wikimedia".into()),
+            (EXTERNAL_IMPORT, "query") => (String::new(), "Search words, for example rain or sunrise".into()),
+            (EXTERNAL_IMPORT, "kind") => ("image".into(), "image, audio or video".into()),
+            (EXTERNAL_IMPORT, "role") => ("none".into(), "none, music, sfx, overlay, logo, title_background, background or clip".into()),
+            (EXTERNAL_IMPORT, "page") => ("1".into(), "Result page number".into()),
+            (EXTERNAL_IMPORT, "resultIndex") => ("1".into(), "Result number on the page".into()),
+            (ASSET_SHOW_IN_FOLDER, "assetId") => (
+                crate::asset_library::external_assets(app).ok().and_then(|assets| assets.into_iter().next()).map(|asset| asset.title).unwrap_or_default(),
+                "Downloaded outside media title or id".into(),
+            ),
             _ => (String::new(), String::new()),
         };
         rows.push(RegistryInput { name: item.name.clone(), kind: item.kind.clone(), required: item.required, value, placeholder });
@@ -1236,6 +1286,9 @@ pub(crate) fn registry_preview(
     action: &str,
     inputs: &BTreeMap<String, String>,
 ) -> Result<ActionPreview, String> {
+    if action == EXTERNAL_IMPORT {
+        return crate::external_media::preview_import(app, inputs);
+    }
     if action == POST_PUBLISH {
         return describe_post_publish(
             inputs.get("platform").map(String::as_str).unwrap_or(""),
@@ -1284,12 +1337,131 @@ pub(crate) fn registry_preview(
     Ok(preview)
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExternalDownloadResult {
+    pub job_id: String,
+    pub summary: String,
+    pub path: String,
+    pub created: bool,
+    pub undoable: bool,
+    pub undo_note: String,
+    pub asset: Asset,
+}
+
+pub(crate) fn execute_external_import(app: &AppHandle, studio: &Studio, inputs: &BTreeMap<String, String>) -> Result<ActionOutcome, String> {
+    let (imported, role_action, role_text) = crate::external_media::import_from_inputs(app, inputs)?;
+    let provider_name = crate::external_media::PROVIDERS
+        .iter()
+        .find(|id| **id == imported.result.provider)
+        .map(|id| match *id {
+            "pixabay" => "Pixabay",
+            "pexels" => "Pexels",
+            "giphy" => "Giphy",
+            "freesound" => "Freesound",
+            "openverse" => "Openverse",
+            _ => "Wikimedia Commons",
+        })
+        .unwrap_or("outside provider");
+    let title = imported.asset.title.clone();
+    let mut role_outcome: Option<ActionOutcome> = None;
+    if !role_action.is_empty() {
+        role_outcome = Some(dispatch_asset(app, studio, &role_action, &imported.asset.id)?);
+    }
+    let unknown_license = imported.asset.license.eq_ignore_ascii_case("unknown");
+    let license_line = if unknown_license {
+        format!(" Licence: Unknown. {} did not give a licence, so treat it as unknown, not free.", provider_name)
+    } else {
+        format!(" Licence: {}.", imported.asset.license)
+    };
+    let base_summary = if imported.created {
+        format!("Downloaded {} from {} into the Asset Library. Author: {}.{}", title, provider_name, imported.asset.author, license_line)
+    } else {
+        format!("{} from {} is already in the Asset Library. Author: {}.{}", title, provider_name, imported.asset.author, license_line)
+    };
+    let role_summary = role_outcome.as_ref().map(|role| format!(" {}", role.summary)).unwrap_or_else(|| if role_text.is_empty() { String::new() } else { format!(" {role_text}.") });
+    let summary = format!("{base_summary}{role_summary}");
+    let mut outputs = Vec::new();
+    if imported.created {
+        outputs.push(imported.path.clone());
+    }
+    let mut undo_token: Option<String> = None;
+    let mut undoable = false;
+    let mut undo_note = String::new();
+    if let Some(role) = &role_outcome {
+        undo_token = role.undo_token.clone();
+        undoable = role.undoable;
+        undo_note = role.undo_note.clone();
+        if imported.created {
+            if let Some(token) = &undo_token {
+                let path = undo_dir(app)?.join(format!("{token}.json"));
+                let bytes = fs::read(&path).map_err(|_| "XEN could not update the undo record.")?;
+                let mut record: UndoRecord = serde_json::from_slice(&bytes).map_err(|_| "XEN could not update the undo record.")?;
+                record.ops.insert(0, UndoOp::RemoveExternalAsset { id: imported.asset.id.clone() });
+                record.summary = "Undo removes the downloaded asset from the Asset Library and the Studio change this job made.".into();
+                fs::write(&path, serde_json::to_vec_pretty(&record).map_err(|_| "XEN could not update the undo record.")?).map_err(|_| "XEN could not update the undo record.".to_string())?;
+                undoable = true;
+                undo_note = record.summary;
+            }
+        }
+    } else if imported.created {
+        let note = "Undo removes the downloaded asset from the Asset Library.";
+        undo_token = Some(save_undo(app, vec![UndoOp::RemoveExternalAsset { id: imported.asset.id.clone() }], note)?);
+        undoable = true;
+        undo_note = note.into();
+    } else {
+        undo_note = "Already in the Asset Library; nothing new to undo.".into();
+    }
+    Ok(ActionOutcome { summary, outputs, undo_token, undoable, undo_note })
+}
+
+#[tauri::command]
+pub(crate) fn external_download(app: AppHandle, result: crate::external_media::ExternalResult) -> Result<ExternalDownloadResult, String> {
+    let imported = crate::external_media::download_result(&app, &result)?;
+    let provider_name = result.provider_name.clone();
+    let unknown = imported.asset.license.eq_ignore_ascii_case("unknown");
+    let license_line = if unknown {
+        format!(" Licence: Unknown. {} did not give a licence, so treat it as unknown, not free.", provider_name)
+    } else {
+        format!(" Licence: {}.", imported.asset.license)
+    };
+    let summary = if imported.created {
+        format!("Downloaded {} from {} into the Asset Library. Author: {}.{}", imported.asset.title, provider_name, imported.asset.author, license_line)
+    } else {
+        format!("{} from {} is already in the Asset Library. Author: {}.{}", imported.asset.title, provider_name, imported.asset.author, license_line)
+    };
+    let (undoable, undo_note, undo_token) = if imported.created {
+        let note = "Undo removes the downloaded asset from the Asset Library.";
+        let token = save_undo(&app, vec![UndoOp::RemoveExternalAsset { id: imported.asset.id.clone() }], note)?;
+        (true, note.to_string(), Some(token))
+    } else {
+        (false, "Already in the Asset Library; nothing new to undo.".to_string(), None)
+    };
+    let outputs = if imported.created { vec![imported.path.clone()] } else { Vec::new() };
+    let job_id = assistant::log_action_job(
+        &app,
+        "external_download",
+        "Download to library",
+        vec![provider_name, imported.asset.title.clone(), imported.asset.author.clone(), imported.asset.license.clone()],
+        outputs,
+        "Asset Library · external",
+        &summary,
+        undoable,
+        &undo_note,
+        undo_token,
+    )?;
+    Ok(ExternalDownloadResult { job_id, summary, path: imported.path, created: imported.created, undoable, undo_note, asset: imported.asset })
+}
+
 pub(crate) fn dispatch_registry_call(
     app: &AppHandle,
     studio: &Studio,
     action: &str,
     inputs: &BTreeMap<String, String>,
 ) -> Result<ActionOutcome, String> {
+    if action == EXTERNAL_IMPORT {
+        return execute_external_import(app, studio, inputs);
+    }
     if action == POST_PUBLISH {
         let preview = describe_post_publish(
             inputs.get("platform").map(String::as_str).unwrap_or(""),
@@ -1317,7 +1489,7 @@ pub(crate) fn dispatch_registry_call(
     match resolve_registry_target(app, query)? {
         RegistryTarget::Asset(asset) => {
             if action == ASSET_SHOW_IN_FOLDER {
-                return Err("Show in folder needs a Media Library item. Pick the item by its id or title.".into());
+                return dispatch_asset(app, studio, ASSET_SHOW_IN_FOLDER, &asset.id);
             }
             let resolved = route_asset_action(action, &asset.kind)?;
             dispatch_asset(app, studio, resolved, &asset.id)
@@ -1366,7 +1538,7 @@ mod tests {
     #[test]
     fn registry_lists_asset_and_assistant_actions_with_metadata() {
         let catalog = action_catalog();
-        assert_eq!(catalog.len(), 18);
+        assert_eq!(catalog.len(), 19);
         let mut ids = std::collections::HashSet::new();
         for spec in &catalog {
             assert!(ids.insert(spec.id.clone()), "duplicate action id {}", spec.id);
@@ -1376,7 +1548,7 @@ mod tests {
         }
         for id in [ASSET_PREVIEW, ASSET_ADD_TO_PROJECT, ASSET_SEND_MUSIC, ASSET_SEND_SFX, ASSET_SEND_LOGO,
                    ASSET_SEND_OVERLAY, ASSET_SEND_TITLE_BACKGROUND, ASSET_SEND_BACKGROUND, ASSET_SEND_CLIP, ASSET_SAVE_COPY,
-                   ASSET_SHOW_IN_FOLDER, POST_PUBLISH,
+                   ASSET_SHOW_IN_FOLDER, POST_PUBLISH, EXTERNAL_IMPORT,
                    "download", "create_reels", "open_browser", "open_folder", "mcp_call", "publish_facebook"] {
             assert!(ids.contains(id), "missing registry action {id}");
         }

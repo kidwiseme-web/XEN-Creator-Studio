@@ -53,6 +53,24 @@ pub(crate) struct Asset {
     pub license: String,
     #[serde(default)]
     pub source: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub license_url: String,
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default)]
+    pub license_note: String,
+    #[serde(default)]
+    pub attribution: String,
+    #[serde(default)]
+    pub external: bool,
+    #[serde(default)]
+    pub provider_id: String,
+    #[serde(default)]
+    pub fetched_at: u64,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -201,11 +219,128 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+pub(crate) fn external_root(app: &AppHandle) -> Result<PathBuf, String> {
+    let root = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| "XEN could not find its local app data folder.".to_string())?
+        .join("asset-library-v1")
+        .join("external");
+    Ok(root)
+}
+
+pub(crate) fn external_files_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(external_root(app)?.join("files"))
+}
+
+fn external_index_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(external_root(app)?.join("index.json"))
+}
+
+fn load_external_index(app: &AppHandle) -> Vec<Asset> {
+    let Ok(path) = external_index_path(app) else { return Vec::new() };
+    let Ok(bytes) = fs::read(path) else { return Vec::new() };
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Vec::new();
+    }
+    let mut assets: Vec<Asset> = serde_json::from_slice(&bytes).unwrap_or_default();
+    for asset in &mut assets {
+        asset.external = true;
+        asset.category = "external".into();
+    }
+    assets
+}
+
+fn save_external_index(app: &AppHandle, assets: &[Asset]) -> Result<(), String> {
+    let root = external_root(app)?;
+    fs::create_dir_all(&root).map_err(|_| "The downloaded asset index folder could not be created. Next step: check folder access.".to_string())?;
+    let path = external_index_path(app)?;
+    let bytes = serde_json::to_vec_pretty(assets).map_err(|_| "The downloaded asset index could not be written.".to_string())?;
+    let temp = root.join("index.json.part");
+    fs::write(&temp, &bytes).map_err(|_| "The downloaded asset index could not be written. Next step: check disk space.".to_string())?;
+    if path.exists() {
+        let _ = fs::remove_file(&path);
+    }
+    fs::rename(&temp, &path).map_err(|_| "The downloaded asset index could not be saved. Next step: try again.".to_string())?;
+    Ok(())
+}
+
+pub(crate) fn external_assets(app: &AppHandle) -> Result<Vec<Asset>, String> {
+    Ok(load_external_index(app))
+}
+
+pub(crate) fn find_external_asset(app: &AppHandle, id: &str) -> Result<Option<Asset>, String> {
+    Ok(load_external_index(app).into_iter().find(|asset| asset.id == id))
+}
+
+pub(crate) fn save_external_asset(app: &AppHandle, asset: &Asset) -> Result<(), String> {
+    if !valid_id(&asset.id) || asset.kind == "tool" {
+        return Err("The downloaded asset id is invalid.".into());
+    }
+    let mut assets = load_external_index(app);
+    assets.retain(|item| item.id != asset.id);
+    assets.insert(0, asset.clone());
+    save_external_index(app, &assets)
+}
+
+pub(crate) fn remove_external_asset(app: &AppHandle, id: &str) -> Result<bool, String> {
+    let mut assets = load_external_index(app);
+    let before = assets.len();
+    let mut removed_file = None;
+    assets.retain(|item| {
+        if item.id == id {
+            removed_file = item.file.clone();
+            false
+        } else {
+            true
+        }
+    });
+    if assets.len() == before {
+        return Ok(false);
+    }
+    save_external_index(app, &assets)?;
+    if let Some(file) = removed_file {
+        if let Ok(root) = external_root(app) {
+            if let Some(name) = Path::new(&file).file_name().and_then(|n| n.to_str()) {
+                let path = root.join("files").join(name);
+                if path.is_file() {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
+pub(crate) fn external_asset_path(app: &AppHandle, asset: &Asset) -> Result<PathBuf, String> {
+    let root = dunce::canonicalize(external_files_dir(app)?)
+        .map_err(|_| "The downloaded asset file was moved or removed.".to_string())?;
+    let file = asset.file.as_deref().ok_or("The downloaded asset has no file.")?;
+    let name = Path::new(file)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("The downloaded asset file name is invalid.")?;
+    let path = root.join(name);
+    let canonical = dunce::canonicalize(&path).map_err(|_| "The downloaded asset file was moved or removed.".to_string())?;
+    if !canonical.starts_with(&root) || !canonical.is_file() {
+        return Err("The downloaded asset file is outside the library folder.".into());
+    }
+    Ok(dunce::simplified(&canonical).to_path_buf())
+}
+
+fn asset_preview_url(asset: &Asset) -> Option<String> {
+    if asset.kind == "tool" {
+        None
+    } else {
+        Some(format!("http://xen-preview.localhost/assets/{}", asset.id))
+    }
+}
+
 #[tauri::command]
 pub(crate) fn asset_library_catalog(app: AppHandle) -> Result<Catalog, String> {
     let (root, manifest_path) = library_paths(&app)?;
     let manifest = load_manifest(&manifest_path)?;
-    let assets = manifest
+    let mut assets: Vec<CatalogAsset> = manifest
         .assets
         .into_iter()
         .map(|asset| {
@@ -217,15 +352,49 @@ pub(crate) fn asset_library_catalog(app: AppHandle) -> Result<Catalog, String> {
             CatalogAsset { asset, preview_url }
         })
         .collect();
+    let external = load_external_index(&app);
+    let external_count = external.len() as u32;
+    if external_count > 0 {
+        for asset in &external {
+            if asset_file_for_preview(&app, asset).is_ok() {
+                assets.push(CatalogAsset { asset: asset.clone(), preview_url: asset_preview_url(asset) });
+            }
+        }
+    }
+    let mut categories = manifest.categories;
+    let mut counts = manifest.counts;
+    if external_count > 0 {
+        if !categories.iter().any(|category| category.id == "external") {
+            categories.push(Category {
+                id: "external".into(),
+                label: "Outside Media".into(),
+                description: "Assets downloaded from Pixabay, Pexels, Giphy, Freesound, Openverse and Wikimedia Commons, with stored author and licence details.".into(),
+            });
+        }
+        counts.insert("external".into(), external_count);
+        for asset in &external {
+            if let Some(value) = counts.get_mut(&asset.kind) {
+                *value = value.saturating_add(1);
+            }
+        }
+    }
     Ok(Catalog {
         name: manifest.name,
         version: manifest.version,
         license: manifest.license,
-        categories: manifest.categories,
-        counts: manifest.counts,
-        total: manifest.total,
+        categories,
+        counts,
+        total: manifest.total.saturating_add(external_count),
         assets,
     })
+}
+
+fn asset_file_for_preview(app: &AppHandle, asset: &Asset) -> Result<PathBuf, String> {
+    if asset.external {
+        external_asset_path(app, asset)
+    } else {
+        Err("not external".into())
+    }
 }
 
 fn copy_asset(root: &Path, asset: &Asset, downloads: &Path) -> Result<(PathBuf, u64), String> {
@@ -233,17 +402,46 @@ fn copy_asset(root: &Path, asset: &Asset, downloads: &Path) -> Result<(PathBuf, 
         return Err("This library item is a built-in tool, not a file.".into());
     }
     let source = asset_file(root, asset)?;
+    copy_asset_from(&source, asset, downloads)
+}
+
+fn copy_external_asset(app: &AppHandle, asset: &Asset, downloads: &Path) -> Result<(PathBuf, u64), String> {
+    if asset.kind == "tool" {
+        return Err("This library item is a built-in tool, not a file.".into());
+    }
+    let source = external_asset_path(app, asset)?;
+    copy_asset_from(&source, asset, downloads)
+}
+
+fn copy_asset_from(source: &Path, asset: &Asset, downloads: &Path) -> Result<(PathBuf, u64), String> {
+    let source = source.to_path_buf();
     let digest = sha256_file(&source)?;
     if !digest.eq_ignore_ascii_case(&asset.sha256) {
-        return Err("Asset verification failed. The bundled file does not match the library index.".into());
+        return Err("Asset verification failed. The file does not match the library index.".into());
     }
     let category = if valid_id(&asset.category) { asset.category.as_str() } else { "misc" };
     let folder = downloads.join("XEN Assets").join(category);
     fs::create_dir_all(&folder).map_err(|_| "The XEN Assets folder could not be created.".to_string())?;
     let name = source.file_name().and_then(|n| n.to_str()).ok_or("The asset file name is invalid.")?;
-    let stem = Path::new(name).file_stem().and_then(|n| n.to_str()).unwrap_or("asset");
     let ext = Path::new(name).extension().and_then(|n| n.to_str()).unwrap_or("");
-    let mut destination = folder.join(name);
+    let stem = if asset.external {
+        let mut slug = String::new();
+        for ch in asset.title.chars() {
+            if ch.is_ascii_alphanumeric() {
+                slug.push(ch.to_ascii_lowercase());
+            } else if !slug.ends_with('-') && !slug.is_empty() {
+                slug.push('-');
+            }
+            if slug.len() >= 48 {
+                break;
+            }
+        }
+        let slug = slug.trim_matches('-').to_string();
+        if slug.is_empty() { asset.id.clone() } else { slug }
+    } else {
+        Path::new(name).file_stem().and_then(|n| n.to_str()).unwrap_or("asset").to_string()
+    };
+    let mut destination = folder.join(if ext.is_empty() { stem.clone() } else { format!("{stem}.{ext}") });
     let mut counter = 2;
     while destination.exists() {
         let candidate = if ext.is_empty() { format!("{stem}-{counter}") } else { format!("{stem}-{counter}.{ext}") };
@@ -275,15 +473,19 @@ pub(crate) fn resolve_asset(app: &AppHandle, query: &str) -> Result<Asset, Strin
     if needle.is_empty() {
         return Err("Name an asset from the library.".into());
     }
-    if let Some(asset) = manifest.assets.iter().find(|asset| asset.id.eq_ignore_ascii_case(&needle)) {
+    let mut all = manifest.assets;
+    all.extend(load_external_index(app));
+    if let Some(asset) = all.iter().find(|asset| asset.id.eq_ignore_ascii_case(&needle)) {
         return Ok(asset.clone());
     }
-    if let Some(asset) = manifest.assets.iter().find(|asset| asset.title.to_lowercase() == needle) {
+    if let Some(asset) = all.iter().find(|asset| asset.title.to_lowercase() == needle) {
         return Ok(asset.clone());
     }
-    let mut matches: Vec<&Asset> = manifest.assets.iter().filter(|asset| {
+    let mut matches: Vec<&Asset> = all.iter().filter(|asset| {
         asset.title.to_lowercase().contains(&needle)
             || asset.id.to_lowercase().contains(&needle)
+            || asset.author.to_lowercase().contains(&needle)
+            || asset.provider.to_lowercase() == needle
             || asset.tags.iter().any(|tag| tag.to_lowercase() == needle || tag.to_lowercase().contains(&needle))
     }).collect();
     if matches.is_empty() {
@@ -292,7 +494,7 @@ pub(crate) fn resolve_asset(app: &AppHandle, query: &str) -> Result<Asset, Strin
         for size in (2..=words.len()).rev() {
             for start in 0..=(words.len() - size) {
                 let phrase = words[start..start + size].join(" ");
-                if let Some(asset) = manifest.assets.iter().find(|asset| {
+                if let Some(asset) = all.iter().find(|asset| {
                     asset.title.to_lowercase() == phrase
                         || asset.tags.iter().any(|tag| tag.to_lowercase() == phrase)
                 }) {
@@ -310,14 +512,21 @@ pub(crate) fn resolve_asset(app: &AppHandle, query: &str) -> Result<Asset, Strin
 }
 
 pub(crate) fn asset_path(app: &AppHandle, asset: &Asset) -> Result<PathBuf, String> {
+    if asset.external {
+        return external_asset_path(app, asset);
+    }
     let (root, _) = manifest_for(app)?;
     asset_file(&root, asset)
 }
 
 pub(crate) fn save_copy(app: &AppHandle, asset: &Asset) -> Result<SavedAsset, String> {
-    let (root, _) = manifest_for(app)?;
     let downloads = app.path().download_dir().map_err(|_| "The Downloads folder is unavailable.".to_string())?;
-    let (path, bytes) = copy_asset(&root, asset, &downloads)?;
+    let (path, bytes) = if asset.external {
+        copy_external_asset(app, asset, &downloads)?
+    } else {
+        let (root, _) = manifest_for(app)?;
+        copy_asset(&root, asset, &downloads)?
+    };
     Ok(SavedAsset { id: asset.id.clone(), title: asset.title.clone(), path: path.to_string_lossy().to_string(), bytes, verified: true })
 }
 
@@ -328,13 +537,18 @@ pub(crate) fn asset_library_copy(app: AppHandle, id: String) -> Result<SavedAsse
     }
     let (root, manifest_path) = library_paths(&app)?;
     let manifest = load_manifest(&manifest_path)?;
-    let asset = manifest
-        .assets
+    let mut all = manifest.assets;
+    all.extend(load_external_index(&app));
+    let asset = all
         .into_iter()
         .find(|asset| asset.id == id)
         .ok_or("That asset is not in the library.")?;
     let downloads = app.path().download_dir().map_err(|_| "The Downloads folder is unavailable.".to_string())?;
-    let (path, bytes) = copy_asset(&root, &asset, &downloads)?;
+    let (path, bytes) = if asset.external {
+        copy_external_asset(&app, &asset, &downloads)?
+    } else {
+        copy_asset(&root, &asset, &downloads)?
+    };
     let display = path.to_string_lossy().to_string();
     admin::audit(&app, "asset-library", "Saved asset", &format!("Saved {} to Downloads/XEN Assets", asset.title));
     Ok(SavedAsset { id: asset.id, title: asset.title, path: display, bytes, verified: true })
@@ -393,16 +607,17 @@ pub(crate) fn preview(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Ve
     let Some(id) = request.uri().path().strip_prefix("/assets/").filter(|id| valid_id(id)) else {
         return reply(StatusCode::NOT_FOUND);
     };
-    let Ok((root, manifest_path)) = library_paths(app) else {
-        return reply(StatusCode::NOT_FOUND);
-    };
-    let Ok(manifest) = load_manifest(&manifest_path) else {
-        return reply(StatusCode::NOT_FOUND);
-    };
-    let Some(asset) = manifest.assets.into_iter().find(|asset| asset.id == id && asset.kind != "tool") else {
-        return reply(StatusCode::NOT_FOUND);
-    };
-    let Ok(path) = asset_file(&root, &asset) else {
+    let bundled = library_paths(app).ok().and_then(|(root, manifest_path)| load_manifest(&manifest_path).ok().map(|manifest| (root, manifest)));
+    let found: Option<(Asset, PathBuf)> = bundled
+        .as_ref()
+        .and_then(|(root, manifest)| manifest.assets.iter().find(|asset| asset.id == id && asset.kind != "tool").and_then(|asset| asset_file(root, asset).ok().map(|path| (asset.clone(), path))))
+        .or_else(|| {
+            load_external_index(app)
+                .into_iter()
+                .find(|asset| asset.id == id && asset.kind != "tool")
+                .and_then(|asset| external_asset_path(app, &asset).ok().map(|path| (asset, path)))
+        });
+    let Some((asset, path)) = found else {
         return reply(StatusCode::NOT_FOUND);
     };
     let Ok(mut file) = File::open(&path) else {

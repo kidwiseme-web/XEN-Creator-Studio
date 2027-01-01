@@ -36,7 +36,7 @@ fn preset_label(preset: ExportPreset) -> &'static str {
 }
 
 /// Keep a short file-name-safe part. Spaces become dashes; other symbols are dropped.
-fn label_part(input: &str, fallback: &str) -> String {
+pub(super) fn label_part(input: &str, fallback: &str) -> String {
     let mut clean = String::new();
     for ch in input.trim().chars() {
         if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {

@@ -11,6 +11,7 @@ import { TransitionWorkspace, type Transition, type TransitionEdit } from "./Tra
 import { TranscriptionWorkspace, type Segment as TranscriptSegment, type Transcript, type TranscriptCut, type TranscriptionJob } from "./TranscriptionWorkspace";
 import { ClipFinder } from "./ClipFinder";
 import { HighlightFinder } from "./HighlightFinder";
+import { DEFAULT_STYLED_CAPTIONS, StyledCaptionOverlay, StyledCaptions, captionRange, transcriptBaseMs, useStyledCues, type StyledCaptionConfig } from "./StyledCaptions";
 import { ExportPlatformCheck } from "./ExportPlatformCheck";
 import { checkPlatform, estimateExport, type PlatformId } from "./platformChecks";
 import { CaptionWorkspace, type CaptionEdit, type CaptionTrack, type CaptionStyle } from "./CaptionWorkspace";
@@ -43,7 +44,7 @@ type View = {
   catalogNotice?: string | null;
   packageBytes?: number | null;
 };
-type Job = VoiceJob | TranscriptionJob | "Finding highlights" | "Removing long pauses" | "Exporting highlight clips" | "Importing captions" | "Saving captions" | "Importing video" | "Exporting project package" | "Importing project package" | "Opening project" | "Saving project" | "Exporting MP4" | "Importing image" | "Preparing composition preview" | "Preparing clip preview" | "Importing audio" | "Reading waveform";
+type Job = VoiceJob | TranscriptionJob | "Finding highlights" | "Making transcript" | "Exporting captioned clips" | "Removing long pauses" | "Exporting highlight clips" | "Importing captions" | "Saving captions" | "Importing video" | "Exporting project package" | "Importing project package" | "Opening project" | "Saving project" | "Exporting MP4" | "Importing image" | "Preparing composition preview" | "Preparing clip preview" | "Importing audio" | "Reading waveform";
 type Replacement = "new" | "import" | "open" | "exit" | "import-package" | { recentId: string } | { templateId: TemplateId } | { customId: string };
 
 export type StudioStatus = { name: string; save: string; activity: string };
@@ -77,6 +78,9 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState<{ text: string; id: number } | null>(null);
   const [studioTranscript, setStudioTranscript] = useState<Transcript | null>(null);
+  const [captionConfig, setCaptionConfig] = useState<StyledCaptionConfig>(DEFAULT_STYLED_CAPTIONS);
+  const [captionStart, setCaptionStart] = useState("");
+  const [captionEnd, setCaptionEnd] = useState("");
 
   useEffect(() => {
     setStudioTranscript(null);
@@ -134,6 +138,18 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
     .filter(([, card]) => card && !card.imageUrl).map(([slot]) => slot);
   const hasEditor = view.media !== null && view.trim !== null;
   const durationUs = composition?.segments.at(-1)?.endUs ?? view.media?.durationUs ?? 0;
+  const clipStartMs = view.trim ? Math.round(view.trim.startUs / 1000) : 0;
+  const clipDurationMs = view.trim ? Math.round((view.trim.endUs - view.trim.startUs) / 1000) : Math.round((view.media?.durationUs ?? 0) / 1000);
+  const clipKey = (view.selectedClipId ?? "") + "|" + (view.sourceName ?? "") + "|" + view.projectName;
+  const captionBaseMs = transcriptBaseMs(studioTranscript, clipStartMs);
+  const captionParsedRange = captionRange(captionStart, captionEnd, clipStartMs, clipDurationMs);
+  const captionPreviewRange = "error" in captionParsedRange ? { startMs: clipStartMs, endMs: clipStartMs + clipDurationMs } : captionParsedRange;
+  const { cues: styledCues, error: styledCuesError } = useStyledCues(studioTranscript, captionBaseMs, captionPreviewRange.startMs, captionPreviewRange.endMs, captionConfig.keywords, clipKey);
+
+  useEffect(() => {
+    setCaptionStart("");
+    setCaptionEnd("");
+  }, [clipKey]);
 
   const selectedTimelineStart = view.clips.slice(0, Math.max(0, view.clips.findIndex(clip => clip.id === view.selectedClipId)))
     .reduce((time, clip) => time + clip.trimmedDurationUs, 0);
@@ -1060,7 +1076,7 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
         {phaseDetail && <p className="studio-phase-detail">{phaseDetail}</p>}
         <progress aria-label={phase ?? job} max={100} value={percent} />
       </div>
-      {(job === "Transcribing local media" || job === "Verifying transcription pack" || job === "Finding highlights" || job === "Removing long pauses" || job === "Generating voice" || job === "Verifying voice pack" || job === "Importing video" || job === "Importing audio" || job === "Reading waveform" || job === "Exporting MP4" || job === "Exporting highlight clips" || job === "Exporting project package" || job === "Importing project package" || job === "Importing image" || (job === "Preparing composition preview" || job === "Preparing clip preview")) && <button className="secondary" aria-disabled={cancelling || undefined} onClick={cancel}>Cancel operation</button>}
+      {(job === "Transcribing local media" || job === "Verifying transcription pack" || job === "Finding highlights" || job === "Making transcript" || job === "Exporting captioned clips" || job === "Removing long pauses" || job === "Generating voice" || job === "Verifying voice pack" || job === "Importing video" || job === "Importing audio" || job === "Reading waveform" || job === "Exporting MP4" || job === "Exporting highlight clips" || job === "Exporting project package" || job === "Importing project package" || job === "Importing image" || (job === "Preparing composition preview" || job === "Preparing clip preview")) && <button className="secondary" aria-disabled={cancelling || undefined} onClick={cancel}>Cancel operation</button>}
     </div>}
     <Timeline clips={view.clips} selected={view.selectedClipId} position={timelinePosition} limit={view.clipLimit}
       busy={job !== null} playing={sequencePlaying} canUndo={view.canUndo} canRedo={view.canRedo}
@@ -1079,13 +1095,20 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
       onTranscript={setStudioTranscript} />
     <HighlightFinder busy={job !== null} hasEditor={hasEditor}
       sourceName={view.sourceName}
-      clipStartMs={view.trim ? Math.round(view.trim.startUs / 1000) : 0}
-      durationMs={view.trim ? Math.round((view.trim.endUs - view.trim.startUs) / 1000) : Math.round((view.media?.durationUs ?? 0) / 1000)}
-      clipKey={(view.selectedClipId ?? "") + "|" + (view.sourceName ?? "") + "|" + view.projectName}
+      clipStartMs={clipStartMs}
+      durationMs={clipDurationMs}
+      clipKey={clipKey}
       transcript={studioTranscript}
       onTranscriptReady={setStudioTranscript}
       seek={ready && !compositionMode ? seek : undefined}
       playRange={ready && !compositionMode ? playRange : undefined}
+      run={withJob} announce={announce} reportProgress={setProgress} />
+    <StyledCaptions busy={job !== null} hasEditor={hasEditor}
+      sourceName={view.sourceName} clipStartMs={clipStartMs} durationMs={clipDurationMs} clipKey={clipKey}
+      transcript={studioTranscript} onTranscriptReady={setStudioTranscript}
+      config={captionConfig} onConfigChange={setCaptionConfig}
+      startText={captionStart} endText={captionEnd} onStartChange={setCaptionStart} onEndChange={setCaptionEnd}
+      cues={styledCues} cuesError={styledCuesError}
       run={withJob} announce={announce} reportProgress={setProgress} />
     <ClipFinder busy={job !== null} hasEditor={hasEditor}
       projectName={view.projectName} sourceName={view.sourceName}
@@ -1150,6 +1173,9 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
               {ready && !compositionMode && caption && <p className={"studio-caption-text " + (view.captions?.style ?? "standard")}>{caption.text}</p>}
               {ready && !compositionMode && view.title && view.title.startMs <= captionTime && captionTime < view.title.endMs &&
                 <p className={"studio-overlay-title " + view.title.position}>{view.title.text}</p>}
+              {ready && !compositionMode && studioTranscript && captionBaseMs !== null && styledCues.length > 0 &&
+                <StyledCaptionOverlay config={captionConfig} cues={styledCues} rangeStartMs={captionPreviewRange.startMs} rangeEndMs={captionPreviewRange.endMs}
+                  position={position} playing={playing} getTime={() => video.current?.currentTime ?? position} />}
             </div>
             <div className="studio-transport">
               <button className="secondary" disabled={!ready} onClick={play}>{playing ? "Pause" : "Play"}</button>

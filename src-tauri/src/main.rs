@@ -1264,6 +1264,8 @@ fn main() {
             studio::package::post_check_video,
             studio::clipfinder::studio_clip_export,
             studio::highlights::studio_highlights_find,
+            studio::styledcaptions::studio_styled_caption_cues,
+            studio::styledcaptions::studio_styled_caption_export,
             studio::textedit::studio_transcript_cut,
             studio::textedit::studio_pause_cut,
             studio::library::library_catalog,

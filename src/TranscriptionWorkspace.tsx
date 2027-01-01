@@ -3,7 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { shortTime } from "./ClipFinder";
 
-export type Segment = { startMs: number; endMs: number; text: string };
+export type TranscriptWord = { startMs: number; endMs: number; text: string };
+export type Segment = { startMs: number; endMs: number; text: string; words?: TranscriptWord[] };
 export type TranscriptCut = { startMs: number; endMs: number };
 export type Transcript = {
   source: string;

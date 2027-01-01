@@ -131,6 +131,8 @@ pub(crate) mod package;
 pub(crate) mod clipfinder;
 #[path = "studio_highlights.rs"]
 pub(crate) mod highlights;
+#[path = "studio_styledcaptions.rs"]
+pub(crate) mod styledcaptions;
 #[path = "studio_textedit.rs"]
 pub(crate) mod textedit;
 

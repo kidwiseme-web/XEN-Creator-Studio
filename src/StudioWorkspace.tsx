@@ -1169,16 +1169,16 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
     </div>
     {workflowDialog && hasProject && <div className="panel studio-workflow-dialog" role="dialog" aria-labelledby="save-workflow-title">
       <h2 id="save-workflow-title">Save as workflow</h2>
-      <p className="muted">Saves the whole effect stack as a named preset: trim and splits, reframe, crop, transitions, title, logo, overlay, captions, audio mix, dub settings and export preset. Media is picked again at run time and is never stored in the workflow.</p>
+      <p className="muted">Saves the whole effect stack as a named preset: trim and splits, reframe, crop, transitions, title, logo, overlay, intro and outro cards, captions, audio mix with trim start, dub settings and export preset. It also stores references to the project media: source clip, logo, overlay images, cards, music bed and narration audio. Run on files uses those saved files. If a saved file moves, relink it once.</p>
       <form onSubmit={async event => {
         event.preventDefault();
         if (workflowBusy || !workflowName.trim()) return;
         setWorkflowBusy(true);
         setWorkflowError("");
         try {
-          const result = await invoke<{ workflow: { name: string } }>("workflow_save_project", { name: workflowName, description: workflowDescription });
+          const result = await invoke<{ workflow: { name: string }; savedMedia: string[]; notSaved: string[] }>("workflow_save_project", { name: workflowName, description: workflowDescription });
           setWorkflowDialog(false);
-          announce("Saved workflow \"" + result.workflow.name + "\". Open Workflows to run it on files.");
+          announce("Saved workflow \"" + result.workflow.name + "\". Saved media files: " + result.savedMedia.length + ". Could not be saved: " + result.notSaved.length + ". Open Workflows to see the plain list or run it on files.");
         } catch (reason) {
           setWorkflowError(String(reason));
         } finally {

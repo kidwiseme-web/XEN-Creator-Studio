@@ -12,11 +12,12 @@ type Workflow = {
   overlays: Array<{ opacity: number }>;
   audio: { clips: Array<{ track: string; gain: number; fadeInSamples: number; fadeOutSamples: number }> } | null;
 };
-type WorkflowView = { workflow: Workflow; summary: string[] };
+type WorkflowView = { workflow: Workflow; summary: string[]; savedMedia: string[]; notSaved: string[] };
 type BatchItem = { id: string; name: string; stage: string; state: string; percent: number; timeMs: number; result: string };
-type BatchSlot = { key: string; label: string; accepts: string; required: boolean; pickedName: string | null };
+type BatchSlot = { key: string; label: string; accepts: string; required: boolean; pickedName: string | null; path: string | null; missing: boolean; missingLine: string | null };
 type Batch = {
   workflowId: string | null; workflowName: string; workflowSummary: string[];
+  savedMedia: string[]; notSaved: string[]; sourceMissingLine: string | null;
   status: string; running: boolean; paused: boolean; outputFolder: string | null;
   slots: BatchSlot[]; items: BatchItem[];
   estimate: { averageMs: number | null; remainingMs: number | null; finished: number; note: string };
@@ -167,6 +168,14 @@ export function WorkflowsWorkspace({ visible, onNavigate }: { visible: boolean; 
     } catch (reason) { fail(reason); }
   }
 
+  async function relinkSource() {
+    try {
+      const picked = await open({ multiple: false, title: "Relink saved source clip", filters: videoFilters });
+      if (!picked || Array.isArray(picked)) return;
+      setRun(await invoke<Batch>("workflow_batch_relink_source", { path: picked }));
+    } catch (reason) { fail(reason); }
+  }
+
   async function clearMedia(slot: BatchSlot) {
     try { setRun(await invoke<Batch>("workflow_batch_clear_media", { slot: slot.key })); }
     catch (reason) { fail(reason); }
@@ -264,7 +273,7 @@ export function WorkflowsWorkspace({ visible, onNavigate }: { visible: boolean; 
     } catch (reason) { fail(reason); } finally { setBusy(false); }
   }
 
-  const missingSlots = run ? run.slots.filter(slot => !slot.pickedName).map(slot => slot.label) : [];
+  const missingSlots = run ? run.slots.filter(slot => !slot.pickedName || slot.missing).map(slot => slot.label) : [];
   const canStart = Boolean(run && !run.running && run.items.length > 0 && run.outputFolder && missingSlots.length === 0);
   const activeCount = run ? run.items.filter(item => ["queued", "running", "paused"].includes(item.state)).length : 0;
 
@@ -284,7 +293,10 @@ export function WorkflowsWorkspace({ visible, onNavigate }: { visible: boolean; 
       <div className="panel workflows-run-panel">
         <h2>Saved effects</h2>
         <ul className="workflow-summary">{run.workflowSummary.map(line => <li key={line}>{line}</li>)}</ul>
-        <p className="muted">This workflow stores settings only. Pick the media again below; media is never saved inside a workflow.</p>
+        <p className="muted">This workflow keeps its settings and saved media files. The list below shows what was saved from the Studio project.</p>
+        {run.savedMedia.length > 0 && <div className="workflow-saved-media"><strong>Saved media</strong><ul>{run.savedMedia.map(line => <li key={line}>{line}</li>)}</ul></div>}
+        {run.savedMedia.length === 0 && <p className="muted">No media files were saved in this workflow. This is an older workflow or one saved without attached files; pick the media below once to relink.</p>}
+        {run.notSaved.length > 0 && <div className="workflow-saved-media" role="status"><strong>Could not be saved</strong><ul>{run.notSaved.map(line => <li key={line}>{line}</li>)}</ul></div>}
       </div>
       <div className="panel workflows-run-panel">
         <h2>Clips</h2>
@@ -310,17 +322,19 @@ export function WorkflowsWorkspace({ visible, onNavigate }: { visible: boolean; 
           <div><strong>Output folder</strong><span title={run.outputFolder ?? ""}>{run.outputFolder || "No output folder picked yet."}</span></div>
           <button type="button" className="secondary" disabled={run.running} onClick={() => void chooseOutput()}>Choose output folder</button>
         </div>
+        {run.sourceMissingLine && <div role="alert" className="message error"><p>{run.sourceMissingLine}</p><button type="button" className="secondary" disabled={run.running} onClick={() => void relinkSource()}>Relink source clip</button></div>}
         <p className="muted">Each finished file is written as “workflow name - source name.mp4”. If that name exists, a number is added; nothing is overwritten.</p>
       </div>
       <div className="panel workflows-run-panel">
         <h2>Media for this run</h2>
-        <p className="muted">Required media from the saved stack is picked again here. Nothing is reused from your Studio project.</p>
-        {run.slots.length === 0 && <p className="muted">This workflow has no logo, overlay or audio slots.</p>}
+        <p className="muted">Saved media from your Studio project is filled in here. Pick a file only when you want to change or relink it.</p>
+        {run.slots.length === 0 && <p className="muted">This workflow has no cards, logo, overlay or audio slots.</p>}
         <div className="workflow-slots">
-          {run.slots.map(slot => <div key={slot.key} className="workflow-slot">
-            <div><strong>{slot.label}</strong><span>{slot.pickedName || "Not picked"}</span></div>
+          {run.slots.map(slot => <div key={slot.key} className="workflow-slot" data-testid={"workflow-slot-" + slot.key}>
+            <div><strong>{slot.label}</strong><span title={slot.path ?? ""}>{slot.missing ? "Missing: " + slot.path : slot.pickedName || "Not picked"}</span>
+              {slot.missingLine && <span role="alert">{slot.missingLine}</span>}</div>
             <div className="studio-actions">
-              <button type="button" className="secondary" disabled={run.running} onClick={() => void pickMedia(slot)}>{slot.pickedName ? "Change" : "Pick"}</button>
+              <button type="button" className="secondary" disabled={run.running} onClick={() => void pickMedia(slot)}>{slot.missing ? "Relink" : slot.pickedName ? "Change" : "Pick"}</button>
               {slot.pickedName && <button type="button" className="secondary" disabled={run.running} onClick={() => void clearMedia(slot)}>Clear</button>}
             </div>
           </div>)}
@@ -336,7 +350,7 @@ export function WorkflowsWorkspace({ visible, onNavigate }: { visible: boolean; 
           <span className="workflow-status" data-testid="workflow-status">Status: {run.status} · {clock(run.elapsedMs)} elapsed</span>
         </div>
         {!run.running && run.items.length > 0 && !canStart && <p className="muted" role="status">
-          {missingSlots.length > 0 ? "Pick the required media before starting: " + missingSlots.join(", ") + "." : !run.outputFolder ? "Choose an output folder before starting." : "The batch is ready when the items and media are set."}
+          {missingSlots.length > 0 ? "Pick or relink the required media before starting: " + missingSlots.join(", ") + "." : !run.outputFolder ? "Choose an output folder before starting." : "The batch is ready when the items and media are set."}
         </p>}
         {run.running && run.paused && <p className="message notice" role="status">Paused. The current file is held at its stage and the next file will not start until you choose Resume.</p>}
         <p className="workflow-estimate" data-testid="workflow-estimate" role="status">{run.estimate.note}</p>
@@ -383,7 +397,7 @@ export function WorkflowsWorkspace({ visible, onNavigate }: { visible: boolean; 
         <button type="button" className="primary" onClick={() => onNavigate("Studio")}>Go to Studio</button>
       </div>
       : <div className="workflow-list">
-        {list.map(({ workflow, summary }) => <article key={workflow.id} className="panel workflow-card" data-testid={"workflow-row-" + workflow.id}>
+        {list.map(({ workflow, summary, savedMedia, notSaved }) => <article key={workflow.id} className="panel workflow-card" data-testid={"workflow-row-" + workflow.id}>
           <div className="workflow-card-head">
             <div>
               <h2>{workflow.name}</h2>
@@ -408,6 +422,9 @@ export function WorkflowsWorkspace({ visible, onNavigate }: { visible: boolean; 
           </div>
           <ul className="workflow-summary">{summary.map(line => <li key={line}>{line}</li>)}</ul>
           <p className="workflow-meta">Last used: <strong>{workflow.lastUsed ? new Date(workflow.lastUsed).toLocaleString() : "Never"}</strong> · Clips run: <strong>{workflow.runCount}</strong></p>
+          {savedMedia.length > 0 && <div className="workflow-saved-media"><strong>Saved media</strong><ul>{savedMedia.map(line => <li key={line}>{line}</li>)}</ul></div>}
+          {savedMedia.length === 0 && <p className="muted">No media files saved in this older workflow. Pick them once on the Run on files page.</p>}
+          {notSaved.length > 0 && <div className="workflow-saved-media"><strong>Could not be saved</strong><ul>{notSaved.map(line => <li key={line}>{line}</li>)}</ul></div>}
           {renamingId === workflow.id && <form className="workflow-inline-form" onSubmit={submitRename}>
             <label>Workflow name <input value={renameValue} maxLength={80} autoFocus onChange={event => setRenameValue(event.target.value)} /></label>
             <div className="studio-actions">
@@ -455,7 +472,7 @@ export function WorkflowsWorkspace({ visible, onNavigate }: { visible: boolean; 
               </>}
               {workflow.overlays.length > 0 && <label>Overlay opacity (%) <input type="number" min="0" max="100" value={edit.overlayOpacity} onChange={event => setEdit({ ...edit, overlayOpacity: event.target.value })} /></label>}
             </div>
-            <p className="muted">Media slots stay empty. Changing the trim or split points updates what the workflow cuts from every new clip.</p>
+            <p className="muted">Saved media files stay with the workflow. Changing the trim or split points updates what the workflow cuts from every new clip.</p>
             <div className="studio-actions">
               <button type="submit" className="primary" disabled={busy}>Save workflow</button>
               <button type="button" className="secondary" onClick={() => { setEditingId(null); setEdit(null); }}>Cancel edit</button>

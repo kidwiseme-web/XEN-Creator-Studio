@@ -200,3 +200,27 @@ Done on the installed Windows ARM64 0.19.0 build (exe FileVersion 0.19.0, Home v
 | Translate & dub pass | Find speakers, Translate turns, edit turn + Save turn, Captions only, Dub and captions, Save project | PASS on 0.19.0: panel open; Find speakers, Translate turns, Captions only, Dub and captions and Save project clicked; state stayed 2 speakers, 5 turns, 5 translated, SRT 231 B, VTT 229 B, narration WAV 1,728,044 B / 18 s; Save turn was disabled because turn 1 text was unchanged (same as 0.18), recorded as disabled not dead; piperReady was false in this profile view, so no new speech synthesis is claimed |
 
 No dead button found in Home, Tube, Asset Library, Studio or Workflows. Disabled buttons are state-based: keyed provider search with missing key, Save turn with unchanged text, workflow Start batch before media/output are set, Remove only for queued items when stopped, and Cancel/Pause only while running.
+
+## Part 7 - installed 0.20.0 (saved workflow media, cards, trim, Relink)
+
+Date: January 2, 2027. Installed ARM64 app, `Version 0.20.0`. Evidence: `.toolchain/mission-060/check-hta-020.json`, `final-click-020.json`, `workflow-rows.json`, `result.json`, `result3.json`, `click-relink.json`, `source-relink.json`, `assistant-snap-020.json`. Every button below was clicked on the installed app unless the row says read only.
+
+| Page / area | Control | What was clicked or read | Result |
+| --- | --- | --- | --- |
+| Home | 8 tiles | All 8 tiles clicked, each opened its workspace | PASS; Home version line reads Version 0.20.0 |
+| Global nav | 12 destinations | Home, Download, Tube, Post, Projects, Studio, Workflows, Media Library, Asset Library, Assistant, Settings, Help | PASS; each became active and showed its heading (`final-click-020.json`) |
+| Tube | 7 tabs | YouTube, Pixabay, Pexels, Giphy, Freesound, Openverse, Wikimedia Commons | PASS; Openverse search "rain" returned 20 results in 286 ms; Freesound shows key line and Search Freesound disabled (key missing) |
+| Asset Library | 7 tabs | Library, Openverse, Wikimedia Commons, Pixabay, Pexels, Giphy, Freesound | PASS; Library 337 cards, 307 Add to project; Openverse search 20 results in 211 ms; Freesound key line shown |
+| Studio | Save as workflow | Saved `Stacked saved 020` with cards, trim, logo, overlay, music, narration | PASS; notice "Saved media files: 9. Could not be saved: 0." |
+| Workflows | Save, Edit, Duplicate, Rename, Delete | Duplicate made `Stacked saved 020 copy`; Rename saved `Temp 020 rename`; Edit opened the settings form and Cancel edit closed it; Delete confirmed and removed the temp copy | PASS; original `Stacked saved 020` stayed, card list back to 2 (`workflow-rows.json`) |
+| Workflows | Run on files | Opened `Stacked saved 020` run panel | PASS; 6 slots prefilled (intro-card.png, outro-card.png, logo.png, overlay-banner.png, music-bed.wav, 01-three-speakers-spanish-dub-3.wav), source clip auto-queued, no picking |
+| Workflows | Missing file + Relink | Renamed saved intro-card.png, opened run panel, clicked Relink, picked intro-card-moved.png | PASS; one missing line named the file, Start blocked, Relink cleared it, Start enabled, new path persisted |
+| Workflows | Missing source clip + Relink source clip | Renamed saved 01_three_speakers.mp4, opened run panel, clicked Relink source clip, picked moved-source.mp4 | PASS; line "Saved source clip is missing: ... Relink it or add another clip.", queue item added, line cleared |
+| Workflows | Start batch, Pause, Resume | Started 4-item queue, clicked Pause, waited 2.2 s, clicked Resume | PASS; paused at 10,970 ms / 5 percent with time frozen, resumed and finished 07_rapid and failed 10_too_short |
+| Workflows | Cancel one | Clicked row Cancel on queued 02_four_speakers | PASS; "Cancelled before it started." |
+| Workflows | Cancel rest | Clicked Cancel rest while 03_five_speakers ran | PASS; 03 cancelled, "No file was kept for this clip.", queue finished, only 2 output files |
+| Workflows | Failed-file line | 10_too_short_live.mp4 | PASS; "Failed: Clip is too short: 8.0 s; this workflow needs 18.0 s from the trim range." one space |
+| Asset Library | Workflow output titles | Read new cards after runs | PASS; `Stacked saved 020 - 01_three_speakers` and `Stacked saved 020 - 07_rapid_interjections` show the workflow name once; old 0.19 entries still duplicate it |
+| Assistant | Chat "what tools do I have" | Invoked via `assistant_chat`, read `assistant_snapshot.pending.say` | PASS captured: "Local tools on this PC: 4 of 6 detected in 6732 ms"; Piper and Whisper missing; transcript stayed pending |
+
+No dead button found in Home, Tube, Asset Library, Studio or Workflows on installed 0.20.0. Disabled controls are state-based: Freesound search with missing key, Start batch before media/output are set or while a saved file is missing, Remove/Cancel only for queued items, Save turn with unchanged text, and Cancel/Pause only while running. x64 0.20.0 was not launched live.

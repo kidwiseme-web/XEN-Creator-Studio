@@ -386,3 +386,20 @@ What is still limited (plain reasons):
 Checks on installed ARM64 0.19.0: tsc exit 0; native tests 163 passed, 0 failed, 49 ignored; assistant captured reply in pending.say: "Local tools on this PC: 4 of 6 detected in 4956 ms" (Ollama 0.40.26 running with 4 models, FFmpeg, FFprobe and yt-dlp present; Piper and Whisper not found in PATH or app tools; messages list was empty and the reply stayed in pending.say; evidence .toolchain/mission-058/assistant-check-now.json); live workflow test passed (two done files, one failed row, cancel one/rest, collision "(2)", Asset Library 330 -> 333, frames checked); global click check passed for Home, Tube, Asset Library, Studio and Workflows with no dead button. Full tables: docs/engineering/XEN_CLICK_CHECK_2026.md Part 6; live evidence `.toolchain/mission-058/live-019/`.
 
 Release assets 0.19.0 (unsigned, package.ps1): ARM64 zip 247,705,950 bytes SHA-256 54101302A2F684F8A3CDF9F82D70029CB50AC3E24ED1F97DEA36ACA4B06E41A0; setup 199,557,979 bytes SHA-256 94B380D848975DAD6CE3E83AAF6F5E428B37DD2521EBC73E7C9E8407B4561A96; msi 247,890,300 bytes SHA-256 958C4A2A48063C6A2E3AFC3C0B7CDD8608CA31F782B4FA28C9CB8CFDA95E5133. x64 zip 296,489,814 bytes SHA-256 08840F50ABA2638015980868486EB31C2FE79C0F76547100DB65758A933DC9F0; setup 239,508,249 bytes SHA-256 E32686C0564EB8B15A6A86365AA152B45FC0EDE690A2FC10539EC7CBF4755A79; msi 296,300,924 bytes SHA-256 CBDCF5C31FD907627BBE95FB9701AEDD86B3DA3174B060BEBAEA08C8904E3F67.
+
+## 0.20.0 - workflow media retention and card/trim effects (January 2, 2027)
+
+Closed in 0.20.0 (live on installed ARM64 app, evidence `.toolchain/mission-060/`):
+
+- A saved workflow stores real paths and roles for source clips, logo, overlays, music bed, dub narration, intro card and outro card, plus audio trim start/end, placement, fades, gain, mute, card duration/mode and dub settings. Old version 1 workflows load.
+- Run on files (single and batch) prefills every saved slot and auto-adds the saved source clip. Missing saved slot or source clip shows one plain line naming the file; Relink (or Relink source clip) picks once, persists the path and unblocks Start; the rest of the queue keeps going; there is no silent substitution.
+- Intro and outro cards, audio trim start, overlays, logo, redaction and captions are applied in the exported file. Measured on 01_three_speakers and 07_rapid_interjections: 20.000 s, 600 frames at 30 fps, 1080x1920, H.264 + AAC stereo 48 kHz, intro blue frame at 0.5 s, outro red frame at 19.5 s, overlays/logo/title/redaction/captions visible, non-silent audio with trimmed music end.
+- New Asset Library titles show the workflow name once; too-short failed line has one space.
+
+Still open or limited after 0.20.0:
+
+- Piper and Whisper are still missing (assistant tool check: 4 of 6 found; missing Piper and Whisper). Dub settings and narration slot are saved, but no new speech synthesis is claimed.
+- Freesound API key is still missing in this profile, so Freesound search is disabled with its key line. YouTube key is saved; Pixabay, Pexels, Giphy, Openverse and Wikimedia Commons are ready.
+- x64 0.20.0 installer, msi and zip are built and released; only the ARM64 build was launched live and checked on this tablet.
+- Old 0.19.0 workflows (saved without media paths) still need media picked once before Start. Old Asset Library entries from 0.19.0 keep their duplicated workflow name in the title.
+- Card mode choices are fit/fill/center on still images; cards are not editable video clips. Speaker turns remain voice-change based, not diarization.

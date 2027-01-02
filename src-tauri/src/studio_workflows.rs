@@ -54,6 +54,10 @@ pub(crate) struct CaptionRule {
 pub(crate) struct AudioRule {
     pub track: audio::Track,
     pub at_samples: u64,
+    #[serde(default)]
+    pub start_samples: u64,
+    #[serde(default)]
+    pub end_samples: Option<u64>,
     pub fade_in_samples: u64,
     pub fade_out_samples: u64,
     pub gain: u16,
@@ -81,6 +85,26 @@ pub(crate) struct DubRule {
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MediaRule {
+    pub key: String,
+    pub role: String,
+    pub label: String,
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CardRule {
+    pub role: String,
+    pub name: String,
+    pub path: String,
+    pub duration_ms: u32,
+    pub mode: media::composition::DisplayMode,
+}
+
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Workflow {
     pub schema_version: u32,
     pub id: Uuid,
@@ -103,6 +127,14 @@ pub(crate) struct Workflow {
     pub captions: Option<CaptionRule>,
     pub audio: Option<AudioMixRule>,
     pub dub: Option<DubRule>,
+    #[serde(default)]
+    pub media: Vec<MediaRule>,
+    #[serde(default)]
+    pub intro_card: Option<CardRule>,
+    #[serde(default)]
+    pub outro_card: Option<CardRule>,
+    #[serde(default)]
+    pub not_saved: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -110,6 +142,8 @@ pub(crate) struct Workflow {
 pub(crate) struct WorkflowView {
     workflow: Workflow,
     summary: Vec<String>,
+    saved_media: Vec<String>,
+    not_saved: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -234,9 +268,16 @@ fn summary_for(wf: &Workflow) -> Vec<String> {
             out.push("Effects audio track".into());
         }
     }
-    if let Some(dub) = &wf.dub {
-        out.push(format!("Dub: {} (settings saved; audio picked at run time)", dub.target_language));
+    if let Some(card) = &wf.intro_card {
+        out.push(format!("Intro card ({} ms, {})", card.duration_ms, match card.mode { media::composition::DisplayMode::Fit => "fit", media::composition::DisplayMode::Fill => "fill", media::composition::DisplayMode::Center => "center" }));
     }
+    if let Some(card) = &wf.outro_card {
+        out.push(format!("Outro card ({} ms, {})", card.duration_ms, match card.mode { media::composition::DisplayMode::Fit => "fit", media::composition::DisplayMode::Fill => "fill", media::composition::DisplayMode::Center => "center" }));
+    }
+    if let Some(dub) = &wf.dub {
+        out.push(format!("Dub: {} (settings and narration slot saved)", dub.target_language));
+    }
+    out.push(format!("Saved media files: {}", wf.media.len()));
     out.push(format!("Export: {}", preset_label(wf.export_preset)));
     out
 }
@@ -334,6 +375,16 @@ fn validate(wf: &Workflow) -> Result<(), String> {
     if wf.redactions.len() > redact::MAX_REGIONS || wf.redactions.iter().any(|r| !r.valid()) || wf.crop.as_ref().is_some_and(|c| !c.valid()) {
         return Err("The workflow watermark removal settings are invalid.".into());
     }
+    for card in [&wf.intro_card, &wf.outro_card].into_iter().flatten() {
+        if card.path.trim().is_empty() || !media::composition::Card::valid_duration(card.duration_ms) {
+            return Err("A workflow intro or outro card is invalid.".into());
+        }
+    }
+    for item in &wf.media {
+        if item.key.trim().is_empty() || item.path.trim().is_empty() || item.role.trim().is_empty() {
+            return Err("A saved workflow media reference is invalid.".into());
+        }
+    }
     if let Some(audio_rule) = &wf.audio {
         let program = duration * (audio::RATE / 1000);
         if audio_rule.clips.len() > 12
@@ -348,6 +399,9 @@ fn validate(wf: &Workflow) -> Result<(), String> {
             if length == 0 || clip.gain > 100 || clip.fade_in_samples.checked_add(clip.fade_out_samples).is_none_or(|f| f > length) {
                 return Err("Workflow audio fades must fit inside the trimmed clip.".into());
             }
+            if clip.start_samples >= audio::RATE * 3600 || clip.end_samples.is_some_and(|end| end <= clip.start_samples) {
+                return Err("Workflow audio trim start must be before its trim end.".into());
+            }
         }
     }
     if let Some(dub) = &wf.dub {
@@ -358,7 +412,7 @@ fn validate(wf: &Workflow) -> Result<(), String> {
     Ok(())
 }
 
-fn capture(name: String, description: String, project: &Project) -> Result<Workflow, String> {
+fn capture(name: String, description: String, project: &Project, session: &Session) -> Result<Workflow, String> {
     if project.clips.is_empty() {
         return Err("Open a Studio project with at least one clip before saving a workflow.".into());
     }
@@ -387,12 +441,56 @@ fn capture(name: String, description: String, project: &Project) -> Result<Workf
         clips: mix.clips.iter().map(|clip| AudioRule {
             track: clip.placement.track,
             at_samples: clip.placement.at,
+            start_samples: clip.placement.start,
+            end_samples: Some(clip.placement.end),
             fade_in_samples: clip.placement.fade_in,
             fade_out_samples: clip.placement.fade_out,
             gain: clip.placement.gain,
             mute: clip.placement.mute,
         }).collect(),
     });
+    let mut media: Vec<MediaRule> = Vec::new();
+    let mut not_saved: Vec<String> = Vec::new();
+    for (index, clip) in project.clips.iter().enumerate() {
+        let label = format!("Source clip {}", index + 1);
+        if let Some(asset) = session.asset_for(clip) {
+            media.push(MediaRule { key: format!("source:{index}"), role: "source".into(), label, path: asset.path.to_string_lossy().into_owned(), name: clip.source_name.clone() });
+        } else { not_saved.push(format!("{label} ({}) — original file is not attached. Open the clip in Studio or relink it in Workflows.", clip.source_name)); }
+    }
+    if let Some(logo) = project.logo.as_ref() {
+        if let Some(image) = session.logo_sources.iter().find(|image| image.identity == logo.identity) {
+            media.push(MediaRule { key: "logo".into(), role: "logo".into(), label: "Logo image".into(), path: image.path.to_string_lossy().into_owned(), name: image.path.file_name().and_then(|n| n.to_str()).unwrap_or("logo").to_string() });
+        } else { not_saved.push("Logo image — original file is not attached to this project.".into()); }
+    }
+    for (slot, overlay) in project.overlays.iter().enumerate() {
+        if !overlay.enabled { continue; }
+        let label = format!("Overlay image {} ({})", slot + 1, position_label(overlay.position));
+        if let Some(image) = session.overlay_sources.iter().find(|image| image.identity == overlay.identity) {
+            media.push(MediaRule { key: format!("overlay:{slot}"), role: "overlay".into(), label, path: image.path.to_string_lossy().into_owned(), name: overlay.name.clone() });
+        } else { not_saved.push(format!("{label} ({}) — original file is not attached to this project.", overlay.name)); }
+    }
+    if let Some(mix) = project.audio.as_ref() {
+        let mut music = 0usize; let mut effects = 0usize;
+        for (index, clip) in mix.clips.iter().enumerate() {
+            let label = match clip.placement.track {
+                audio::Track::Music => { music += 1; if music == 1 { "Music bed".to_string() } else { format!("Music audio {music}") } }
+                audio::Track::Narration => "Narration / dub audio".to_string(),
+                audio::Track::Effects => { effects += 1; if effects == 1 { "Effects audio".to_string() } else { format!("Effects audio {effects}") } }
+            };
+            if let Some(asset) = session.audio_assets.iter().find(|asset| asset.source == clip.source) {
+                media.push(MediaRule { key: format!("audio:{index}"), role: "audio".into(), label, path: asset.path.to_string_lossy().into_owned(), name: clip.source.name.clone() });
+            } else { not_saved.push(format!("{label} ({}) — original file is not attached to this project.", clip.source.name)); }
+        }
+    }
+    let mut card_rules: [Option<CardRule>; 2] = [None, None];
+    for (index, role, label, card) in [(0, "intro", "Intro card image", project.intro.as_ref()), (1, "outro", "Outro card image", project.outro.as_ref())] {
+        let Some(card) = card else { continue };
+        if let Some(image) = session.images[index].as_ref().filter(|image| image.identity == card.identity) {
+            media.push(MediaRule { key: format!("card:{role}"), role: role.into(), label: label.into(), path: image.path.to_string_lossy().into_owned(), name: card.name.clone() });
+            card_rules[index] = Some(CardRule { role: role.into(), name: card.name.clone(), path: image.path.to_string_lossy().into_owned(), duration_ms: card.duration_ms, mode: card.mode });
+        } else { not_saved.push(format!("{label} ({}) — original file is not attached to this project.", card.name)); }
+    }
+    let [intro_card, outro_card] = card_rules;
     let captions = captions::workflow_snapshot(project).map(|(style, cues)| CaptionRule {
         style,
         cues: cues.into_iter().map(|(start_ms, end_ms, text)| CueRule { start_ms, end_ms, text }).collect(),
@@ -434,6 +532,7 @@ fn capture(name: String, description: String, project: &Project) -> Result<Workf
             translator_model: dub.translator_model.clone(),
             captions_include_labels: dub.captions_include_labels,
         }),
+        media, intro_card, outro_card, not_saved,
     };
     validate(&workflow)?;
     Ok(workflow)
@@ -503,8 +602,16 @@ fn catalog(studio: &Studio) -> Result<Vec<Workflow>, String> {
     Ok(workflows)
 }
 
+fn saved_media_lines(wf: &Workflow) -> Vec<String> {
+    wf.media.iter().map(|item| {
+        let kind = match item.role.as_str() { "source" => "Source clip", "logo" => "Logo", "overlay" => "Overlay image", "audio" => "Audio", "intro" => "Intro card image", "outro" => "Outro card image", other => other };
+        let now = if Path::new(&item.path).is_file() { "" } else { " (missing now)" };
+        format!("{kind} — {} — {}{now}", item.label, item.path)
+    }).collect()
+}
+
 fn view(workflow: &Workflow) -> WorkflowView {
-    WorkflowView { summary: summary_for(workflow), workflow: workflow.clone() }
+    WorkflowView { summary: summary_for(workflow), saved_media: saved_media_lines(workflow), not_saved: workflow.not_saved.clone(), workflow: workflow.clone() }
 }
 
 fn unique_name(studio: &Studio, base: &str) -> Result<String, String> {
@@ -532,11 +639,11 @@ pub(crate) fn workflow_save_project(
     description: String,
     studio: State<'_, Studio>,
 ) -> Result<WorkflowView, String> {
-    let project = {
+    let mut workflow = {
         let session = studio.session()?;
-        session.project.clone().ok_or("Open a Studio project before saving a workflow.")?
+        let project = session.project.as_ref().ok_or("Open a Studio project before saving a workflow.")?;
+        capture(name, description, project, &session)?
     };
-    let mut workflow = capture(name, description, &project)?;
     workflow.name = unique_name(&studio, &workflow.name)?;
     store(&studio, &workflow)?;
     Ok(view(&workflow))
@@ -715,6 +822,7 @@ struct BatchState {
     running: bool,
     paused: bool,
     output: Option<PathBuf>,
+    saved_source: Option<PathBuf>,
     media: BTreeMap<String, PathBuf>,
     items: Vec<QueueItem>,
     started_at: Option<Instant>,
@@ -729,6 +837,7 @@ impl Default for BatchState {
             running: false,
             paused: false,
             output: None,
+            saved_source: None,
             media: BTreeMap::new(),
             items: Vec::new(),
             started_at: None,
@@ -757,6 +866,9 @@ pub(crate) struct MediaSlotView {
     accepts: &'static str,
     required: bool,
     picked_name: Option<String>,
+    path: Option<String>,
+    missing: bool,
+    missing_line: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -786,6 +898,9 @@ pub(crate) struct BatchView {
     workflow_id: Option<Uuid>,
     workflow_name: String,
     workflow_summary: Vec<String>,
+    saved_media: Vec<String>,
+    not_saved: Vec<String>,
+    source_missing_line: Option<String>,
     status: String,
     running: bool,
     paused: bool,
@@ -804,6 +919,12 @@ struct SlotSpec {
 
 fn slot_specs(wf: &Workflow) -> Vec<SlotSpec> {
     let mut slots = Vec::new();
+    if wf.intro_card.is_some() {
+        slots.push(SlotSpec { key: "card:intro".into(), label: "Intro card image".into(), accepts: "image" });
+    }
+    if wf.outro_card.is_some() {
+        slots.push(SlotSpec { key: "card:outro".into(), label: "Outro card image".into(), accepts: "image" });
+    }
     if wf.logo.is_some() {
         slots.push(SlotSpec { key: "logo".into(), label: "Logo image".into(), accepts: "image" });
     }
@@ -865,9 +986,17 @@ fn view_state(state: &BatchState) -> BatchView {
         state.finish_elapsed_ms
     };
     let workflow = state.workflow.as_ref();
+    let saved_media = workflow.map(saved_media_lines).unwrap_or_default();
+    let not_saved = workflow.map(|wf| wf.not_saved.clone()).unwrap_or_default();
+    let source_missing_line = state.saved_source.as_ref().filter(|path| !path.is_file())
+        .map(|path| format!("Saved source clip is missing: {}. Relink it or add another clip.", path.display()));
     let slots = workflow.map(|wf| slot_specs(wf).into_iter().map(|spec| {
-        let picked_name = state.media.get(&spec.key).and_then(|p| p.file_name()).and_then(|n| n.to_str()).map(|s| s.to_string());
-        MediaSlotView { key: spec.key, label: spec.label, accepts: spec.accepts, required: true, picked_name }
+        let path = state.media.get(&spec.key);
+        let path_string = path.map(|p| p.to_string_lossy().into_owned());
+        let picked_name = path.and_then(|p| p.file_name()).and_then(|n| n.to_str()).map(|s| s.to_string());
+        let missing = path.is_some_and(|p| !p.is_file());
+        let missing_line = if missing { path_string.as_ref().map(|p| format!("Saved file is missing: {p}. Relink it once.")) } else { None };
+        MediaSlotView { key: spec.key, label: spec.label, accepts: spec.accepts, required: true, picked_name, path: path_string, missing, missing_line }
     }).collect()).unwrap_or_default();
     let status = if state.running {
         if state.paused { "paused".into() } else { "running".into() }
@@ -897,6 +1026,9 @@ fn view_state(state: &BatchState) -> BatchView {
         workflow_id: workflow.map(|w| w.id),
         workflow_name: workflow.map(|w| w.name.clone()).unwrap_or_default(),
         workflow_summary: workflow.map(summary_for).unwrap_or_default(),
+        saved_media,
+        not_saved,
+        source_missing_line,
         status,
         running: state.running,
         paused: state.paused,
@@ -966,12 +1098,23 @@ pub(crate) fn workflow_batch_open(
     if state.running {
         return Err("Finish or cancel the current batch before starting another.".into());
     }
-    state.workflow = Some(workflow);
+    state.workflow = Some(workflow.clone());
     state.status = "idle".into();
     state.paused = false;
     state.output = None;
     state.media.clear();
+    state.saved_source = workflow.media.iter().find(|item| item.role == "source").map(|item| PathBuf::from(&item.path));
+    for item in &workflow.media {
+        if item.role != "source" {
+            state.media.insert(item.key.clone(), PathBuf::from(&item.path));
+        }
+    }
     state.items.clear();
+    if let Some(source) = state.saved_source.clone() {
+        if source.is_file() {
+            let _ = add_paths(&mut state, &[source]);
+        }
+    }
     state.started_at = None;
     state.finish_elapsed_ms = 0;
     Ok(view_state(&state))
@@ -1043,6 +1186,7 @@ pub(crate) fn workflow_batch_add_assets(
 pub(crate) fn workflow_batch_pick_media(
     slot: String,
     path: String,
+    studio: State<'_, Studio>,
     batch: State<'_, WorkflowBatch>,
 ) -> Result<BatchView, String> {
     let mut state = batch.state.lock().map_err(|_| "Workflow batch state is unavailable.")?;
@@ -1063,7 +1207,52 @@ pub(crate) fn workflow_batch_pick_media(
     if spec.accepts == "audio" && !audio::EXTENSIONS.iter().any(|ext| name.to_ascii_lowercase().ends_with(&format!(".{ext}"))) {
         return Err("Choose WAV, MP3, FLAC, AAC, M4A, OGG or Opus audio for this slot.".into());
     }
+    let path_string = path.to_string_lossy().into_owned();
+    let mut updated = state.workflow.as_ref().ok_or("Choose a workflow to run first.")?.clone();
+    if let Some(entry) = updated.media.iter_mut().find(|item| item.key == slot) {
+        entry.path = path_string.clone();
+        entry.name = name.to_string();
+    } else {
+        updated.media.push(MediaRule { key: slot.clone(), role: if spec.accepts == "image" { "overlay".into() } else { "audio".into() }, label: spec.label.clone(), path: path_string, name: name.to_string() });
+    }
+    updated.updated_at = now_ms();
+    store(&studio, &updated)?;
+    state.workflow = Some(updated);
     state.media.insert(slot, path);
+    Ok(view_state(&state))
+}
+
+#[tauri::command]
+pub(crate) fn workflow_batch_relink_source(
+    path: String,
+    studio: State<'_, Studio>,
+    batch: State<'_, WorkflowBatch>,
+) -> Result<BatchView, String> {
+    let path = PathBuf::from(path);
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+    if !path.is_file() {
+        return Err("Choose an existing local video file.".into());
+    }
+    if !is_video_name(&name) {
+        return Err(format!("\"{name}\" is not a supported video file."));
+    }
+    let mut state = batch.state.lock().map_err(|_| "Workflow batch state is unavailable.")?;
+    if state.running {
+        return Err("Wait for the current batch to finish before relinking.".into());
+    }
+    let mut updated = state.workflow.clone().ok_or("Choose a workflow to run first.")?;
+    state.saved_source = Some(path.clone());
+    add_paths(&mut state, &[path.clone()])?;
+    let path_string = path.to_string_lossy().into_owned();
+    if let Some(entry) = updated.media.iter_mut().find(|item| item.role == "source") {
+        entry.path = path_string;
+        entry.name = name;
+    } else {
+        updated.media.push(MediaRule { key: "source:0".into(), role: "source".into(), label: "Source clip 1".into(), path: path_string, name });
+    }
+    updated.updated_at = now_ms();
+    store(&studio, &updated)?;
+    state.workflow = Some(updated);
     Ok(view_state(&state))
 }
 
@@ -1203,12 +1392,13 @@ pub(crate) fn workflow_batch_start(
     if !output.is_dir() {
         return Err("The output folder is no longer available. Choose it again.".into());
     }
-    let missing: Vec<String> = slot_specs(&workflow).into_iter()
-        .filter(|spec| !state.media.get(&spec.key).is_some_and(|path| path.is_file()))
-        .map(|spec| spec.label)
-        .collect();
+    let missing: Vec<String> = slot_specs(&workflow).into_iter().filter_map(|spec| match state.media.get(&spec.key) {
+        None => Some(format!("{} is not set", spec.label)),
+        Some(path) if !path.is_file() => Some(format!("Saved file is missing: {} ({}). Relink it once before starting.", spec.label, path.display())),
+        _ => None,
+    }).collect();
     if !missing.is_empty() {
-        return Err(format!("Pick the required media before starting: {}.", missing.join(", ")));
+        return Err(format!("Cannot start: {}.", missing.join("; ")));
     }
     let now = now_ms();
     let mut updated = workflow.clone();
@@ -1395,7 +1585,8 @@ fn run_batch(
 }
 
 fn clean_error(error: &str, name: &str) -> String {
-    let text = error.trim().replace(name, "").trim().to_string();
+    let text = error.trim().replace(name, " ");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ").replace(" :", ":");
     if text.is_empty() {
         "The clip could not be processed.".into()
     } else {
@@ -1446,8 +1637,7 @@ fn run_one(
     let need_us = (wf.trim.end_ms as i64) * 1000;
     if asset.media.duration_us < need_us {
         return Err(format!(
-            "Clip is too short: {} has {:.1} s; this workflow needs {:.1} s from the trim range.",
-            asset.media.filename,
+            "Clip is too short: {:.1} s; this workflow needs {:.1} s from the trim range.",
             asset.media.duration_us as f64 / 1_000_000.0,
             wf.trim.end_ms as f64 / 1000.0
         ));
@@ -1484,11 +1674,24 @@ fn run_one(
             })
         } else { None }
     }).collect();
+    let mut cards = media::composition::Composition::default();
+    let mut intro_card = None;
+    let mut outro_card = None;
+    for role in ["intro", "outro"] {
+        let rule = if role == "intro" { wf.intro_card.as_ref() } else { wf.outro_card.as_ref() };
+        let Some(rule) = rule else { continue };
+        check_control(state, id, cancel)?;
+        let image_path = slot_path(state, &format!("card:{role}"))?;
+        let image = Arc::new(media::composition::load_image(&image_path, None, cache, cancel)?);
+        let card = media::composition::Card { name: rule.name.clone(), identity: image.identity.clone(), duration_ms: rule.duration_ms, mode: rule.mode };
+        if role == "intro" { intro_card = Some(card.clone()); cards.intro = Some((image, card)); }
+        else { outro_card = Some(card.clone()); cards.outro = Some((image, card)); }
+    }
     let mut project = Project {
         schema_version: 6,
         clips,
-        intro: None,
-        outro: None,
+        intro: intro_card,
+        outro: outro_card,
         export_preset: wf.export_preset,
         audio: None,
         captions: None,
@@ -1511,10 +1714,16 @@ fn run_one(
             check_control(state, id, cancel)?;
             let audio_path = slot_path(state, &format!("audio:{index}"))?;
             let inspected = Arc::new(audio::inspect(&audio_path, cancel)?);
+            let source_duration = inspected.source.duration;
+            let start = clip_rule.start_samples.min(source_duration.saturating_sub(1));
+            let end = clip_rule.end_samples.unwrap_or(source_duration).min(source_duration);
+            if end <= start {
+                return Err(format!("Saved audio for slot {} has an empty trim range.", index + 1));
+            }
             let at = clip_rule.at_samples.min(program.saturating_sub(1));
-            let length = inspected.source.duration.min(program.saturating_sub(at));
+            let length = (end - start).min(program.saturating_sub(at));
             if length == 0 {
-                return Err(format!("The audio picked for slot {} is empty.", index + 1));
+                return Err(format!("Saved audio for slot {} is empty.", index + 1));
             }
             if clip_rule.fade_in_samples.checked_add(clip_rule.fade_out_samples).is_none_or(|f| f > length) {
                 return Err(format!(
@@ -1531,8 +1740,8 @@ fn run_one(
                 placement: audio::Placement {
                     track: clip_rule.track,
                     at,
-                    start: 0,
-                    end: length,
+                    start,
+                    end: start + length,
                     fade_in: clip_rule.fade_in_samples,
                     fade_out: clip_rule.fade_out_samples,
                     gain: clip_rule.gain,
@@ -1634,7 +1843,7 @@ fn run_one(
     let fades = transitions::plan(&project)?;
     let sequence = media::sequence_export::Sequence {
         clips: trims.iter().map(|trim| (Arc::clone(&asset), *trim)).collect(),
-        cards: media::composition::Composition::default(),
+        cards,
         mix: render_mix,
         captions: captions_ass,
         preset: wf.export_preset,
@@ -1662,7 +1871,7 @@ fn run_one(
     let duration_ms = (done.media.duration_us as f64 / 1000.0).round() as u64;
     let seconds = done.media.duration_us as f64 / 1_000_000.0;
     let file_name = destination.file_name().and_then(|n| n.to_str()).unwrap_or("output.mp4").to_string();
-    let title = format!("{} - {}", wf.name, destination.file_stem().and_then(|s| s.to_str()).unwrap_or("output"));
+    let title = destination.file_stem().and_then(|s| s.to_str()).unwrap_or("output").to_string();
     let mut line = format!(
         "Saved: {file_name} · {:.2} MB ({bytes} bytes) · {seconds:.3} s · {width}×{height}",
         bytes as f64 / (1024.0 * 1024.0)

@@ -1333,6 +1333,7 @@ fn main() {
             studio::workflows::workflow_batch_add_folder,
             studio::workflows::workflow_batch_add_assets,
             studio::workflows::workflow_batch_pick_media,
+            studio::workflows::workflow_batch_relink_source,
             studio::workflows::workflow_batch_clear_media,
             studio::workflows::workflow_batch_set_output,
             studio::workflows::workflow_batch_remove_item,

@@ -112,6 +112,8 @@ pub(crate) mod portability;
 pub(crate) mod templates;
 #[path = "studio_custom_templates.rs"]
 pub(crate) mod custom_templates;
+#[path = "studio_workflows.rs"]
+pub(crate) mod workflows;
 pub(crate) use sequence::{Overlay, OverlayPosition, OverlayRole};
 use sequence::{read_project, validate_project, Clip, Project, MAX_CLIPS};
 #[path = "studio_audio.rs"]
@@ -617,6 +619,7 @@ pub(crate) struct Studio {
     history: history::History,
     portable_root: PathBuf,
     custom_templates: PathBuf,
+    workflows: PathBuf,
     #[cfg(all(
         feature = "studio-appcontainer",
         any(debug_assertions, feature = "installed")
@@ -671,6 +674,7 @@ impl Studio {
             history: history::History::new(root),
             portable_root: root.join("studio-package-imports-v1"),
             custom_templates: root.join("studio-custom-templates-v1"),
+            workflows: root.join("studio-workflows-v1"),
             #[cfg(all(
                 feature = "studio-appcontainer",
                 any(debug_assertions, feature = "installed")

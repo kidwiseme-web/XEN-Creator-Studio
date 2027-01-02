@@ -134,6 +134,11 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
   } | null>(null);
   const [sharedName, setSharedName] = useState("");
   const [sharedBusy, setSharedBusy] = useState(false);
+  const [workflowDialog, setWorkflowDialog] = useState(false);
+  const [workflowName, setWorkflowName] = useState("");
+  const [workflowDescription, setWorkflowDescription] = useState("");
+  const [workflowBusy, setWorkflowBusy] = useState(false);
+  const [workflowError, setWorkflowError] = useState("");
   const sharedViewKey = [
     view.projectName, view.sourceName,
     view.clips.map(clip => clip.id + ":" + clip.name + ":" + clip.endUs).join(","),
@@ -1148,6 +1153,12 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
         {hasProject && <>
           <button className="secondary" aria-disabled={job !== null || undefined} onClick={() => void save()}>Save project</button>
           <button className="secondary" aria-disabled={job !== null || undefined} onClick={() => void save(true)}>Save As</button>
+          <button type="button" className="secondary" data-testid="studio-save-workflow" disabled={job !== null} onClick={() => {
+            setWorkflowName((view.projectName && view.projectName !== "Untitled project" ? view.projectName + " workflow" : "My workflow").slice(0, 80));
+            setWorkflowDescription("");
+            setWorkflowError("");
+            setWorkflowDialog(true);
+          }}>Save as workflow</button>
           {view.packageBytes != null && <button type="button" className="secondary" disabled={job !== null} onClick={exportPackage}>
             Save portable package (about {size(view.packageBytes)})
           </button>}
@@ -1156,6 +1167,33 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
         </>}
       </div>
     </div>
+    {workflowDialog && hasProject && <div className="panel studio-workflow-dialog" role="dialog" aria-labelledby="save-workflow-title">
+      <h2 id="save-workflow-title">Save as workflow</h2>
+      <p className="muted">Saves the whole effect stack as a named preset: trim and splits, reframe, crop, transitions, title, logo, overlay, captions, audio mix, dub settings and export preset. Media is picked again at run time and is never stored in the workflow.</p>
+      <form onSubmit={async event => {
+        event.preventDefault();
+        if (workflowBusy || !workflowName.trim()) return;
+        setWorkflowBusy(true);
+        setWorkflowError("");
+        try {
+          const result = await invoke<{ workflow: { name: string } }>("workflow_save_project", { name: workflowName, description: workflowDescription });
+          setWorkflowDialog(false);
+          announce("Saved workflow \"" + result.workflow.name + "\". Open Workflows to run it on files.");
+        } catch (reason) {
+          setWorkflowError(String(reason));
+        } finally {
+          setWorkflowBusy(false);
+        }
+      }}>
+        <label>Workflow name <input data-testid="studio-workflow-name" value={workflowName} maxLength={80} disabled={workflowBusy} onChange={event => setWorkflowName(event.target.value)} /></label>
+        <label>Description (optional) <input value={workflowDescription} maxLength={300} disabled={workflowBusy} onChange={event => setWorkflowDescription(event.target.value)} /></label>
+        {workflowError && <p className="message error" role="alert">{workflowError}</p>}
+        <div className="studio-actions">
+          <button type="submit" className="primary" data-testid="studio-save-workflow-confirm" disabled={workflowBusy || !workflowName.trim()}>{workflowBusy ? "Saving…" : "Save workflow"}</button>
+          <button type="button" className="secondary" disabled={workflowBusy} onClick={() => setWorkflowDialog(false)}>Cancel</button>
+        </div>
+      </form>
+    </div>}
     {hasProject && sharedProject && <div className="panel studio-shared-project" role="status">
       <strong>Shared project state — {sharedProject.name}</strong>
       <div className="studio-actions">

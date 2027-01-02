@@ -624,6 +624,34 @@ pub(super) fn place_transcript(
     })
 }
 
+pub(super) fn workflow_snapshot(project: &Project) -> Option<(CaptionStyle, Vec<(u64, u64, String)>)> {
+    project.captions.as_ref().map(|track| {
+        (
+            track.style.unwrap_or_default(),
+            track.cues.iter().map(|cue| (cue.start_ms, cue.end_ms, cue.text.clone())).collect(),
+        )
+    })
+}
+
+pub(super) fn workflow_track(project: &Project, style: CaptionStyle, cues: &[(u64, u64, String)]) -> Result<Track, String> {
+    let cues: Vec<Cue> = cues
+        .iter()
+        .map(|(start_ms, end_ms, text)| Cue {
+            id: Uuid::new_v4(),
+            start_ms: *start_ms,
+            end_ms: *end_ms,
+            text: text.clone(),
+        })
+        .collect();
+    validate(&cues, duration_ms(project))?;
+    Ok(Track {
+        basis: basis(project),
+        audio_basis: None,
+        style: Some(style),
+        cues,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

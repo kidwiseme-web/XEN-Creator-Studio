@@ -46,7 +46,7 @@ async function openExternal(url: string, setNotice: (value: string) => void) {
 function Doc({ title, children }: { title: string; children: ReactNode }) {
   return <article className="legal-doc">
     <h2>{title}</h2>
-    <p className="legal-updated">Last updated: January 1, 2027 · Version 0.18.0</p>
+    <p className="legal-updated">Last updated: January 1, 2027 · Version 0.19.0</p>
     <p className="legal-note"><strong>Important:</strong> This document is a detailed draft written for XEN Creator Studio. It has not been reviewed by a licensed attorney. Have a qualified lawyer in your operating state or country review and complete it (including entity name, address and governing law) before you publish or sell the app.</p>
     {children}
   </article>;
@@ -481,7 +481,7 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
         <details><summary>Do I need an account?</summary><p>No account is needed to use the local Download and Studio tools. You can create a free device account on this PC to sign in, reset your password with a recovery code, and delete your account or local data. A hosted account option is available in builds where a XEN identity provider is configured.</p></details>
         <details><summary>Does XEN upload videos to social platforms for me?</summary><p>No. XEN prepares the caption, hashtags, page link and checks, then opens the platform's upload page in your browser. You sign in there and choose the video file.</p></details>
         <details><summary>What happens to my videos and personal data?</summary><p>Your media, projects, drafts and history stay on your computer unless you choose to export or share them. See the Privacy Policy for details, and use Home, Your account and data to delete your account or local app data.</p></details>
-        <details><summary>Will macOS and Linux builds be released?</summary><p>The current 0.18.0 build is tested for Windows ARM64 and Windows x64 only. macOS and Linux builds are not yet available because the app still uses Windows-only features. Check the project page for new releases.</p></details>
+        <details><summary>Will macOS and Linux builds be released?</summary><p>The current 0.19.0 build is tested for Windows ARM64 and Windows x64 only. macOS and Linux builds are not yet available because the app still uses Windows-only features. Check the project page for new releases.</p></details>
         <details><summary>Which platforms can I prepare posts for?</summary><p>YouTube / Shorts, TikTok, Instagram Reels, Facebook, Threads, X, Snapchat Spotlight and LinkedIn. Each has its own caption length and video checks.</p></details>
       </div>
     </section>

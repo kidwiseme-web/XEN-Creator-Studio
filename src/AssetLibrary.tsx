@@ -291,7 +291,7 @@ export function AssetLibrary({ visible, onOpenTool, openSource }: Props) {
               </div>
               <p>{asset.description}</p>
               {asset.external && <div className="asset-outside-meta">
-                <p><strong>From {asset.provider === "wikimedia" ? "Wikimedia Commons" : asset.provider === "giphy" ? "Giphy" : asset.provider === "pexels" ? "Pexels" : asset.provider === "pixabay" ? "Pixabay" : asset.provider === "freesound" ? "Freesound" : "Openverse"}</strong> · By {asset.author || "Unknown"} · Licence: <strong>{asset.license || "Unknown"}</strong>{asset.license?.toLowerCase() === "unknown" ? " (not free until you check the source page)" : ""}</p>
+                <p><strong>From {asset.provider === "wikimedia" ? "Wikimedia Commons" : asset.provider === "giphy" ? "Giphy" : asset.provider === "pexels" ? "Pexels" : asset.provider === "pixabay" ? "Pixabay" : asset.provider === "freesound" ? "Freesound" : asset.provider === "xen-workflow" ? "XEN Workflow" : "Openverse"}</strong> · By {asset.author || "Unknown"} · Licence: <strong>{asset.license || "Unknown"}</strong>{asset.license?.toLowerCase() === "unknown" ? " (not free until you check the source page)" : ""}</p>
                 {asset.licenseNote && <p className="muted">{asset.licenseNote}</p>}
                 <p className="asset-outside-links">
                   {asset.licenseUrl && <button type="button" className="link-button" onClick={() => void invoke("assistant_open_link", { url: asset.licenseUrl }).catch(reason => setError(String(reason)))}>Licence page</button>}

@@ -283,6 +283,55 @@ pub(crate) fn save_external_asset(app: &AppHandle, asset: &Asset) -> Result<(), 
     save_external_index(app, &assets)
 }
 
+pub(crate) fn register_workflow_output(
+    app: &AppHandle,
+    source: &Path,
+    title: &str,
+    workflow: &str,
+    width: u32,
+    height: u32,
+    duration_ms: u64,
+    bytes: u64,
+) -> Result<String, String> {
+    let files = external_files_dir(app)?;
+    fs::create_dir_all(&files).map_err(|_| "The asset library folder could not be created.".to_string())?;
+    let id = format!("xen-workflow-{}", uuid::Uuid::new_v4().simple());
+    let name = format!("{id}.mp4");
+    let destination = files.join(&name);
+    fs::copy(source, &destination).map_err(|_| "The finished file could not be copied into the asset library.".to_string())?;
+    let sha256 = sha256_file(&destination)?;
+    let asset = Asset {
+        id: id.clone(),
+        title: title.chars().take(140).collect(),
+        category: "external".into(),
+        kind: "video".into(),
+        file: Some(name),
+        mime: Some("video/mp4".into()),
+        width: Some(width),
+        height: Some(height),
+        duration_ms: Some(duration_ms),
+        channels: Some(2),
+        bytes,
+        sha256,
+        tags: vec!["xen workflow".into(), workflow.chars().take(80).collect(), "created".into()],
+        description: format!("Created by the saved workflow \"{}\" in XEN Creator Studio.", workflow.chars().take(80).collect::<String>()),
+        tool_target: None,
+        license: "XEN Created".into(),
+        source: "XEN Creator Studio workflow".into(),
+        provider: "xen-workflow".into(),
+        author: "XEN Creator Studio".into(),
+        license_url: String::new(),
+        source_url: String::new(),
+        license_note: "Created locally by a saved workflow. No third-party media licence applies to this output.".into(),
+        attribution: "Created with XEN Creator Studio".into(),
+        external: true,
+        provider_id: id.clone(),
+        fetched_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
+    };
+    save_external_asset(app, &asset)?;
+    Ok(id)
+}
+
 pub(crate) fn remove_external_asset(app: &AppHandle, id: &str) -> Result<bool, String> {
     let mut assets = load_external_index(app);
     let before = assets.len();

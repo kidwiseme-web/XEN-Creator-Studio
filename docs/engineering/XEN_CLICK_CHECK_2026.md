@@ -157,3 +157,46 @@ Done on the installed ARM64 0.18.0 app after the Studio checks, to catch shared-
 | Short repeat on 0.18.0 | Home version, tiles find-media/library/studio/assistant, Tube 7 tabs + Openverse ready, Asset Library Library 330 cards + Openverse "Search Openverse" + Wikimedia "Search Wikimedia Commons" | PASS (`.toolchain/mission-058/short-click-018.json`) |
 
 No regression found in Home, Tube or Asset Library. Note for test automation: the first provider mount can wait several seconds while Windows secret reads or the asset catalog hold the app main thread; wait for the provider-info panel and an enabled `Search <Provider>` button before clicking.
+
+## Part 6 - global click check on installed 0.19.0 (January 2, 2027)
+
+Done on the installed Windows ARM64 0.19.0 build (exe FileVersion 0.19.0, Home version 0.19.0) with the live workflow profile. Evidence: `.toolchain/mission-058/check-hta-019.json`, `check-studio-a-019.json`, `check-studio-b-019.json`, `live-019/result.json`, `live-019/live.log`.
+
+### Where each 0.19 feature lives
+
+| Feature Frank asked for | Page / tab / control |
+| --- | --- |
+| Save a Studio project stack as a workflow | Studio page > project commands row at the top > "Save as workflow" (enabled while a project is open and no job is running) > dialog name/description > "Save workflow" |
+| See saved workflows, effects held, last used, run count | Left navigation > Workflows page > workflow cards |
+| Run on files, Edit, Duplicate, Rename, Delete | Workflows page > each workflow card row buttons; Edit/Rename/Delete open inline forms with Save and Cancel |
+| Pick a workflow and add clips | Workflows > Run on files panel > Clips > Add files (file picker "Add clips to the batch") / Add folder (folder picker "Add videos from a folder") / Add from Asset Library (picker with Search and Add) |
+| Output folder | Workflows > Run on files panel > Clips > Choose output folder |
+| Media picked again per run | Workflows > Run on files panel > Media for this run > Pick/Change, Clear |
+| Queue rows: name, stage, percent, time so far, result | Workflows > Run on files panel > Queue table |
+| Pause / resume / cancel one / cancel rest / remove queued | Workflows > Run on files panel > Queue > Start batch, Pause, Resume, Cancel rest; row Cancel; row Remove (when stopped) |
+| Honest estimate | Workflows > Run on files panel > Queue > estimate line (labelled "Estimate only" after one finished file) |
+| Output files in Asset Library | Asset Library page > Library tab > cards with provider "XEN Workflow" (xen-workflow, category external) |
+| Back to list / open other pages | Workflows > Run on files panel header > Back to workflows; Workflows header > Open Studio, Open Asset Library |
+
+### Click results
+
+| Area | Clicked or read | Result |
+| --- | --- | --- |
+| Home (8 tiles) | find-media, library, studio, assistant, translate, captions, tools, settings | PASS 8 of 8 landed on Tube, Asset Library, Studio, Assistant, Studio, Studio, Settings, Settings as labelled |
+| Home flow (4 steps) | Steps 1-4 | PASS 4 of 4: Tube, Asset Library Openverse, Asset Library Library, Studio |
+| Home version | Version line | PASS "Version 0.19.0", "Installed 0.19.0" |
+| Tube tabs (7) | youtube, pixabay, pexels, giphy, freesound, openverse, wikimedia | PASS; 4 keyed providers show plain key line and disabled search, 0 request; Openverse search "rain" 20 results in 268 ms; Wikimedia ready |
+| Asset Library tabs (7) | library, openverse, wikimedia, pixabay, pexels, giphy, freesound | PASS; Library 333 cards, 303 Add to project; keyed providers plain key line; Openverse search "rain" 20 results in 157 ms |
+| Studio controls (50 steps) | format select, smart reframe, Analyze, cleanup add/apply/clear, Undo/Redo, title edit/apply/remove/undo, watermark size/apply/remove/undo, overlay visibility/opacity/position/start/delete/undo, caption style/edit/duplicate/undo, audio waveform/fade edits/mix, transition apply/remove/apply, preview Play/Mute/Stop/Restart, Prepare mixed preview, Back to source preview, Save project | PASS; all state changes recorded in `check-studio-a-019.json`; preview has no Stop control (same as 0.18), Play/Pause, Restart, Mute and slider were exercised |
+| Studio "Save as workflow" | Button, dialog name, description, Save workflow, Cancel | PASS saved "Stacked proof workflow"; Cancel tested by form logic in inline dialogs; the saved card showed full summary |
+| Workflows card rows | Run on files, Edit, Duplicate, Rename, Delete, Save name, Cancel rename, Cancel edit, Save workflow, Cancel delete, Delete workflow | PASS; Duplicate made copy; rename cancel/save; edit cancel/save (title COPY EDIT CHECK); delete cancel/confirm; original stayed |
+| Run on files: clip sources | Add files x3, Add from Asset Library (40 video assets, search 40 -> 0 -> 40), Add folder (14 clips), Close asset picker | PASS |
+| Run on files: setup | Choose output folder, Pick/Change x4 slots, Clear (Logo) then Pick again, Remove (queued Asset Library item) | PASS; queue 4 -> 3, all 4 slots picked with names logo.png, overlay-banner.png, music-bed.wav, 01-three-speakers-spanish-dub-3.wav |
+| Run on files: queue | Start batch, Pause (stage Paused, time froze at 6,626 ms and 5% for 2.5 s), Resume, Cancel queued (03_five_speakers), Cancel rest, Back to workflows | PASS; after Cancel rest all 3 cancelled and no extra file written |
+| Run on files: results and estimate | Queue result lines; estimate line after first done | PASS; 07_rapid 551,354 B, 01_three_speakers 552,540 B, too-short failed with plain line; estimate "Estimate only: about 46.1 s remaining for 2 file(s), from 1 finished file(s) at about 23.0 s each. Batch runs one file at a time on this machine." |
+| Overwrite rule | Re-ran 07_rapid into same folder | PASS wrote "Stacked proof workflow - 07_rapid_interjections (2).mp4", kept first file |
+| Workflows header links | Open Asset Library, Open Studio, left nav Workflows | PASS landed on Asset Library, Studio, Workflows respectively |
+| Asset Library update | Library tab after runs | PASS 330 -> 333 cards; 3 new external assets provider xen-workflow (label "XEN Workflow"), 1080x1920, 18,000 ms |
+| Translate & dub pass | Find speakers, Translate turns, edit turn + Save turn, Captions only, Dub and captions, Save project | PASS on 0.19.0: panel open; Find speakers, Translate turns, Captions only, Dub and captions and Save project clicked; state stayed 2 speakers, 5 turns, 5 translated, SRT 231 B, VTT 229 B, narration WAV 1,728,044 B / 18 s; Save turn was disabled because turn 1 text was unchanged (same as 0.18), recorded as disabled not dead; piperReady was false in this profile view, so no new speech synthesis is claimed |
+
+No dead button found in Home, Tube, Asset Library, Studio or Workflows. Disabled buttons are state-based: keyed provider search with missing key, Save turn with unchanged text, workflow Start batch before media/output are set, Remove only for queued items when stopped, and Cancel/Pause only while running.

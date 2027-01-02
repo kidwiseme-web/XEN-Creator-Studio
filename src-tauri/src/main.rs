@@ -1167,6 +1167,7 @@ fn main() {
             app.manage(assistant::Assistant::new());
             app.manage(updates::Updates::default());
             app.manage(studio::Studio::new(&root));
+            app.manage(studio::workflows::WorkflowBatch::default());
             app.manage(studio::library::Library::new(&root));
             app.manage(tooling::ToolCache::default());
             tooling::prime(app.handle());
@@ -1321,6 +1322,26 @@ fn main() {
             studio::custom_templates::studio_instantiate_custom,
             studio::custom_templates::studio_duplicate_template,
             studio::custom_templates::studio_template_file,
+            studio::workflows::workflow_list,
+            studio::workflows::workflow_save_project,
+            studio::workflows::workflow_update,
+            studio::workflows::workflow_rename,
+            studio::workflows::workflow_duplicate,
+            studio::workflows::workflow_delete,
+            studio::workflows::workflow_batch_open,
+            studio::workflows::workflow_batch_add_files,
+            studio::workflows::workflow_batch_add_folder,
+            studio::workflows::workflow_batch_add_assets,
+            studio::workflows::workflow_batch_pick_media,
+            studio::workflows::workflow_batch_clear_media,
+            studio::workflows::workflow_batch_set_output,
+            studio::workflows::workflow_batch_remove_item,
+            studio::workflows::workflow_batch_start,
+            studio::workflows::workflow_batch_pause,
+            studio::workflows::workflow_batch_resume,
+            studio::workflows::workflow_batch_cancel_item,
+            studio::workflows::workflow_batch_cancel_rest,
+            studio::workflows::workflow_batch_state,
             studio::templates::studio_new_from_template,
             studio::templates::studio_template_variance,
             studio::studio_import,

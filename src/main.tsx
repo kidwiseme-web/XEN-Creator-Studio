@@ -21,17 +21,18 @@ import { Tube, TubeSettings } from "./Tube";
 import { ExternalMediaSettings } from "./ExternalMediaSettings";
 import { ToolsSettings } from "./ToolsSettings";
 import { AssetLibrary } from "./AssetLibrary";
+import { WorkflowsWorkspace } from "./WorkflowsWorkspace";
 import { CommandBar } from "./CommandBar";
 import "./style.css";
 import "./asset-legal.css";
 import "./outside-media.css";
 
-type Workspace = "Home" | "Download" | "Tube" | "Post" | "Projects" | "Studio" | "Media Library" | "Asset Library" | "Assistant" | "Admin" | "Settings" | "Help";
+type Workspace = "Home" | "Download" | "Tube" | "Post" | "Projects" | "Studio" | "Workflows" | "Media Library" | "Asset Library" | "Assistant" | "Admin" | "Settings" | "Help";
 const baseDestinations: [Workspace, string][] = [
-  ["Home", "⌂"], ["Download", "↓"], ["Tube", "▶"], ["Post", "↗"], ["Projects", "▤"], ["Studio", "▣"], ["Media Library", "▦"], ["Asset Library", "◈"], ["Assistant", "✦"], ["Settings", "⚙"], ["Help", "?"],
+  ["Home", "⌂"], ["Download", "↓"], ["Tube", "▶"], ["Post", "↗"], ["Projects", "▤"], ["Studio", "▣"], ["Workflows", "⇉"], ["Media Library", "▦"], ["Asset Library", "◈"], ["Assistant", "✦"], ["Settings", "⚙"], ["Help", "?"],
 ];
 const headings: Record<Workspace, string> = {
-  Home: "home-heading", Download: "download-heading", Tube: "tube-heading", Post: "post-heading", Projects: "projects-heading", Studio: "studio-heading", "Media Library": "library-heading",
+  Home: "home-heading", Download: "download-heading", Tube: "tube-heading", Post: "post-heading", Projects: "projects-heading", Studio: "studio-heading", Workflows: "workflows-heading", "Media Library": "library-heading",
   "Asset Library": "asset-library-heading", Assistant: "assistant-heading", Admin: "admin-heading", Settings: "settings-heading", Help: "help-heading",
 };
 
@@ -169,7 +170,7 @@ function App() {
     });
   }
   const destinations: [Workspace, string][] = isAdmin
-    ? [...baseDestinations.slice(0, 8), ["Admin", "⛨"], ...baseDestinations.slice(8)]
+    ? [...baseDestinations.slice(0, 9), ["Admin", "⛨"], ...baseDestinations.slice(9)]
     : baseDestinations;
   const [homeRoute, setHomeRoute] = useState<HomeRoute>("landing");
   const [assetTabRequest, setAssetTabRequest] = useState<{ tab: string; key: number } | null>(null);
@@ -758,6 +759,7 @@ function App() {
           <AssistantWorkspace visible={workspace === "Assistant"} onNavigate={destination => navigate(destination)} />
           <AdminWorkspace visible={workspace === "Admin"} />
           <StudioWorkspace ref={studioCommands} visible={workspace === "Studio"} onStatus={setStudioStatus} />
+          <WorkflowsWorkspace visible={workspace === "Workflows"} onNavigate={destination => navigate(destination)} />
           <main hidden={workspace !== "Download"} aria-labelledby="download-heading">
         <div className="page-heading">
           <h1 id="download-heading" tabIndex={-1}>Download media</h1>

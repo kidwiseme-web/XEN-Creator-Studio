@@ -362,3 +362,27 @@ Tools that do not stack or have limits (plain reasons):
 Checks on installed ARM64 0.18.0: tsc exit 0; native tests 163 passed, 0 failed, 49 ignored; assistant "what tools do I have" 5 of 6 tools detected in 8609 ms (Whisper missing; Ollama, Piper, FFmpeg, FFprobe, yt-dlp found); Studio click check and fourth Home/Tube/Asset Library click check passed with no regression. Full tables: docs/engineering/XEN_CLICK_CHECK_2026.md Parts 4 and 5.
 
 Release assets 0.18.0 (unsigned, package.ps1): ARM64 zip 247,554,436 CA1B2B80A0059F4C0AFE743419D1A70CC74DF0CE2A0E9A95CC6200E225FF4B6F; setup 199,419,556 1A7F4DC768133360585D1626DE1376A80CE4D3D75719C72EAB7AEFDA2D10B846; msi 247,730,556 EB8F3538779F6255BBFF643869FDA3BB822CE9AD046A0F84A460CBB823CB3D21. x64 zip 296,369,972 D0C8147F0A02D57F08B83FFDE36CEC0C476B2B474B7169943EC6BBFB3B97FBE8; setup 239,453,056 D5BD5A252571831A2D81439C8BB50E70B65B864FAE56AF14FD9959D69695E42D; msi 296,182,140 1B99CDA9D2BCF49928336CB718C589BD38133F4322065773715C6FCD1152FC76.
+
+## 0.19.0 — Saved workflows and batch: limits and fixes (January 2, 2027)
+
+Fixed before release:
+- Workflow update, rename and run-count saves failed live with os error 183 because `store()` used create-new JSON writes. `store()` now passes `exists` as overwrite (`write_json(&path, workflow, exists)`). Live rename, edit save, delete and final run count 3 passed after the fix.
+- Pause command now saves the running item's elapsed time, clears its start timer, stores the previous stage and marks the row "Paused"; Resume restores the stage and start timer. Live pause held at 6,626 ms / 5% for 2.5 s and then finished the file.
+
+What is still limited (plain reasons):
+- A workflow stores settings only, never media. Logo, overlay, music bed and narration/dub audio are required slots picked again for every run; a workflow cannot reuse media from the Studio project.
+- Audio trim start offset is not captured; audio clip start/end are recomputed from the picked audio duration. Intro/outro cards are not captured in a workflow.
+- Translate/dub saves target language and translator settings plus a narration audio slot. It does not synthesize new speech during a batch run; the narration WAV must be picked per run.
+- Styled captions (animated) remain a separate burn-in path and are not part of the saved caption style stack; Stacked proof captions use the project high-contrast style with burn-in.
+- Pause is cooperative: it marks the current row Paused, freezes its displayed stage/percent/time and blocks the next file, but the renderer can finish its current background work before it holds. On Resume the file continues and the finished file's time so far includes the pause wait.
+- Batch runs one file at a time on this machine. The estimate appears only after the first finished file, is labelled "Estimate only", and is the average of finished files. No parallel speed is claimed.
+- Failed too-short row shows a double space after the colon ("Clip is too short:  has 8.0 s") because the file name is removed from the backend message. It is still a plain failure line.
+- Asset Library titles duplicate the workflow name, e.g. "Stacked proof workflow - Stacked proof workflow - 01_three_speakers", because the title is built from the workflow name plus the output file stem. Provider label "XEN Workflow", sizes and dimensions are correct.
+- The live too-short input was a temporary 8.000 s cut (`test-fixtures/stress-015/10_too_short_live.mp4`) made for the test and removed after it; stress-015 clips are 20 s or 29 s.
+- Relink rules from 0.18 still apply: a reopened project never authorizes opening media by itself; original file identity is required. The live test opened a work copy of Stacked proof and relinked from the original source, proof audio/logo/overlay.
+- Pixabay, Pexels, Giphy, Freesound and YouTube Data API keys are still missing; those paths show their plain key line and made no request (Tube and Asset Library re-check).
+- x64 0.19.0 was built and packaged, not launched live. ARM64 is the live-tested build.
+
+Checks on installed ARM64 0.19.0: tsc exit 0; native tests 163 passed, 0 failed, 49 ignored; assistant captured reply in pending.say: "Local tools on this PC: 4 of 6 detected in 4956 ms" (Ollama 0.40.26 running with 4 models, FFmpeg, FFprobe and yt-dlp present; Piper and Whisper not found in PATH or app tools; messages list was empty and the reply stayed in pending.say; evidence .toolchain/mission-058/assistant-check-now.json); live workflow test passed (two done files, one failed row, cancel one/rest, collision "(2)", Asset Library 330 -> 333, frames checked); global click check passed for Home, Tube, Asset Library, Studio and Workflows with no dead button. Full tables: docs/engineering/XEN_CLICK_CHECK_2026.md Part 6; live evidence `.toolchain/mission-058/live-019/`.
+
+Release assets 0.19.0 (unsigned, package.ps1): ARM64 zip 247,705,950 bytes SHA-256 54101302A2F684F8A3CDF9F82D70029CB50AC3E24ED1F97DEA36ACA4B06E41A0; setup 199,557,979 bytes SHA-256 94B380D848975DAD6CE3E83AAF6F5E428B37DD2521EBC73E7C9E8407B4561A96; msi 247,890,300 bytes SHA-256 958C4A2A48063C6A2E3AFC3C0B7CDD8608CA31F782B4FA28C9CB8CFDA95E5133. x64 zip 296,489,814 bytes SHA-256 08840F50ABA2638015980868486EB31C2FE79C0F76547100DB65758A933DC9F0; setup 239,508,249 bytes SHA-256 E32686C0564EB8B15A6A86365AA152B45FC0EDE690A2FC10539EC7CBF4755A79; msi 296,300,924 bytes SHA-256 CBDCF5C31FD907627BBE95FB9701AEDD86B3DA3174B060BEBAEA08C8904E3F67.

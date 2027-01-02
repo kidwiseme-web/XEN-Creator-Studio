@@ -35,7 +35,7 @@ export function ImageCardEditor({ slot, card, disabled, pick, apply, remove }: {
       {card.imageUrl && <img src={card.imageUrl} alt={name + " image preview"} />}
       <p className="muted">{card.name}</p>
       <button className="secondary" disabled={disabled} onClick={() => pick(!card.imageUrl)}>
-        {card.imageUrl ? "Replace " + slot + " image" : "Locate " + slot + " image"}
+        {card.imageUrl ? "Replace " + slot + " image" : "Relink " + slot + " image"}
       </button>
       <form className="card-fields" onSubmit={submit}>
         <label htmlFor={slot + "-duration"}>{name} duration in seconds</label>

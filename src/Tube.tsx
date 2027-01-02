@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { OutsideMedia } from "./OutsideMedia";
+import { MediaSourceTabs } from "./journey";
 
 const TUBE_CONSOLE_URL = "https://console.cloud.google.com/apis/library/youtube.googleapis.com";
 
@@ -220,7 +221,6 @@ function YouTubePlayer({ videoId, onPlaying, onError }: {
   return <div className="tube-player-mount" ref={containerRef} />;
 }
 
-const TUBE_SOURCES = [{ id: "youtube", label: "YouTube" }, { id: "pixabay", label: "Pixabay" }, { id: "pexels", label: "Pexels" }, { id: "giphy", label: "Giphy" }, { id: "freesound", label: "Freesound" }, { id: "openverse", label: "Openverse" }, { id: "wikimedia", label: "Wikimedia Commons" }];
 
 export function Tube({ visible, onNavigate }: { visible: boolean; onNavigate: (destination: "Settings") => void }) {
   const [sourceTab, setSourceTab] = useState("youtube");
@@ -510,11 +510,7 @@ export function Tube({ visible, onNavigate }: { visible: boolean; onNavigate: (d
       </div>
     </div>
 
-    <div className="tube-source-tabs" role="tablist" aria-label="Media sources">
-      {TUBE_SOURCES.map(tab => <button key={tab.id} type="button" role="tab" data-testid={"tube-source-" + tab.id}
-        aria-selected={sourceTab === tab.id} className={sourceTab === tab.id ? "tube-source-tab active" : "tube-source-tab"}
-        onClick={() => setSourceTab(tab.id)}>{tab.label}</button>)}
-    </div>
+    <MediaSourceTabs first={{ id: "youtube", label: "YouTube" }} prefix="tube-source-" active={sourceTab} onPick={setSourceTab} />
 
     {sourceTab !== "youtube" && <OutsideMedia key={sourceTab} lockedProvider={sourceTab}
       onLibraryChanged={() => {}} onDownloaded={(_jobId, summary) => setDownloadNotice({ ok: true, text: summary })} />}

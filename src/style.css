@@ -1293,7 +1293,7 @@ body.assistant-resizing { cursor: col-resize; user-select: none; }
 .home-flow-head h3 { margin: 0; font-size: 14px; }
 .home-flow-head p { margin: 0; font-size: 12px; color: var(--muted); }
 .home-flow-head p strong { color: var(--text); }
-.home-flow-steps { list-style: none; padding: 0; margin: 10px 0 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.home-flow-steps { list-style: none; padding: 0; margin: 10px 0 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
 .home-flow-step { width: 100%; display: flex; gap: 8px; align-items: flex-start; text-align: left; padding: 8px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
 .home-flow-step.current { border-color: var(--active-line); background: var(--active-surface); }
 .home-flow-num { flex: 0 0 22px; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: #fff; font-weight: 700; font-size: 12px; }
@@ -1343,3 +1343,32 @@ body.assistant-resizing { cursor: col-resize; user-select: none; }
 .studio-workflow-dialog h2 { margin: 0; font-size: 17px; }
 .studio-workflow-dialog form { display: grid; gap: 8px; }
 .studio-workflow-dialog label { display: grid; gap: 3px; font-size: 12px; }
+
+
+/* 0.21.0 main path, grouped Studio and shared source tabs */
+.journey-bar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:8px 16px; border-bottom:1px solid var(--line); background:var(--shell-surface); }
+.journey-where { display:grid; gap:1px; min-width:170px; }
+.journey-kicker { font-size:10px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); font-weight:700; }
+.journey-steps { list-style:none; display:flex; flex-wrap:wrap; gap:4px; margin:0; padding:0; flex:1 1 auto; }
+.journey-step { display:inline-flex; align-items:center; gap:5px; border:1px solid var(--line); border-radius:999px; padding:4px 9px 4px 5px; background:var(--panel); color:inherit; font:inherit; font-size:12px; cursor:pointer; }
+.journey-step.current { border-color:var(--active-line); background:var(--active-surface); font-weight:700; }
+.journey-num { width:19px; height:19px; border-radius:50%; display:grid; place-items:center; background:var(--line); font-size:11px; font-weight:700; }
+.journey-step.current .journey-num { background:var(--accent); color:#14161b; }
+.journey-next { white-space:nowrap; }
+.source-tabs { display:flex; flex-wrap:wrap; gap:0.4rem; margin:0.6rem 0 0.9rem; }
+.source-tab { border:1px solid var(--border,#3a3f4b); background:transparent; color:inherit; border-radius:999px; padding:0.35rem 0.8rem; cursor:pointer; font:inherit; }
+.source-tab.active { background:var(--accent,#f2c94c); color:#14161b; border-color:transparent; font-weight:600; }
+.studio-steps { display:grid; gap:14px; }
+.studio-step { display:grid; gap:10px; padding:14px; }
+.studio-step-head { display:flex; gap:10px; align-items:flex-start; border-bottom:1px solid var(--line); padding-bottom:8px; }
+.studio-step-head h2 { margin:0 0 2px; font-size:17px; }
+.studio-step-head p { margin:0; font-size:12px; }
+.studio-step-num { flex:0 0 28px; width:28px; height:28px; border-radius:50%; display:grid; place-items:center; background:var(--accent); color:#14161b; font-weight:800; }
+.studio-step-pair { display:grid; gap:14px; }
+.studio-more-options { display:grid; gap:8px; padding:14px; }
+.studio-more-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+.studio-more-head h2 { margin:0; font-size:17px; }
+.studio-more-body { display:grid; gap:10px; }
+.assistant-pending-message .assistant-pending-line { margin:4px 0 0; font-size:12px; color:var(--muted); }
+.assistant-failed-line { border-color:#a44; }
+@media (max-width:700px) { .journey-bar { padding:8px 10px; } .journey-steps { order:3; flex-basis:100%; } .journey-next { margin-left:auto; } }

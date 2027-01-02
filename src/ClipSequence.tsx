@@ -45,7 +45,7 @@ export function ClipSequence({ clips, selected, durationUs, canAdd, limit, busy,
             {clip.durationUs === null ? displayTime(clip.trimmedDurationUs) + " selected" :
               clip.durationUs === clip.trimmedDurationUs ? displayTime(clip.durationUs) :
                 displayTime(clip.trimmedDurationUs) + " of " + displayTime(clip.durationUs)}
-            {!clip.linked && " · Locate source"}
+            {!clip.linked && " · Relink source"}
           </span>
           {clips.length > 1 && <div className="studio-clip-actions">
             <button className="secondary" aria-disabled={earlier} aria-label={"Move clip " + (index + 1) + " earlier"}

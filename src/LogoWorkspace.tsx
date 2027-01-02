@@ -40,7 +40,7 @@ export function LogoWorkspace({ logo, busy, pick, edit }: {
   return <details className="panel studio-caption">
     <summary>Watermark (logo overlay)</summary>
     <button type="button" className="secondary" disabled={busy} onClick={() => pick(Boolean(logo && !logo.linked))}>
-      {logo ? logo.linked ? "Replace watermark image" : "Locate original watermark image" : "Choose watermark image"}
+      {logo ? logo.linked ? "Replace watermark image" : "Relink logo" : "Choose watermark image"}
     </button>
     {logo && <>
       <p>{logo.name}{logo.linked ? "" : " · Missing source"}</p>

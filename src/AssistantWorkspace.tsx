@@ -1221,13 +1221,21 @@ export function AssistantWorkspace({ visible, onNavigate }: { visible: boolean; 
             </div>
           </div>}
         </article>)}
+        {view.pending && <article className="assistant-message assistant pending-message" data-testid="assistant-pending-message">
+          <header>XEN Assistant</header>
+          <p>{view.pending.say || "The assistant prepared a preview for this request."}</p>
+          <p className="assistant-pending-line">{view.pending.notes.length > 0
+            ? "Pending: the answer has a problem to fix before it can run."
+            : "Pending: review the preview below, then click Continue or Cancel."}</p>
+        </article>}
+        {error && <article className="assistant-message assistant failed-line" role="alert"><p>Could not answer: {error}</p></article>}
         {busy && <p className="assistant-working" role="status">Working on your request…</p>}
         <div ref={bottom} />
       </div>
       {view.pending && <div className="assistant-preview-card panel" role="region" aria-label="Action preview">
         <h2>Preview: nothing has run yet</h2>
         <p className="muted">Request: {view.pending.prompt}</p>
-        {view.pending.say && <p>{view.pending.say}</p>}
+        {view.pending.say && <p className="pending-say-note">The reply above is pending your decision.</p>}
         {view.pending.notes.map((note, index) => <p key={index} className="message error" role="alert">{note}</p>)}
         <PreviewActions actions={view.pending.actions} />
         <p className="muted">Continue runs these actions now. Cancel leaves every file and setting unchanged.</p>

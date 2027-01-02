@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState } from "react";
 import { OutsideMedia } from "./OutsideMedia";
+import { MEDIA_SOURCES, MediaSourceTabs } from "./journey";
 
 type Category = { id: string; label: string; description: string };
 type Asset = {
@@ -50,28 +51,27 @@ function durationText(ms: number | null | undefined) {
 }
 function kindActions(asset: Asset): Array<{ id: string; label: string; primary?: boolean }> {
   if (asset.kind === "audio") return [
-    { id: "asset_send_music", label: "Use as music", primary: true },
-    { id: "asset_send_sfx", label: "Use as SFX" },
+    { id: "asset_send_music", label: "Send to Studio", primary: true },
+    { id: "asset_send_sfx", label: "Send to Studio · SFX" },
   ];
   if (asset.kind === "image") return [
-    { id: "asset_send_logo", label: "Use as logo", primary: true },
-    { id: "asset_send_overlay", label: "Use as overlay" },
-    { id: "asset_send_title_background", label: "Use as title background" },
+    { id: "asset_send_logo", label: "Send to Studio", primary: true },
+    { id: "asset_send_overlay", label: "Send to Studio · overlay" },
+    { id: "asset_send_title_background", label: "Send to Studio · title background" },
   ];
   if (asset.kind === "video") return [
-    { id: "asset_send_background", label: "Use as background", primary: true },
-    { id: "asset_send_clip", label: "Add as clip" },
+    { id: "asset_send_background", label: "Send to Studio", primary: true },
+    { id: "asset_send_clip", label: "Send to Studio · clip" },
   ];
   return [];
 }
 
-const SOURCE_TABS = [{ id: "library", label: "Library" }, { id: "pixabay", label: "Pixabay" }, { id: "pexels", label: "Pexels" }, { id: "giphy", label: "Giphy" }, { id: "freesound", label: "Freesound" }, { id: "openverse", label: "Openverse" }, { id: "wikimedia", label: "Wikimedia" }];
 
 export function AssetLibrary({ visible, onOpenTool, openSource }: Props) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [sourceTab, setSourceTab] = useState("library");
   useEffect(() => {
-    if (openSource?.tab && SOURCE_TABS.some(tab => tab.id === openSource.tab)) setSourceTab(openSource.tab);
+    if (openSource?.tab && [...MEDIA_SOURCES, { id: "library" }].some(tab => tab.id === openSource.tab)) setSourceTab(openSource.tab);
   }, [openSource]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -214,11 +214,7 @@ export function AssetLibrary({ visible, onOpenTool, openSource }: Props) {
     {error && <p className="message error" role="alert">{error}</p>}
     {notice && <p className="message notice" role="status">{notice} {lastJob && <span className="muted">Job logged in Assistant ({lastJob.slice(0, 8)}). <button type="button" className="secondary" disabled={undoBusy} onClick={() => void undoLast()}>{undoBusy ? "Undoing…" : "Undo last action"}</button></span>}</p>}
 
-    <div className="asset-source-tabs" role="tablist" aria-label="Asset Library sources">
-      {SOURCE_TABS.map(tab => <button key={tab.id} type="button" role="tab" data-testid={"asset-source-" + tab.id}
-        aria-selected={sourceTab === tab.id} className={sourceTab === tab.id ? "asset-source-tab active" : "asset-source-tab"}
-        onClick={() => setSourceTab(tab.id)}>{tab.label}</button>)}
-    </div>
+    <MediaSourceTabs first={{ id: "library", label: "Library" }} prefix="asset-source-" active={sourceTab} onPick={setSourceTab} />
     {projectState && <div className="panel asset-project-state" role="status">
       <strong>Shared project: {projectState.name}</strong>
       <span>{projectState.clips.length} clip(s) · {projectState.music.length} audio · logo {projectState.logo ? projectState.logo.name : "none"} · {projectState.overlays.length} overlay(s) · {projectState.captions.count} caption(s) · transcript {projectState.transcript.segments} segment(s) · {projectState.outputs.length} output(s)</span>
@@ -275,7 +271,7 @@ export function AssetLibrary({ visible, onOpenTool, openSource }: Props) {
       </p>
 
       {filtered.length === 0
-        ? <div className="empty">No assets match this search. Clear the search or choose another category.</div>
+        ? <div className="empty">No assets match this search. First clear the search or choose Library or another provider tab.</div>
         : <div className="asset-grid">
           {filtered.map(asset => <article key={asset.id} className={"asset-card asset-" + asset.kind}>
             <div className="asset-preview">
@@ -318,7 +314,7 @@ export function AssetLibrary({ visible, onOpenTool, openSource }: Props) {
                   {kindActions(asset).map(item => <button key={item.id} type="button" className={item.primary ? "primary" : "secondary"} disabled={busyId !== ""}
                     onClick={() => void startAction(asset, item.id)}>{item.label}</button>)}
                   <button type="button" className="secondary" disabled={busyId !== "" || !asset.previewUrl}
-                    onClick={() => void startAction(asset, "asset_save_copy")}>Save a copy</button>
+                    onClick={() => void startAction(asset, "asset_save_copy")}>Download</button>
                   {asset.external && <button type="button" className="secondary" disabled={busyId !== "" || !asset.previewUrl}
                     onClick={() => void startAction(asset, "asset_show_in_folder")}>Show in folder</button>}
                   {saved[asset.id] && <button type="button" className="secondary" onClick={() => void revealAsset(asset)}>Show in folder</button>}

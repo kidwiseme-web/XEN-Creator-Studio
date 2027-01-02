@@ -273,7 +273,7 @@ export function OutsideMedia({ onLibraryChanged, onDownloaded, lockedProvider }:
       </p>
       {data.giphyAttribution && <p className="outside-giphy">Powered by GIPHY. Giphy API results keep their licence as Unknown until you check the source page.</p>}
       {data.results.length === 0
-        ? <div className="empty">No results on this page. Try different search words or choose another provider.</div>
+        ? <div className="empty">No results on this page. First change the search words or choose another provider, then press Search.</div>
         : <div className="outside-grid">
           {data.results.map(result => <article key={result.provider + result.resultId} className={"outside-card outside-" + result.kind} data-provider={result.provider}>
             <div className="outside-thumb">
@@ -318,7 +318,7 @@ export function OutsideMedia({ onLibraryChanged, onDownloaded, lockedProvider }:
                 <p className="muted">In the Asset Library: {sent[result.resultId].title}</p>
                 <div className="asset-actions">
                   <button type="button" className="primary" disabled={busyId !== ""} onClick={() => void runAssetAction(result, "asset_add_to_project")}>Add to project</button>
-                  <button type="button" className="secondary" disabled={busyId !== ""} onClick={() => void runAssetAction(result, studioActionFor(sent[result.resultId]).id)}>Send to Studio: {studioActionFor(sent[result.resultId]).label}</button>
+                  <button type="button" className="secondary" disabled={busyId !== ""} onClick={() => void runAssetAction(result, studioActionFor(sent[result.resultId]).id)}>Send to Studio</button>
                 </div>
               </div>}
             </div>

@@ -22,6 +22,7 @@ import { ExternalMediaSettings } from "./ExternalMediaSettings";
 import { ToolsSettings } from "./ToolsSettings";
 import { AssetLibrary } from "./AssetLibrary";
 import { WorkflowsWorkspace } from "./WorkflowsWorkspace";
+import { JourneyBar, type JourneyStep } from "./journey";
 import { CommandBar } from "./CommandBar";
 import "./style.css";
 import "./asset-legal.css";
@@ -29,7 +30,7 @@ import "./outside-media.css";
 
 type Workspace = "Home" | "Download" | "Tube" | "Post" | "Projects" | "Studio" | "Workflows" | "Media Library" | "Asset Library" | "Assistant" | "Admin" | "Settings" | "Help";
 const baseDestinations: [Workspace, string][] = [
-  ["Home", "⌂"], ["Download", "↓"], ["Tube", "▶"], ["Post", "↗"], ["Projects", "▤"], ["Studio", "▣"], ["Workflows", "⇉"], ["Media Library", "▦"], ["Asset Library", "◈"], ["Assistant", "✦"], ["Settings", "⚙"], ["Help", "?"],
+  ["Home", "⌂"], ["Tube", "▶"], ["Download", "↓"], ["Studio", "▣"], ["Workflows", "⇉"], ["Asset Library", "◈"], ["Media Library", "▦"], ["Projects", "▤"], ["Post", "↗"], ["Assistant", "✦"], ["Settings", "⚙"], ["Help", "?"],
 ];
 const headings: Record<Workspace, string> = {
   Home: "home-heading", Download: "download-heading", Tube: "tube-heading", Post: "post-heading", Projects: "projects-heading", Studio: "studio-heading", Workflows: "workflows-heading", "Media Library": "library-heading",
@@ -158,6 +159,7 @@ function App() {
 
 
   const [workspace, setWorkspace] = useState<Workspace>("Home");
+  const [studioStep, setStudioStep] = useState<JourneyStep>(2);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try { return localStorage.getItem("xen.shell.sidebarCollapsed") === "true"; } catch { return false; }
   });
@@ -183,6 +185,17 @@ function App() {
     setHomeRoute(route);
     setWorkspace("Home");
   }
+
+  function goJourneyStep(step: JourneyStep) {
+    if (step === 1) { navigate("Tube", "tube-heading"); return; }
+    if (step === 5) { navigate("Asset Library", "asset-library-heading"); return; }
+    setStudioStep(step);
+    navigate("Studio", step === 3 ? "studio-captions-audio-heading" : step === 4 ? "studio-export-heading" : "studio-source-heading");
+    if (step === 3) requestAnimationFrame(() => studioCommands.current?.openPanel("captions"));
+  }
+  const journeyStep: JourneyStep = workspace === "Studio" ? studioStep
+    : workspace === "Asset Library" || workspace === "Media Library" || workspace === "Post" ? 5
+    : workspace === "Projects" || workspace === "Workflows" || workspace === "Assistant" ? 2 : 1;
 
   function navigate(destination: Workspace, inPage?: string) {
     const target = inPage ?? headings[destination];
@@ -652,6 +665,7 @@ function App() {
           </details>
         </div>
       </header>
+      <JourneyBar current={journeyStep} onStep={goJourneyStep} />
       <div className={"shell-frame" + (sidebarCollapsed ? " sidebar-collapsed" : "")}>
         <nav id="shell-nav" className="shell-nav" aria-label="Workspaces">
           {destinations.map(([destination, icon]) => <button key={destination} type="button" data-workspace={destination}
@@ -680,6 +694,7 @@ function App() {
           <HomePage visible={workspace === "Home"} version={version} route={homeRoute}
             onRoute={route => setHomeRoute(route)}
             onEnter={(destination, target) => {
+              if (destination === "Studio") setStudioStep(target === "studio-captions-audio-heading" ? 3 : target === "studio-export-heading" ? 4 : 2);
               if (destination === "Asset Library" && target?.startsWith("asset-source-")) {
                 setAssetTabRequest({ tab: target.slice("asset-source-".length), key: Date.now() });
                 navigate("Asset Library", "asset-library-heading");
@@ -687,7 +702,7 @@ function App() {
               }
               navigate(destination, target);
               if (destination === "Studio" && target === "studio-dub-heading") requestAnimationFrame(() => studioCommands.current?.openPanel("translate"));
-              if (destination === "Studio" && target === "styled-captions-heading") requestAnimationFrame(() => studioCommands.current?.openPanel("captions"));
+              if (destination === "Studio" && (target === "styled-captions-heading" || target === "studio-captions-audio-heading")) requestAnimationFrame(() => studioCommands.current?.openPanel("captions"));
             }} />
           <section className="shell-page" aria-labelledby="settings-heading" hidden={workspace !== "Settings"}>
             <h1 id="settings-heading" tabIndex={-1}>Settings</h1>
@@ -891,8 +906,8 @@ function App() {
                   </label>
                   <div className="download-actions">
                     <button className="secondary" onClick={() => download(false)} disabled={!folder || selectingFolder}>Add to queue</button>
-                    <button className="primary" onClick={() => download(true)} disabled={!folder || selectingFolder}>
-                      Download {mode === "mp3" || mode === "m4a" ? "audio" : "video"}
+                    <button className="primary" onClick={() => download(true)} disabled={!folder || selectingFolder} title={mode === "mp3" || mode === "m4a" ? "Download audio" : "Download video"}>
+                      Download
                     </button>
                   </div>
                 </div>

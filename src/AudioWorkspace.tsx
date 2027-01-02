@@ -63,7 +63,7 @@ function AudioInspector({clip, linked, busy, playhead, edit, relink, waveform}: 
         <button className="secondary" type="button" onClick={() => edit({action: "duplicate", id: clip.id})}>Duplicate audio clip</button>
         <button className="secondary" type="button" onClick={() => edit({action: "remove", id: clip.id})}>Remove audio clip</button>
         {linked ? <button className="secondary" type="button" onClick={() => void waveform(clip.id).then(next => {if (next) setPeaks(next);})}>Read waveform</button> :
-          <button className="secondary" type="button" onClick={relink}>Locate original audio</button>}
+          <button className="secondary" type="button" onClick={relink}>Relink audio</button>}
       </div>
     </fieldset>
     {visible.length > 0 && <div className="studio-audio-wave" role="img" aria-label={"Peak waveform for " + clip.source.name}>

@@ -46,7 +46,7 @@ async function openExternal(url: string, setNotice: (value: string) => void) {
 function Doc({ title, children }: { title: string; children: ReactNode }) {
   return <article className="legal-doc">
     <h2>{title}</h2>
-    <p className="legal-updated">Last updated: January 1, 2027 · Version 0.20.0</p>
+    <p className="legal-updated">Last updated: January 2, 2027 · Version 0.21.0</p>
     <p className="legal-note"><strong>Important:</strong> This document is a detailed draft written for XEN Creator Studio. It has not been reviewed by a licensed attorney. Have a qualified lawyer in your operating state or country review and complete it (including entity name, address and governing law) before you publish or sell the app.</p>
     {children}
   </article>;
@@ -315,12 +315,12 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
   const settingsState = providers.length > 0
     ? "Outside media keys saved: " + savedKeys + " of " + requiredKeys.length + ". YouTube " + (dash?.tubeKey ? "key saved" : "needs a key") + ". Download folder, cookies, appearance and updates live here."
     : "Outside media keys, YouTube key, download folder, cookies, appearance and updates.";
-  const step = clips > 0 ? 4 : externalCount > 0 ? 3 : 1;
+  const step = clips > 0 ? 4 : externalCount > 0 ? 5 : 1;
   const flowNote = step === 4
     ? "Your project has clips. Keep editing or export the finished file."
-    : step === 3
-      ? "Your library has outside media. Add it to a project in Studio."
-      : "Start in Tube, or open a provider tab in Asset Library.";
+    : step === 5
+      ? "Your library has media. Add it to Studio or reuse it in a project."
+      : "Start in Tube, or paste a link in Download. Then open Studio.";
   const tiles: Array<{ id: string; title: string; state: string; go: string; onClick: () => void }> = [
     { id: "find-media", title: "Find media", state: findState, go: "Open Tube", onClick: () => onEnter("Tube", "tube-heading") },
     { id: "library", title: "My library", state: libraryState, go: "Open Asset Library", onClick: () => onEnter("Asset Library", "asset-source-library") },
@@ -332,10 +332,11 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
     { id: "settings", title: "Settings", state: settingsState, go: "Open Settings", onClick: () => onEnter("Settings", "settings-heading") },
   ];
   const steps: Array<{ n: number; title: string; desc: string; onClick: () => void }> = [
-    { n: 1, title: "Find media", desc: "Pick a provider in Tube or open the provider strip.", onClick: () => onEnter("Tube", "tube-heading") },
-    { n: 2, title: "Send to library", desc: "Asset Library > Openverse: Download or Send to library.", onClick: () => onEnter("Asset Library", "asset-source-openverse") },
-    { n: 3, title: "Add to a project", desc: "Asset Library > Library: press Add to project.", onClick: () => onEnter("Asset Library", "asset-source-library") },
-    { n: 4, title: "Produce in Studio", desc: "Edit, caption and export in Studio.", onClick: () => onEnter("Studio", "studio-heading") },
+    { n: 1, title: "Find media", desc: "Search YouTube or a provider in Tube, or paste a link in Download.", onClick: () => onEnter("Tube", "tube-heading") },
+    { n: 2, title: "Studio", desc: "Import or pick the source, then trim.", onClick: () => onEnter("Studio", "studio-source-heading") },
+    { n: 3, title: "Captions and audio", desc: "Add text, captions, music, dub and cards.", onClick: () => onEnter("Studio", "studio-captions-audio-heading") },
+    { n: 4, title: "Export", desc: "Check the shape and export MP4.", onClick: () => onEnter("Studio", "studio-export-heading") },
+    { n: 5, title: "Library", desc: "Find and reuse the finished file in Asset Library.", onClick: () => onEnter("Asset Library", "asset-library-heading") },
   ];
 
   return <div className="shell-page home-page" ref={rootRef} hidden={!visible}>
@@ -394,8 +395,8 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
       </div>
       <div className="home-flow" aria-labelledby="home-flow-title">
         <div className="home-flow-head">
-          <h3 id="home-flow-title">One-app flow</h3>
-          <p data-testid="home-flow-current" role="status"><strong>You are here: Step {step} of 4 — {steps[step - 1].title}.</strong> {flowNote}</p>
+          <h3 id="home-flow-title">Main path: Find media → Studio → Captions and audio → Export → Library</h3>
+          <p data-testid="home-flow-current" role="status"><strong>You are here: Step {step} of 5 — {steps[step - 1].title}.</strong> {flowNote}</p>
         </div>
         <ol className="home-flow-steps">
           {steps.map(item => <li key={item.n}>
@@ -481,7 +482,7 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
         <details><summary>Do I need an account?</summary><p>No account is needed to use the local Download and Studio tools. You can create a free device account on this PC to sign in, reset your password with a recovery code, and delete your account or local data. A hosted account option is available in builds where a XEN identity provider is configured.</p></details>
         <details><summary>Does XEN upload videos to social platforms for me?</summary><p>No. XEN prepares the caption, hashtags, page link and checks, then opens the platform's upload page in your browser. You sign in there and choose the video file.</p></details>
         <details><summary>What happens to my videos and personal data?</summary><p>Your media, projects, drafts and history stay on your computer unless you choose to export or share them. See the Privacy Policy for details, and use Home, Your account and data to delete your account or local app data.</p></details>
-        <details><summary>Will macOS and Linux builds be released?</summary><p>The current 0.20.0 build is tested for Windows ARM64 and Windows x64 only. macOS and Linux builds are not yet available because the app still uses Windows-only features. Check the project page for new releases.</p></details>
+        <details><summary>Will macOS and Linux builds be released?</summary><p>The current 0.21.0 build is tested for Windows ARM64 and Windows x64 only. macOS and Linux builds are not yet available because the app still uses Windows-only features. Check the project page for new releases.</p></details>
         <details><summary>Which platforms can I prepare posts for?</summary><p>YouTube / Shorts, TikTok, Instagram Reels, Facebook, Threads, X, Snapchat Spotlight and LinkedIn. Each has its own caption length and video checks.</p></details>
       </div>
     </section>

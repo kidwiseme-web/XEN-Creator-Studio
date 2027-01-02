@@ -22,6 +22,7 @@ import { AudioWorkspace, type AudioView, type AudioEdit, type Track } from "./Au
 import { ImageCardEditor, type Card, type Slot, type CardSettings, type Composition } from "./ImageCardEditor";
 import { ThumbnailComposer, ThumbnailOutput, type Thumbnail } from "./ThumbnailTool";
 import { OverlayWorkspace, type OverlayLayer, type OverlayPatch } from "./OverlayWorkspace";
+import { MoreOptions } from "./journey";
 
 
 type ReframePoint = { tMs: number; x: number; y: number };
@@ -1151,7 +1152,7 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
         {hasProject && <button className="secondary" disabled={job !== null} onClick={() => request("new")}>New project</button>}
         <button className="secondary" disabled={job !== null} onClick={() => request("open")}>Open project</button>
         {hasProject && <>
-          <button className="secondary" aria-disabled={job !== null || undefined} onClick={() => void save()}>Save project</button>
+          <button className="secondary" aria-disabled={job !== null || undefined} onClick={() => void save()}>Save</button>
           <button className="secondary" aria-disabled={job !== null || undefined} onClick={() => void save(true)}>Save As</button>
           <button type="button" className="secondary" data-testid="studio-save-workflow" disabled={job !== null} onClick={() => {
             setWorkflowName((view.projectName && view.projectName !== "Untitled project" ? view.projectName + " workflow" : "My workflow").slice(0, 80));
@@ -1254,11 +1255,14 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
         onClick={addClips}>Add video to the clip plan</button>
     </section>}
     {hasEditor && <nav className="studio-workflow" aria-label="Studio sections">
-      <a href="#preview-heading">Preview</a>
-      <a href="#studio-timeline-heading">Timeline</a>
-      {hasProject && <a href="#studio-sequence-heading">Clip sequence</a>}
-      <a href="#trim-heading" data-studio-section="trim">Trim</a>
-      <a href="#studio-images-heading">Intro &amp; outro</a>
+      <a href="#studio-source-heading">1 Source</a>
+      <a href="#studio-trim-step-heading" data-studio-section="trim">2 Trim</a>
+      <a href="#studio-frame-heading">3 Frame &amp; shape</a>
+      <a href="#studio-look-heading">4 Look</a>
+      <a href="#studio-text-heading">5 Text &amp; captions</a>
+      <a href="#studio-audio-heading">6 Audio &amp; music</a>
+      <a href="#studio-export-heading">7 Export</a>
+      <a href="#studio-more-heading">More options</a>
     </nav>}
     {isSequence && missingClips > 0 && <p className="studio-relink-note" id="studio-sequence-export">
       Locate {missingClips === 1 ? "the missing clip" : missingClips + " missing clips"} before exporting.
@@ -1303,89 +1307,13 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
       </div>
       {(job === "Transcribing local media" || job === "Verifying transcription pack" || job === "Finding highlights" || job === "Making transcript" || job === "Exporting captioned clips" || job === "Removing long pauses" || job === "Generating voice" || job === "Verifying voice pack" || job === "Importing video" || job === "Importing audio" || job === "Reading waveform" || job === "Exporting MP4" || job === "Analyzing smart reframe" || job === "Exporting highlight clips" || job === "Exporting project package" || job === "Importing project package" || job === "Importing image" || (job === "Preparing composition preview" || job === "Preparing clip preview")) && <button className="secondary" aria-disabled={cancelling || undefined} onClick={cancel}>Cancel operation</button>}
     </div>}
+    <div className="studio-steps">
+      <section className="studio-step panel" aria-labelledby="studio-source-heading">
+        <div className="studio-step-head"><span className="studio-step-num" aria-hidden="true">1</span><div><h2 id="studio-source-heading" tabIndex={-1}>Source</h2><p className="muted">Start here: import the video, preview it, and choose clips.</p></div></div>
     <Timeline clips={view.clips} selected={view.selectedClipId} position={timelinePosition} limit={view.clipLimit}
       busy={job !== null} playing={sequencePlaying} canUndo={view.canUndo} canRedo={view.canRedo}
       seek={seekTimeline} toggle={toggleSequence} stop={() => stopSequence(true)}
       edit={editSequence} history={timelineHistory} addLibrary={addLibraryClips} />
-    {view.audio && view.sequenceImportAvailable && <AudioWorkspace audio={view.audio} busy={job !== null}
-      playhead={audioPlayhead()} edit={editAudio} pick={pickAudio} waveform={readWaveform} />}
-    {view.captions && <CaptionWorkspace key={view.clips[0]?.id} track={view.captions} time={captionTime}
-      duration={Math.floor((view.audio?.programSamples ?? 0) / 48)} busy={job !== null}
-      edit={editCaption} file={captionFile} setStyle={setCaptionStyle} />}
-    <TranscriptionWorkspace visible={visible} busy={job !== null}
-      hasProject={hasProject} canPlace={Boolean(view.captions && !view.captions.stale)}
-      seek={ready && !compositionMode ? seek : undefined}
-      clipStartMs={view.trim ? Math.round(view.trim.startUs / 1000) : 0}
-      run={withJob} place={placeTranscript} cut={cutTranscript} pauseCut={pauseCut} addHighlight={addHighlightFromTranscript} announce={announce}
-      onTranscript={setStudioTranscript} />
-    <TranslateDubPanel busy={job !== null} clipStartMs={clipStartMs} clipDurationMs={clipDurationMs}
-      onRefresh={() => void invoke<View>("studio_snapshot").then(next => setView(next)).catch(() => {})}
-      onStatus={announce} />
-    <HighlightFinder busy={job !== null} hasEditor={hasEditor}
-      sourceName={view.sourceName}
-      clipStartMs={clipStartMs}
-      durationMs={clipDurationMs}
-      clipKey={clipKey}
-      transcript={studioTranscript}
-      onTranscriptReady={setStudioTranscript}
-      seek={ready && !compositionMode ? seek : undefined}
-      playRange={ready && !compositionMode ? playRange : undefined}
-      run={withJob} announce={announce} reportProgress={setProgress} />
-    <StyledCaptions busy={job !== null} hasEditor={hasEditor}
-      sourceName={view.sourceName} clipStartMs={clipStartMs} durationMs={clipDurationMs} clipKey={clipKey}
-      transcript={studioTranscript} onTranscriptReady={setStudioTranscript}
-      config={captionConfig} onConfigChange={setCaptionConfig}
-      startText={captionStart} endText={captionEnd} onStartChange={setCaptionStart} onEndChange={setCaptionEnd}
-      cues={styledCues} cuesError={styledCuesError}
-      run={withJob} announce={announce} reportProgress={setProgress} />
-    <ClipFinder busy={job !== null} hasEditor={hasEditor}
-      projectName={view.projectName} sourceName={view.sourceName}
-      durationMs={Math.round((view.media?.durationUs ?? 0) / 1000)}
-      position={compositionMode ? null : position} seek={ready && !compositionMode ? seek : undefined}
-      run={withJob} announce={announce} reportProgress={setProgress}
-      smartReframe={view.smartReframe} onSmartReframeChange={enabled => { void setSmartReframe(enabled); }} />
-    {hasProject && view.sequenceImportAvailable && <label className="panel studio-format">Production format
-      <select value={view.exportPreset} disabled={job !== null} onChange={event => changeFormat(event.target.value as View["exportPreset"])}>
-        <option value="h264Mp4">Match first clip (source size)</option>
-        <option value="widescreen">YouTube, X, LinkedIn · 16:9 · 1920 × 1080</option>
-        <option value="vertical">Shorts, TikTok, Reels, Snapchat · 9:16 · 1080 × 1920</option>
-        <option value="portrait">Instagram feed · 4:5 · 1080 × 1350</option>
-        <option value="square">Square post · 1:1 · 1080 × 1080</option>
-      </select>
-    </label>}
-    {hasProject && view.sequenceImportAvailable && (view.exportPreset === "vertical" || view.exportPreset === "square") && (() => {
-      const label = view.exportPreset === "vertical" ? "9:16" : "1:1";
-      const seconds = Math.max(1, Math.ceil(((clipDurationMs > 0 ? clipDurationMs : 1000) / 60000) * REFRAME_SECONDS_PER_MINUTE + 0.4));
-      const samples = Math.max(1, Math.round(clipDurationMs / 1000 * 2));
-      return <div className="panel studio-reframe-panel">
-        <label className="settings-checkbox">
-          <input type="checkbox" checked={view.smartReframe} disabled={job !== null}
-            onChange={event => void setSmartReframe(event.target.checked)} />
-          Smart reframe
-        </label>
-        <p className="studio-reframe-help">Smart reframe follows the subject with a moving {label} crop window instead of a fixed center crop, so the subject stays in frame. It samples 2 frames per second (about {samples} samples for this clip) and takes about {seconds} s per clip. A thin guide on the preview shows the crop window. Vertical and square exports fill the frame with no black bars; wide stays unchanged.</p>
-        {view.smartReframe && view.reframe && <p className="studio-reframe-status">Ready: {view.reframe.sampleCount} samples at 2 per second, crop center ({view.reframe.firstCenter[0].toFixed(0)}, {view.reframe.firstCenter[1].toFixed(0)}) to ({view.reframe.lastCenter[0].toFixed(0)}, {view.reframe.lastCenter[1].toFixed(0)}) source px, movement {view.reframe.movementPxPerSec.toFixed(1)} px/s, {view.reframe.clampedFrames} frames at the frame edge, subject inside crop in {view.reframe.subjectInsideSamples}/{view.reframe.sampleCount} samples. Analysis took {(view.reframe.analysisMs / 1000).toFixed(1)} s.</p>}
-        {view.smartReframe && !view.reframe && <p className="studio-reframe-status">Smart reframe is on. This clip has no analysis yet. <button type="button" className="secondary" disabled={job !== null} onClick={runReframeAnalysis}>Analyze this clip</button></p>}
-      </div>;
-    })()}
-    {canExport && exportVideo && exportVerdict && <ExportPlatformCheck video={exportVideo} verdict={exportVerdict}
-      platformId={exportPlatform} onPlatformChange={id => { setExportPlatform(id); setExportConfirm(null); }} />}
-    {view.sequenceImportAvailable && (view.clips.length > 1 || view.transitions.length > 0) &&
-      <TransitionWorkspace clips={view.clips} transitions={view.transitions} busy={job !== null} edit={editTransition} />}
-    {hasProject && view.sequenceImportAvailable &&
-      <TitleWorkspace key={"title:" + JSON.stringify(view.title)} title={view.title} time={captionTime}
-        duration={Math.floor((view.audio?.programSamples ?? 0) / 48)} busy={job !== null} edit={editTitle} />}
-    {hasProject && view.sequenceImportAvailable &&
-      <OverlayWorkspace overlays={view.overlays ?? []} busy={job !== null}
-        pick={overlayPick} edit={overlayEdit} toggle={overlayToggle} move={overlayMove} remove={overlayRemove} relink={id => { void overlayRelink(id); }} />}
-    {hasProject && view.sequenceImportAvailable &&
-      <LogoWorkspace key={"logo:" + JSON.stringify(view.logo)} logo={view.logo} busy={job !== null} pick={chooseLogo} edit={editLogo} />}
-    {hasProject && view.sequenceImportAvailable &&
-      <CleanupWorkspace key={"cleanup:" + JSON.stringify(view.redactions) + JSON.stringify(view.crop)} regions={view.redactions} crop={view.crop} busy={job !== null} apply={editCleanup} />}
-    <VoiceStudio busy={job !== null} visible={visible} canPlace={view.audio !== null && canExport}
-      remainingSamples={Math.max(0, (view.audio?.programSamples ?? 0) - audioPlayhead())}
-      run={withJob} announce={announce} addToTimeline={addGeneratedNarration}
-      reportPhase={phase => setProgress({ phase, percent: 0 })} />
     <div className={"studio-layout" + (isSequence ? " studio-multi" : "") + (inspector && hasProject ? "" : " inspector-collapsed")}>
       {isSequence && sequence}
       <div className="studio-edit">
@@ -1459,13 +1387,36 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
               : "Choose a local video to preview, trim, and export. Your original stays unchanged."}</p>
             <button className="primary" disabled={job !== null || (isSequence && !view.sequenceImportAvailable)}
               onClick={hasClips ? attach : view.production ? addClips : () => request("import")}>
-              {hasClips ? "Locate source video" : "Import video"}
+              {hasClips ? "Relink source video" : "Import video"}
             </button>
             {!hasProject && view.sequenceImportAvailable &&
               <button className="secondary" disabled={job !== null} onClick={addClips}>Import multiple videos</button>}
             {!hasProject && <span className="studio-import-shortcut"><kbd>Ctrl</kbd> + <kbd>I</kbd></span>}
           </div>}
         </section>
+        {!isSequence && sequence}
+
+      </div>
+      <aside className="panel studio-inspector" id="studio-inspector" hidden={!inspector || !hasProject} aria-labelledby="studio-inspector-heading">
+        <h2 id="studio-inspector-heading" tabIndex={-1}>Media information</h2>
+        {view.media ? <>
+          <dl>
+            <dt>Source</dt><dd>{view.media.filename}</dd>
+            <dt>Duration</dt><dd>{displayTime(view.media.durationUs)}</dd>
+            <dt>Resolution</dt><dd>{view.media.width} × {view.media.height}</dd>
+            <dt>Average frame rate</dt><dd>{view.media.fps}</dd>
+            <dt>Video codec</dt><dd>{view.media.videoCodec}</dd>
+            <dt>Audio codec</dt><dd>{view.media.audioCodec ?? "No audio"}</dd>
+            <dt>File size</dt><dd>{size(view.media.bytes)}</dd>
+          </dl>
+          {!isSequence && <button className="secondary" disabled={job !== null} onClick={() => request("import")}>Replace video</button>}
+        </> : <p className="muted">{hasProject ? "Source not attached." : "No video imported."}</p>}
+      </aside>
+    </div>
+
+      </section>
+      <section className="studio-step panel" aria-labelledby="studio-trim-step-heading">
+        <div className="studio-step-head"><span className="studio-step-num" aria-hidden="true">2</span><div><h2 id="studio-trim-step-heading" tabIndex={-1}>Trim</h2><p className="muted">Set the start and end of the selected clip.</p></div></div>
         {view.media && view.trim && <form className="panel studio-trim" aria-labelledby="trim-heading" onSubmit={submitTrim}>
           <div className="studio-panel-head"><h2 id="trim-heading" tabIndex={-1}>Trim</h2>
             <p className="studio-selection">Selected <strong>{displayTime(view.trim.endUs - view.trim.startUs)}</strong></p>
@@ -1493,6 +1444,90 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
           </div>
         </form>}
 
+      </section>
+      <section className="studio-step panel" aria-labelledby="studio-frame-heading">
+        <div className="studio-step-head"><span className="studio-step-num" aria-hidden="true">3</span><div><h2 id="studio-frame-heading" tabIndex={-1}>Frame and shape</h2><p className="muted">Choose the output shape, smart reframe, crop and watermark cleanup.</p></div></div>
+    {hasProject && view.sequenceImportAvailable && <label className="panel studio-format">Production format
+      <select value={view.exportPreset} disabled={job !== null} onChange={event => changeFormat(event.target.value as View["exportPreset"])}>
+        <option value="h264Mp4">Match first clip (source size)</option>
+        <option value="widescreen">YouTube, X, LinkedIn · 16:9 · 1920 × 1080</option>
+        <option value="vertical">Shorts, TikTok, Reels, Snapchat · 9:16 · 1080 × 1920</option>
+        <option value="portrait">Instagram feed · 4:5 · 1080 × 1350</option>
+        <option value="square">Square post · 1:1 · 1080 × 1080</option>
+      </select>
+    </label>}
+    {hasProject && view.sequenceImportAvailable && (view.exportPreset === "vertical" || view.exportPreset === "square") && (() => {
+      const label = view.exportPreset === "vertical" ? "9:16" : "1:1";
+      const seconds = Math.max(1, Math.ceil(((clipDurationMs > 0 ? clipDurationMs : 1000) / 60000) * REFRAME_SECONDS_PER_MINUTE + 0.4));
+      const samples = Math.max(1, Math.round(clipDurationMs / 1000 * 2));
+      return <div className="panel studio-reframe-panel">
+        <label className="settings-checkbox">
+          <input type="checkbox" checked={view.smartReframe} disabled={job !== null}
+            onChange={event => void setSmartReframe(event.target.checked)} />
+          Smart reframe
+        </label>
+        <p className="studio-reframe-help">Smart reframe follows the subject with a moving {label} crop window instead of a fixed center crop, so the subject stays in frame. It samples 2 frames per second (about {samples} samples for this clip) and takes about {seconds} s per clip. A thin guide on the preview shows the crop window. Vertical and square exports fill the frame with no black bars; wide stays unchanged.</p>
+        {view.smartReframe && view.reframe && <p className="studio-reframe-status">Ready: {view.reframe.sampleCount} samples at 2 per second, crop center ({view.reframe.firstCenter[0].toFixed(0)}, {view.reframe.firstCenter[1].toFixed(0)}) to ({view.reframe.lastCenter[0].toFixed(0)}, {view.reframe.lastCenter[1].toFixed(0)}) source px, movement {view.reframe.movementPxPerSec.toFixed(1)} px/s, {view.reframe.clampedFrames} frames at the frame edge, subject inside crop in {view.reframe.subjectInsideSamples}/{view.reframe.sampleCount} samples. Analysis took {(view.reframe.analysisMs / 1000).toFixed(1)} s.</p>}
+        {view.smartReframe && !view.reframe && <p className="studio-reframe-status">Smart reframe is on. This clip has no analysis yet. <button type="button" className="secondary" disabled={job !== null} onClick={runReframeAnalysis}>Analyze this clip</button></p>}
+      </div>;
+    })()}
+    {hasProject && view.sequenceImportAvailable &&
+      <CleanupWorkspace key={"cleanup:" + JSON.stringify(view.redactions) + JSON.stringify(view.crop)} regions={view.redactions} crop={view.crop} busy={job !== null} apply={editCleanup} />}
+      </section>
+      <section className="studio-step panel" aria-labelledby="studio-look-heading">
+        <div className="studio-step-head"><span className="studio-step-num" aria-hidden="true">4</span><div><h2 id="studio-look-heading" tabIndex={-1}>Look</h2><p className="muted">Transitions, overlays, logo and intro and outro cards.</p></div></div>
+    {view.sequenceImportAvailable && (view.clips.length > 1 || view.transitions.length > 0) &&
+      <TransitionWorkspace clips={view.clips} transitions={view.transitions} busy={job !== null} edit={editTransition} />}
+    {hasProject && view.sequenceImportAvailable &&
+      <OverlayWorkspace overlays={view.overlays ?? []} busy={job !== null}
+        pick={overlayPick} edit={overlayEdit} toggle={overlayToggle} move={overlayMove} remove={overlayRemove} relink={id => { void overlayRelink(id); }} />}
+    {hasProject && view.sequenceImportAvailable &&
+      <LogoWorkspace key={"logo:" + JSON.stringify(view.logo)} logo={view.logo} busy={job !== null} pick={chooseLogo} edit={editLogo} />}
+        {hasProject && <section className="studio-images" aria-labelledby="studio-images-heading">
+          <h2 id="studio-images-heading" tabIndex={-1}>Intro &amp; outro</h2>
+          <div className="studio-image-cards">
+            {(["intro", "outro"] as const).map(slot => <ImageCardEditor key={slot} slot={slot} card={view[slot]}
+              disabled={job !== null || (isSequence && !view.sequenceImportAvailable)} pick={relink => chooseCard(slot, relink)}
+              apply={settings => editCard(slot, settings)} remove={() => editCard(slot, null)} />)}
+          </div>
+        </section>}
+      </section>
+      <div className="studio-step-pair" id="studio-captions-audio-heading" tabIndex={-1}>
+      <section className="studio-step panel" aria-labelledby="studio-text-heading">
+        <div className="studio-step-head"><span className="studio-step-num" aria-hidden="true">5</span><div><h2 id="studio-text-heading" tabIndex={-1}>Text and captions</h2><p className="muted">Title, captions and styled caption burn-in.</p></div></div>
+    {hasProject && view.sequenceImportAvailable &&
+      <TitleWorkspace key={"title:" + JSON.stringify(view.title)} title={view.title} time={captionTime}
+        duration={Math.floor((view.audio?.programSamples ?? 0) / 48)} busy={job !== null} edit={editTitle} />}
+    {view.captions && <CaptionWorkspace key={view.clips[0]?.id} track={view.captions} time={captionTime}
+      duration={Math.floor((view.audio?.programSamples ?? 0) / 48)} busy={job !== null}
+      edit={editCaption} file={captionFile} setStyle={setCaptionStyle} />}
+    <StyledCaptions busy={job !== null} hasEditor={hasEditor}
+      sourceName={view.sourceName} clipStartMs={clipStartMs} durationMs={clipDurationMs} clipKey={clipKey}
+      transcript={studioTranscript} onTranscriptReady={setStudioTranscript}
+      config={captionConfig} onConfigChange={setCaptionConfig}
+      startText={captionStart} endText={captionEnd} onStartChange={setCaptionStart} onEndChange={setCaptionEnd}
+      cues={styledCues} cuesError={styledCuesError}
+      run={withJob} announce={announce} reportProgress={setProgress} />
+      </section>
+      <section className="studio-step panel" aria-labelledby="studio-audio-heading">
+        <div className="studio-step-head"><span className="studio-step-num" aria-hidden="true">6</span><div><h2 id="studio-audio-heading" tabIndex={-1}>Audio and music</h2><p className="muted">Music bed, narration, dub settings and generated voice.</p></div></div>
+    {view.audio && view.sequenceImportAvailable && <AudioWorkspace audio={view.audio} busy={job !== null}
+      playhead={audioPlayhead()} edit={editAudio} pick={pickAudio} waveform={readWaveform} />}
+    <TranslateDubPanel busy={job !== null} clipStartMs={clipStartMs} clipDurationMs={clipDurationMs}
+      onRefresh={() => void invoke<View>("studio_snapshot").then(next => setView(next)).catch(() => {})}
+      onStatus={announce} />
+      </section>
+      </div>
+      <section className="studio-step panel studio-step-export" aria-labelledby="studio-export-heading">
+        <div className="studio-step-head"><span className="studio-step-num" aria-hidden="true">7</span><div><h2 id="studio-export-heading" tabIndex={-1}>Export</h2><p className="muted">Check the shape and size for your platform, then export the MP4.</p></div></div>
+    {canExport && exportVideo && exportVerdict && <ExportPlatformCheck video={exportVideo} verdict={exportVerdict}
+      platformId={exportPlatform} onPlatformChange={id => { setExportPlatform(id); setExportConfirm(null); }} />}
+        <div className="studio-actions">
+          <button type="button" className="primary" data-testid="studio-export-step" disabled={job !== null || !canExport || unattached || missingLogo || missingOverlays > 0} onClick={() => exportClip()}>Export MP4</button>
+          <span className="muted">The MP4 is saved to your output folder and added to the Asset Library.</span>
+        </div>
+      </section>
+      <MoreOptions signal={String(studioTranscript ? 1 : 0) + (thumb ? "t" : "") + String(view.clips.length) + String(view.selectedClipId ?? "") + String(view.captions?.cues.length ?? 0)}>
         {hasEditor && <section className="panel studio-thumbnail" aria-labelledby="thumbnail-heading">
           <div className="studio-panel-head"><h2 id="thumbnail-heading" tabIndex={-1}>Thumbnail</h2>
             <p className="muted">Use a frame from this video or import an image. Copy the path and choose that file when you upload.</p>
@@ -1519,34 +1554,34 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
           }} />}
         </section>}
 
-        {!isSequence && sequence}
-
-        {hasProject && <section className="studio-images" aria-labelledby="studio-images-heading">
-          <h2 id="studio-images-heading" tabIndex={-1}>Intro &amp; outro</h2>
-          <div className="studio-image-cards">
-            {(["intro", "outro"] as const).map(slot => <ImageCardEditor key={slot} slot={slot} card={view[slot]}
-              disabled={job !== null || (isSequence && !view.sequenceImportAvailable)} pick={relink => chooseCard(slot, relink)}
-              apply={settings => editCard(slot, settings)} remove={() => editCard(slot, null)} />)}
-          </div>
-        </section>}
-      </div>
-      <aside className="panel studio-inspector" id="studio-inspector" hidden={!inspector || !hasProject} aria-labelledby="studio-inspector-heading">
-        <h2 id="studio-inspector-heading" tabIndex={-1}>Media information</h2>
-        {view.media ? <>
-          <dl>
-            <dt>Source</dt><dd>{view.media.filename}</dd>
-            <dt>Duration</dt><dd>{displayTime(view.media.durationUs)}</dd>
-            <dt>Resolution</dt><dd>{view.media.width} × {view.media.height}</dd>
-            <dt>Average frame rate</dt><dd>{view.media.fps}</dd>
-            <dt>Video codec</dt><dd>{view.media.videoCodec}</dd>
-            <dt>Audio codec</dt><dd>{view.media.audioCodec ?? "No audio"}</dd>
-            <dt>File size</dt><dd>{size(view.media.bytes)}</dd>
-          </dl>
-          {!isSequence && <button className="secondary" disabled={job !== null} onClick={() => request("import")}>Replace video</button>}
-        </> : <p className="muted">{hasProject ? "Source not attached." : "No video imported."}</p>}
-      </aside>
+    <ClipFinder busy={job !== null} hasEditor={hasEditor}
+      projectName={view.projectName} sourceName={view.sourceName}
+      durationMs={Math.round((view.media?.durationUs ?? 0) / 1000)}
+      position={compositionMode ? null : position} seek={ready && !compositionMode ? seek : undefined}
+      run={withJob} announce={announce} reportProgress={setProgress}
+      smartReframe={view.smartReframe} onSmartReframeChange={enabled => { void setSmartReframe(enabled); }} />
+    <HighlightFinder busy={job !== null} hasEditor={hasEditor}
+      sourceName={view.sourceName}
+      clipStartMs={clipStartMs}
+      durationMs={clipDurationMs}
+      clipKey={clipKey}
+      transcript={studioTranscript}
+      onTranscriptReady={setStudioTranscript}
+      seek={ready && !compositionMode ? seek : undefined}
+      playRange={ready && !compositionMode ? playRange : undefined}
+      run={withJob} announce={announce} reportProgress={setProgress} />
+    <TranscriptionWorkspace visible={visible} busy={job !== null}
+      hasProject={hasProject} canPlace={Boolean(view.captions && !view.captions.stale)}
+      seek={ready && !compositionMode ? seek : undefined}
+      clipStartMs={view.trim ? Math.round(view.trim.startUs / 1000) : 0}
+      run={withJob} place={placeTranscript} cut={cutTranscript} pauseCut={pauseCut} addHighlight={addHighlightFromTranscript} announce={announce}
+      onTranscript={setStudioTranscript} />
+    <VoiceStudio busy={job !== null} visible={visible} canPlace={view.audio !== null && canExport}
+      remainingSamples={Math.max(0, (view.audio?.programSamples ?? 0) - audioPlayhead())}
+      run={withJob} announce={announce} addToTimeline={addGeneratedNarration}
+      reportPhase={phase => setProgress({ phase, percent: 0 })} />
+      </MoreOptions>
     </div>
-
     <dialog ref={dialog} className="studio-confirm" aria-labelledby="studio-dialog-title" aria-describedby="studio-dialog-details" onCancel={event => { event.preventDefault(); setPending(null); }}>
       <h2 id="studio-dialog-title">Save changes to {view.projectName}?</h2>
       <p id="studio-dialog-details">Your unsaved project edits will be lost if you discard them.</p>

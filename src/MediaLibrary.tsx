@@ -19,8 +19,8 @@ type ProjectState = { schemaVersion: number; name: string; clips: Array<{ id: st
 type ActionPreview = { previewId: string; action: string; title: string; summary: string; inputs: string[]; outputFolder: string; outputs: string[]; outputCount: number; filesNote: string; estimate: string; undoable: boolean; undoNote: string; warning: string; previewUrl?: string | null; projectState: ProjectState };
 type ActionConfirmResult = { jobId: string; action: string; title: string; summary: string; outputs: string[]; undoable: boolean; projectState: ProjectState };
 const cardActions = (row: Row) => isAudio(row.name)
-  ? [["asset_preview", "Preview"], ["asset_send_music", "Use as music"], ["asset_send_sfx", "Use as SFX"], ["asset_add_to_project", "Add to project"], ["asset_save_copy", "Save a copy"], ["asset_show_in_folder", "Show in folder"]]
-  : [["asset_preview", "Preview"], ["asset_send_background", "Use as background"], ["asset_send_clip", "Add as clip"], ["asset_add_to_project", "Add to project"], ["asset_save_copy", "Save a copy"], ["asset_show_in_folder", "Show in folder"]];
+  ? [["asset_preview", "Preview"], ["asset_send_music", "Send to Studio"], ["asset_send_sfx", "Send to Studio · SFX"], ["asset_add_to_project", "Add to project"], ["asset_save_copy", "Download"], ["asset_show_in_folder", "Show in folder"]]
+  : [["asset_preview", "Preview"], ["asset_send_background", "Send to Studio"], ["asset_send_clip", "Send to Studio · clip"], ["asset_add_to_project", "Add to project"], ["asset_save_copy", "Download"], ["asset_show_in_folder", "Show in folder"]];
 const pageSize = 80;
 const isAudio = (name: string) => /\.(wav|mp3|flac|aac|m4a|ogg|opus)$/i.test(name);
 const identityKey=(row:Row)=>[row.id,row.modified,row.bytes].join(":");
@@ -555,7 +555,7 @@ export function MediaLibrary({visible}: {visible: boolean}) {
             className={id === "asset_send_music" || id === "asset_send_background" ? "primary" : "secondary"}
             disabled={!selected.present || busy !== null || actionBusy !== ""}
             onClick={() => void runLibraryAction(selected, id)}>{label}</button>)}
-          <button className="secondary" disabled={busy !== null} onClick={() => void relink()}>Relink original</button>
+          <button className="secondary" disabled={busy !== null} onClick={() => void relink()}>Relink</button>
         </div>
         <details className="library-item-actions"><summary>More video actions</summary><div className="library-actions">
           <button className="secondary" disabled={!selected.present || busy!==null} onClick={()=>void analyze([selected.id],false)}>Read media details</button>

@@ -403,3 +403,23 @@ Still open or limited after 0.20.0:
 - x64 0.20.0 installer, msi and zip are built and released; only the ARM64 build was launched live and checked on this tablet.
 - Old 0.19.0 workflows (saved without media paths) still need media picked once before Start. Old Asset Library entries from 0.19.0 keep their duplicated workflow name in the title.
 - Card mode choices are fit/fill/center on still images; cards are not editable video clips. Speaker turns remain voice-change based, not diarization.
+
+## 0.21.0 - app flow and organisation (January 2, 2027)
+
+Closed or improved in 0.21.0 (live on installed ARM64 app, evidence `.toolchain/mission-061/`):
+
+- Main path strip on every page: Find media -> Studio -> Captions and audio -> Export -> Library, with Step X of 5 and one Next button. Home flow has the same five steps and links. All five steps and Next were clicked on the installed app.
+- Studio is grouped in work order: Source, Trim, Frame and shape, Look, Text and captions, Audio and music, Export. Advanced tools sit in one More options fold that opens by itself when an advanced value changes. Nothing was removed; the page-by-page before/after map is Part 8 of the click check doc.
+- Tube and Asset Library share one tab component, order, names and result-card layout. Same words are used for the same actions: Download, Send to Studio, Send to library, Relink, Save.
+- Assistant pending replies appear as a normal assistant message in the chat list with one plain pending line; failed replies show one plain failed line.
+- Live Studio export after reorganisation: 700,164 B, 29.000 s, 29 frames, 1 fps, 320x180, H.264 + AAC stereo 48,000 Hz. Live saved workflow run after reorganisation: 612,349 B, 20.000 s, 600 frames, 30 fps, 1080x1920, H.264 + AAC stereo 48,000 Hz, with intro and outro cards still visible at 0.5 s and 19.5 s.
+
+Still open or limited after 0.21.0:
+
+- Old 0.19.0 workflows saved without media paths still need media picked once before Start.
+- Old 0.19.0 Asset Library entries still show the workflow name twice in the title; new outputs show it once.
+- Piper and Whisper are still missing (assistant tool check: 4 of 6 found: Ollama, FFmpeg, FFprobe, yt-dlp). No new speech synthesis is claimed.
+- Freesound API key is still missing in this profile; YouTube key is saved; Pixabay, Pexels, Giphy, Openverse and Wikimedia Commons are ready.
+- x64 0.21.0 is built and released but not launched live on this ARM64 tablet.
+- Assistant pending replies stay in pending state until Continue or Cancel; the checked reply was visible in the chat list but was cancelled, so it was not saved as a confirmed chat turn.
+- Studio export of a fresh project showed the default save name `XEN clip.mp4` in this test; the output was moved to the proof folder and measured.

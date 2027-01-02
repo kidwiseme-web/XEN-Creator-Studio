@@ -109,7 +109,7 @@ export function OverlayWorkspace({ overlays, busy, pick, edit, toggle, move, rem
             </div>
             <div className="library-actions">
               {layer.asset && layer.linked === false && <button type="button" className="secondary" disabled={busy}
-                aria-label={"Locate original image for " + label} onClick={() => relink(layer.id)}>Locate original image</button>}
+                aria-label={"Relink image " + label} onClick={() => relink(layer.id)}>Relink image</button>}
               <button type="button" className="secondary" disabled={busy || layer.ordering === 0} onClick={() => move(layer.id, "up")}>Move up</button>
               <button type="button" className="secondary" disabled={busy || layer.ordering >= overlays.length - 1} onClick={() => move(layer.id, "down")}>Move down</button>
               <button type="button" className="secondary" disabled={busy} onClick={() => remove(layer.id)}>Delete layer</button>

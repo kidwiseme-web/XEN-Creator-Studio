@@ -263,3 +263,21 @@ Honest limits and next work:
 - Pause-based turn detection is not diarization. It was verified only on a clean two-speaker clip with 0.75 s pauses. Three or more speakers, crosstalk and background music are untested; this is the next stress test before any broad claim.
 - The nearest-pitch heuristic can assign a far voice when the closest voice is already used (the 198 Hz speaker got the 116 Hz voice). Voice choice needs a better matching rule and a multi-voice test set.
 - Whisper tiny.en is English only. Piper is wired but its binaries/voices are not installed on the tablet or bundled; the live test used Piper 1.9.3 from `.toolchain/mission-056/piper-venv`. OpenAI-compatible endpoint translation and x64 runtime remain unverified live. Burn-in uses the existing styled-captions path on the source clip, not the dub track. Piper synthesis duration varies slightly per run, so overflow numbers vary by a few ms on reruns. The command-confirm failure appends a generic next-step sentence after the one plain missing-model line.
+
+## 0.15.0 honest capability gaps (many-speaker stress test, January 1, 2027)
+
+Measured live on installed Windows ARM64 0.15.0 against 9 real VoxConverse clips (3-6 speakers, crosstalk, rapid interjections, constructed music bed, constructed room noise). Full table and clip names: `test-fixtures/stress-015/RESULTS.md`.
+
+Resolved or improved:
+- Turn segmentation now splits continuous speech on voice-character change using pitch, brightness and energy from short windows; boundary F1 0.466 -> 0.566 and recall 0.370 -> 0.553.
+- Speaker grouping is fixed-rule, data-driven, and marks weak evidence uncertain; missed speakers 23 -> 11 across the set.
+- Voice matching uses pitch plus brightness plus rate with a reuse penalty and records the reason; the 0.14 far-voice case (198 Hz speaker given 116 Hz when a closer 125 Hz voice existed) no longer happens, and 5 Spanish voices worked live on a 5-group clip.
+- Overlap is flagged, never quietly assigned: truth overlap segments flagged 0 -> 7 of 94; wrongly covered by one unflagged turn 63 -> 51.
+
+Still broken / not solved:
+- This is still turn detection from voice change, not true diarization. Overlap detection is weak: 7 of 94 overlap segments flagged; crosstalk clips 05 and 06 flagged 0 and 1 of 13/10, and overlapping speech is often split into turns for one speaker.
+- Speaker counts are still wrong: exact on 1 of 9 clips in both 0.14 and 0.15. 5-speaker clip 5 -> 4; 6-speaker clips 6 -> 3, 6 -> 4, 6 -> 3; clips 01, 02, 09 get 1-2 extra speakers; 08 music stays at 1 speaker.
+- Passing the 5-speaker clip reliably needs a real offline diarization model with a redistributable licence. None is bundled in 0.15.0 (a capable model is tens to hundreds of MB and has licence constraints; the current code has no model runtime for diarization).
+- Background music (three sine tones at 110/165/220 Hz) still dominates pitch/brightness and gives 1 speaker, 12 turns from 5 truth segments.
+- Bundled Whisper tiny.en still rejects some valid windows with "The engine returned invalid caption data." (4 stress windows excluded for this reason; engine validation bug not fixed).
+- Dubbing a 19-turn stress clip stretches 10 turns past 1.15x and trims 7 tails; worst trimmed remainder 18 ms in the final run.

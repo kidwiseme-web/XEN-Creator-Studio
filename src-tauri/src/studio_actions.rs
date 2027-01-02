@@ -181,7 +181,7 @@ pub(crate) fn action_catalog() -> Vec<ActionSpec> {
         ActionSpec {
             id: TRANSLATE_DUB.into(),
             title: "Translate and dub".into(),
-            description: "Turn the current Studio transcript into a translated dub and translated SRT/VTT captions. Keeps the original audio, transcript and captions, uses pause-based speaker turns, measured-pitch Piper voices and a cached per-turn translation the user can edit.".into(),
+            description: "Turn the current Studio transcript into a translated dub and translated SRT/VTT captions. Keeps the original audio, transcript and captions, uses pause plus voice-change speaker turns, measured pitch and brightness Piper voices and a cached per-turn translation the user can edit.".into(),
             group: "Studio".into(),
             inputs: vec![input("language", "language"), optional_input("mode", "mode")],
             outputs: vec!["Dubbed WAV audio track".into(), "Translated SRT captions".into(), "Translated VTT captions".into(), "Studio project change".into()],

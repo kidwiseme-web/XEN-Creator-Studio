@@ -2,15 +2,15 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 
-type Speaker = { id: string; label: string; pitchHz: number; rateWps: number };
+type Speaker = { id: string; label: string; pitchHz: number; rateWps: number; brightnessHz?: number };
 type Turn = {
   id: string; speakerId: string; startMs: number; endMs: number;
   pauseBeforeMs: number; pauseAfterMs: number; energyDb: number; pitchHz: number;
-  wordsPerSecond: number; sourceText: string; translatedText: string; translationState: string;
+  wordsPerSecond: number; brightnessHz?: number; uncertain?: boolean; overlap?: boolean; sourceText: string; translatedText: string; translationState: string;
 };
 type VoiceChoice = {
   speakerId: string; speakerLabel: string; speakerPitchHz: number; speakerRateWps: number;
-  voice: string; voicePath: string; voicePitchHz: number; voiceRateWps: number; reason: string;
+  voice: string; voicePath: string; voicePitchHz: number; voiceRateWps: number; speakerBrightnessHz?: number; voiceBrightnessHz?: number; reused?: boolean; reason: string;
 };
 type Bucket = { label: string; turns: number };
 type Timing = {
@@ -45,9 +45,11 @@ function TurnRow({ turn, speaker, busy, save }: {
   return <li className="dub-turn" data-testid={"dub-turn-" + turn.id} data-speaker={turn.speakerId}>
     <div className="dub-turn-meta">
       <strong>{label} · {turn.speakerId}</strong>
+      {turn.overlap && <span className="dub-state" data-testid={"dub-overlap-" + turn.id}>overlap flagged, not separated</span>}
+      {turn.uncertain && !turn.overlap && <span className="dub-state" data-testid={"dub-uncertain-" + turn.id}>uncertain speaker</span>}
       <span>{(turn.startMs / 1000).toFixed(2)}s – {(turn.endMs / 1000).toFixed(2)}s</span>
       <span>pause before {turn.pauseBeforeMs} ms · after {turn.pauseAfterMs} ms</span>
-      <span>F0 {turn.pitchHz.toFixed(0)} Hz · {turn.energyDb.toFixed(1)} dB · {turn.wordsPerSecond.toFixed(2)} w/s</span>
+      <span>F0 {turn.pitchHz.toFixed(0)} Hz · brightness {(turn.brightnessHz ?? 0).toFixed(0)} Hz · {turn.energyDb.toFixed(1)} dB · {turn.wordsPerSecond.toFixed(2)} w/s</span>
       <span className="dub-state">{turn.translationState}</span>
     </div>
     <p className="dub-source">{turn.sourceText}</p>
@@ -213,7 +215,7 @@ export function TranslateDubPanel({ busy, clipStartMs, clipDurationMs, onRefresh
       <h2 id="studio-dub-heading">Translate &amp; dub</h2>
       <p className="muted">One flow: speaker turns from the existing transcript, per-turn translation, measured-pitch Piper voices, timing fit and translated SRT/VTT captions. Original audio, transcript and captions stay in the project.</p>
     </div>
-    <p className="dub-disclaimer" data-testid="dub-disclaimer">{view?.sourceNote || "Speaker turns come from the existing transcript with pause, energy and pitch measures. This is pause-based turn detection, not a diarization model."}</p>
+    <p className="dub-disclaimer" data-testid="dub-disclaimer">{view?.sourceNote || "Speaker turns use pause plus voice-change features (pitch, brightness, energy) from the existing transcript. This is turn detection from voice change, not true diarization; overlap is flagged, not separated, and uncertain turns are marked."}</p>
     <div className="studio-actions dub-controls">
       <label>Translate into <input data-testid="dub-language" value={language} disabled={disabled} maxLength={40} onChange={event => setLanguage(event.target.value)} /></label>
       <label className="settings-checkbox"><input type="checkbox" checked={includeLabels} disabled={disabled} onChange={event => setIncludeLabels(event.target.checked)} /> Speaker labels in captions</label>
@@ -240,10 +242,10 @@ export function TranslateDubPanel({ busy, clipStartMs, clipDurationMs, onRefresh
     {notice && <p className="message notice" data-testid="dub-notice">{notice}</p>}
 
     {speakers.length > 0 && <div className="dub-speakers">
-      <h3>Speakers (pause-based turns, not a diarization model)</h3>
+      <h3>Speakers (voice-change turns, not true diarization)</h3>
       <ul className="dub-speaker-list">
         {speakers.map(speaker => <li key={speaker.id} data-testid={"dub-speaker-" + speaker.id}>
-          <strong>{speaker.id}</strong> “{speaker.label}” · median F0 {speaker.pitchHz.toFixed(0)} Hz · rate {speaker.rateWps.toFixed(2)} w/s
+          <strong>{speaker.id}</strong> “{speaker.label}” · median F0 {speaker.pitchHz.toFixed(0)} Hz · brightness {(speaker.brightnessHz ?? 0).toFixed(0)} Hz · rate {speaker.rateWps.toFixed(2)} w/s
         </li>)}
       </ul>
       <div className="studio-actions">
@@ -271,7 +273,7 @@ export function TranslateDubPanel({ busy, clipStartMs, clipDurationMs, onRefresh
     </div>}
 
     {view && view.voiceChoices.length > 0 && <div className="dub-voices">
-      <h3>Voice matching (measured pitch, one different voice per speaker)</h3>
+      <h3>Voice matching (measured pitch and brightness, with reuse noted)</h3>
       <ul>{view.voiceChoices.map(choice => <li key={choice.speakerId} data-testid={"dub-voice-" + choice.speakerId}>
         <strong>{choice.speakerLabel}</strong> → <strong>{choice.voice}</strong> · {choice.reason}
       </li>)}</ul>

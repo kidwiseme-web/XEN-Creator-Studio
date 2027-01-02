@@ -759,3 +759,13 @@ Honest limits:
 Release assets (0.14.0):
 - ARM64: zip 247,541,209 `2784F0976C25C6F6DB3B94B51D88DA004D6E2156B0293FF935A221C5C23F512B`; setup 199,405,978 `BF5E35F673EB61241831A076012242CA5FC9491D2A0E850017F1815384A2A485`; msi 247,710,076 `9AE3B0287E4266871607EF8C6D7829652AB27E05182F4DB6DFD983220FB3855B`.
 - x64: zip 296,348,229 `DF0291B62BCA00CA482E3B4B9D3EA5456DBE906F1ED4D96E400086C51E2E0EF2`; setup 239,460,466 `128EDC31E91B0E4F813215D0BF071D8C27F738E9F4B08D38102D36D0CCD2A30A`; msi 296,165,756 `C46D36D3B14F8B5360A3A7CE9375FB2D7353F19472A74C8CD33FB4604613088F`.
+
+# Mission 0.15.0 — many-speaker handling, proven on real stress audio (January 1, 2027)
+
+- Stress set built first: `test-fixtures/stress-015/` has 9 scored real VoxConverse v0.3 test clips (CC BY 4.0, 3-6 speakers, two crosstalk, rapid interjections, music bed, room noise) with written truth, sources, licences and an evaluator. Constructed mixes and Whisper-rejected windows are disclosed in `RESULTS.md` and `truth.json`.
+- 0.14.0 baseline measured live on installed ARM64: boundary F1 0.466, missed speakers 23, extra 2, exact speaker count 1/9, overlap truth segments wrongly single-speaker 63/94, flagged 0.
+- 0.15.0 changes: split turns on voice-character change inside cues plus pause; fixed-rule pitch/brightness/energy speaker grouping with uncertain flag; overlap flag from dual nearby pitch peaks, overlap turns never update centroids; pitch+brightness+rate voice matching with reuse penalty and recorded reason; plain "not true diarization" wording in UI and docs.
+- Re-measured live on installed ARM64 0.15.0: boundary F1 0.566, missed 11, extra 4, exact 1/9, overlap wrong 51/94, flagged 7/94. 5-speaker clip 5 -> 4; 6-speaker clips 6 -> 3/4; music clip still 1 speaker. Results and failures: `test-fixtures/stress-015/RESULTS.md` and `docs/engineering/XEN_CAPABILITY_GAPS_2026.md`.
+- Live Assistant (`assistant_chat` + `assistant_continue`) and Command bar (`translate_dub` preview + confirm) both ran the new speaker path on the 3-speaker stress clip with 5 installed Spanish Piper voices, producing a 29.00 s dub WAV (2,784,044 bytes), SRT and VTT; voice choices recorded pitch, brightness, rate, reuse and reasons.
+- Checks: `npx tsc --noEmit` exit 0; native tests 163 passed / 0 failed / 49 ignored. ARM64 installer built and installed live; x64 built and packaged but not launched live.
+- Honest limit: still turn detection from voice change, not diarization. A small offline diarization model with a redistributable licence is needed for reliable 5-speaker handling; none is bundled in 0.15.0.

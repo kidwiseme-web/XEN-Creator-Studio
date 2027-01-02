@@ -1,5 +1,6 @@
-//! 0.14.0 translation and dubbing: pause-based speaker turns, per-turn translation,
-//! measured-pitch Piper voice matching, timing fit and translated captions.
+//! 0.15.0 translation and dubbing: pause plus voice-change speaker turns,
+//! data-driven speaker grouping with uncertain and overlap flags, pitch plus
+//! timbre Piper voice matching, timing fit and translated captions.
 
 use super::{audio, run_worker, AppState, Project, Studio};
 use crate::assistant::{self, ActionOutcome, TranslationBackend};
@@ -32,6 +33,8 @@ pub(crate) struct DubSpeaker {
     pub label: String,
     pub pitch_hz: f64,
     pub rate_wps: f64,
+    #[serde(default)]
+    pub brightness_hz: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -46,6 +49,12 @@ pub(crate) struct DubTurn {
     pub energy_db: f64,
     pub pitch_hz: f64,
     pub words_per_second: f64,
+    #[serde(default)]
+    pub brightness_hz: f64,
+    #[serde(default)]
+    pub uncertain: bool,
+    #[serde(default)]
+    pub overlap: bool,
     pub source_text: String,
     pub translated_text: String,
     #[serde(default)]
@@ -63,6 +72,12 @@ pub(crate) struct VoiceChoice {
     pub voice_path: String,
     pub voice_pitch_hz: f64,
     pub voice_rate_wps: f64,
+    #[serde(default)]
+    pub speaker_brightness_hz: f64,
+    #[serde(default)]
+    pub voice_brightness_hz: f64,
+    #[serde(default)]
+    pub reused: bool,
     pub reason: String,
 }
 
@@ -465,17 +480,28 @@ fn median(mut values: Vec<f64>) -> f64 {
     if values.len() % 2 == 0 { (values[mid - 1] + values[mid]) / 2.0 } else { values[mid] }
 }
 
-/// Median F0 across voiced frames, measured by autocorrelation. No model is used.
-fn measure_pitch_hz(samples: &[i16], rate: u32) -> f64 {
+#[derive(Clone, Copy, Default)]
+struct PitchDetail {
+    pitch: f64,
+    confidence: f64,
+    dual_fraction: f64,
+}
+
+/// Pitch, autocorrelation confidence and the share of voiced frames with a
+/// second strong pitch peak (an overlap cue). No model is used.
+fn measure_pitch_detail(samples: &[i16], rate: u32) -> PitchDetail {
     let rate = rate as f64;
     let frame = ((rate * 0.040) as usize).max(160);
     let hop = ((rate * 0.020) as usize).max(80);
     let min_lag = ((rate / 400.0) as usize).max(2);
     let max_lag = ((rate / 60.0) as usize).max(min_lag + 1);
-    let mut values = Vec::new();
     if samples.len() < frame {
-        return 0.0;
+        return PitchDetail::default();
     }
+    let mut values = Vec::new();
+    let mut conf_sum = 0.0;
+    let mut voiced = 0usize;
+    let mut dual = 0usize;
     let mut offset = 0usize;
     while offset + frame <= samples.len() && values.len() < 4000 {
         let frame_samples = &samples[offset..offset + frame];
@@ -487,7 +513,10 @@ fn measure_pitch_hz(samples: &[i16], rate: u32) -> f64 {
             if energy0 > 1.0 {
                 let mut best_lag = 0usize;
                 let mut best = 0.0f64;
-                for lag in min_lag..=max_lag.min(frame / 2) {
+                let mut second = 0.0f64;
+                let upper = max_lag.min(frame / 2);
+                let mut norms = Vec::with_capacity(upper.saturating_sub(min_lag) + 1);
+                for lag in min_lag..=upper {
                     let mut num = 0.0;
                     let mut den = 0.0;
                     for index in 0..(frame - lag) {
@@ -495,12 +524,25 @@ fn measure_pitch_hz(samples: &[i16], rate: u32) -> f64 {
                         den += centered[index + lag] * centered[index + lag];
                     }
                     let norm = if den > 1.0 { num / (energy0 * den).sqrt() } else { 0.0 };
+                    norms.push(norm);
                     if norm > best {
                         best = norm;
                         best_lag = lag;
                     }
                 }
                 if best > 0.32 && best_lag > 0 {
+                    for (offset_lag, norm) in norms.iter().enumerate() {
+                        let lag = min_lag + offset_lag;
+                        let near = (best_lag as f64 * 0.55) as usize..=(best_lag as f64 * 1.45) as usize;
+                        if near.contains(&lag) && lag.abs_diff(best_lag) >= (best_lag / 6).max(1) {
+                            if *norm > second { second = *norm; }
+                        }
+                    }
+                    voiced += 1;
+                    conf_sum += best;
+                    if best > 0.42 && second > 0.74 * best && second > 0.30 {
+                        dual += 1;
+                    }
                     let hz = rate / best_lag as f64;
                     if (60.0..=400.0).contains(&hz) {
                         values.push(hz);
@@ -510,7 +552,57 @@ fn measure_pitch_hz(samples: &[i16], rate: u32) -> f64 {
         }
         offset += hop;
     }
-    median(values)
+    PitchDetail {
+        pitch: median(values),
+        confidence: if voiced > 0 { conf_sum / voiced as f64 } else { 0.0 },
+        dual_fraction: if voiced > 0 { dual as f64 / voiced as f64 } else { 0.0 },
+    }
+}
+
+/// Median F0 across voiced frames, measured by autocorrelation. No model is used.
+fn measure_pitch_hz(samples: &[i16], rate: u32) -> f64 {
+    measure_pitch_detail(samples, rate).pitch
+}
+
+/// Spectral centroid brightness from band energies (100 Hz to 3.8 kHz).
+/// This second feature separates voices with similar pitch.
+fn measure_brightness_hz(samples: &[i16], rate: u32) -> f64 {
+    let rate = rate as f64;
+    let frame = ((rate * 0.040) as usize).max(160);
+    let hop = ((rate * 0.040) as usize).max(80);
+    if samples.len() < frame {
+        return 0.0;
+    }
+    let bands: Vec<f64> = (0..=18).map(|index| 100.0 + index as f64 * 200.0).filter(|hz| *hz < rate / 2.0).collect();
+    if bands.is_empty() {
+        return 0.0;
+    }
+    let mut sum_weighted = 0.0;
+    let mut sum_power = 0.0;
+    let mut offset = 0usize;
+    let mut frames = 0usize;
+    while offset + frame <= samples.len() && frames < 2000 {
+        let body = &samples[offset..offset + frame];
+        if rms_db(body) > -45.0 {
+            for band in &bands {
+                let step = 2.0 * std::f64::consts::PI * band / rate;
+                let mut re = 0.0;
+                let mut im = 0.0;
+                for (index, sample) in body.iter().enumerate() {
+                    let angle = step * index as f64;
+                    let value = *sample as f64;
+                    re += value * angle.cos();
+                    im -= value * angle.sin();
+                }
+                let power = re * re + im * im;
+                sum_weighted += band * power;
+                sum_power += power;
+            }
+            frames += 1;
+        }
+        offset += hop;
+    }
+    if sum_power > 1.0 && frames > 0 { sum_weighted / sum_power } else { 0.0 }
 }
 
 fn slice_ms(pcm: &[i16], start_ms: u64, end_ms: u64, rate: u32) -> &[i16] {
@@ -521,6 +613,174 @@ fn slice_ms(pcm: &[i16], start_ms: u64, end_ms: u64, rate: u32) -> &[i16] {
 
 fn word_count(text: &str) -> usize {
     text.split_whitespace().filter(|word| word.chars().any(|ch| ch.is_alphanumeric())).count()
+}
+
+#[derive(Clone, Copy, Default)]
+struct VoiceFeature {
+    pitch: f64,
+    brightness: f64,
+    energy: f64,
+    confidence: f64,
+    dual: f64,
+}
+
+fn voice_feature(pcm: &[i16], start_ms: u64, end_ms: u64) -> VoiceFeature {
+    let body = slice_ms(pcm, start_ms, end_ms, TURN_RATE);
+    if body.is_empty() {
+        return VoiceFeature { energy: -90.0, ..Default::default() };
+    }
+    let detail = measure_pitch_detail(body, TURN_RATE);
+    VoiceFeature {
+        pitch: detail.pitch,
+        brightness: measure_brightness_hz(body, TURN_RATE),
+        energy: rms_db(body),
+        confidence: detail.confidence,
+        dual: detail.dual_fraction,
+    }
+}
+
+fn change_score(left: &VoiceFeature, right: &VoiceFeature) -> f64 {
+    let mut score = 0.0;
+    if left.pitch > 0.0 && right.pitch > 0.0 {
+        let semitones = (left.pitch / right.pitch).ln().abs() / std::f64::consts::LN_2;
+        score += semitones / 0.16;
+    } else if (left.pitch > 0.0) != (right.pitch > 0.0) {
+        score += 0.8;
+    }
+    if left.brightness > 0.0 && right.brightness > 0.0 {
+        score += ((left.brightness - right.brightness).abs() / (0.5 * (left.brightness + right.brightness) + 150.0)) / 0.28;
+    }
+    score += (left.energy - right.energy).abs() / 6.0 * 0.4;
+    if left.energy < -48.0 || right.energy < -48.0 {
+        score += 1.2;
+    }
+    score
+}
+
+fn split_cue_text(text: &str, spans: &[(u64, u64)]) -> Vec<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if spans.is_empty() {
+        return Vec::new();
+    }
+    if words.is_empty() {
+        return vec![String::new(); spans.len()];
+    }
+    if spans.len() == 1 || words.len() < spans.len() * 2 {
+        return vec![text.trim().to_string()];
+    }
+    let total_start = spans[0].0;
+    let total_end = spans[spans.len() - 1].1;
+    let total = total_end.saturating_sub(total_start).max(1) as f64;
+    let mut result = Vec::new();
+    let mut cursor = 0usize;
+    for (index, (_, end)) in spans.iter().enumerate() {
+        let remaining = spans.len() - index - 1;
+        let fraction = (*end - total_start) as f64 / total;
+        let mut end_index = (words.len() as f64 * fraction).round() as usize;
+        end_index = end_index.min(words.len().saturating_sub(remaining)).max(cursor);
+        result.push(words[cursor..end_index].join(" "));
+        cursor = end_index;
+    }
+    if cursor < words.len() {
+        if let Some(last) = result.last_mut() {
+            if !last.is_empty() {
+                last.push(' ');
+            }
+            last.push_str(&words[cursor..].join(" "));
+        }
+    }
+    result
+}
+
+/// Split one transcript cue when voice character changes inside continuous
+/// speech or when the audio has an internal pause. Uses short windows and
+/// compares smoothed left/right voice features so a single noisy window does
+/// not create a boundary.
+fn split_cue_audio(pcm: &[i16], start_ms: u64, end_ms: u64, text: &str) -> Vec<(u64, u64, String, VoiceFeature)> {
+    let duration = end_ms.saturating_sub(start_ms);
+    if duration <= 600 || word_count(text) < 3 {
+        return vec![(start_ms, end_ms, text.to_string(), voice_feature(pcm, start_ms, end_ms))];
+    }
+    let win = 400u64;
+    let hop = 200u64;
+    let mut times = Vec::new();
+    let mut features = Vec::new();
+    let mut pos = start_ms;
+    while pos + win <= end_ms {
+        times.push(pos + win / 2);
+        features.push(voice_feature(pcm, pos, pos + win));
+        pos += hop;
+    }
+    if features.len() < 5 {
+        return vec![(start_ms, end_ms, text.to_string(), voice_feature(pcm, start_ms, end_ms))];
+    }
+    let mut peaks: Vec<(usize, f64)> = Vec::new();
+    for index in 2..features.len().saturating_sub(2) {
+        let left = &features[index - 2..=index];
+        let right = &features[index + 1..=index + 2.min(features.len() - index - 1)];
+        let mean_pitch = |slice: &[VoiceFeature]| {
+            let values: Vec<f64> = slice.iter().filter(|item| item.pitch > 0.0).map(|item| item.pitch).collect();
+            if values.is_empty() { 0.0 } else { values.iter().sum::<f64>() / values.len() as f64 }
+        };
+        let mean_b = |slice: &[VoiceFeature]| {
+            let values: Vec<f64> = slice.iter().filter(|item| item.brightness > 0.0).map(|item| item.brightness).collect();
+            if values.is_empty() { 0.0 } else { values.iter().sum::<f64>() / values.len() as f64 }
+        };
+        let mean_e = |slice: &[VoiceFeature]| slice.iter().map(|item| item.energy).sum::<f64>() / slice.len() as f64;
+        let lp = mean_pitch(left); let rp = mean_pitch(right);
+        let lb = mean_b(left); let rb = mean_b(right);
+        let le = mean_e(left); let re = mean_e(right);
+        let (pitch_st, bright_rel) = if lp > 0.0 && rp > 0.0 {
+            ((lp / rp).ln().abs() / std::f64::consts::LN_2, (lb - rb).abs() / (0.5 * (lb + rb) + 200.0))
+        } else { (0.0, 0.0) };
+        let energy_step = (le - re).abs();
+        // Require a real voice-character change: pitch movement, or brightness
+        // plus some pitch movement. Energy alone never splits a voice.
+        let voice_change = pitch_st >= 0.18 || (pitch_st >= 0.08 && bright_rel >= 0.42);
+        let silence_dip = features[index].energy < -44.0 && features[index - 1].energy > -38.0 && features[index + 1].energy > -38.0;
+        if silence_dip {
+            peaks.push((index, 3.0));
+        } else if voice_change {
+            let score = pitch_st / 0.20 + bright_rel / 0.38 + energy_step / 12.0 * 0.5;
+            if score >= 1.45 {
+                peaks.push((index, score));
+            }
+        }
+    }
+    peaks.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+    let mut boundaries: Vec<u64> = Vec::new();
+    for (index, _) in peaks {
+        if boundaries.len() >= 5 { break; }
+        let boundary = times[index];
+        if boundary < start_ms + 700 || boundary + 700 > end_ms { continue; }
+        if boundaries.iter().any(|value| value.abs_diff(boundary) < 700) { continue; }
+        boundaries.push(boundary);
+    }
+    boundaries.sort_unstable();
+    if boundaries.is_empty() {
+        return vec![(start_ms, end_ms, text.to_string(), voice_feature(pcm, start_ms, end_ms))];
+    }
+    let mut spans: Vec<(u64, u64)> = Vec::new();
+    let mut cursor = start_ms;
+    for boundary in &boundaries {
+        spans.push((cursor, *boundary));
+        cursor = *boundary;
+    }
+    spans.push((cursor, end_ms));
+    let texts = split_cue_text(text, &spans);
+    if texts.len() == 1 {
+        return vec![(start_ms, end_ms, text.to_string(), voice_feature(pcm, start_ms, end_ms))];
+    }
+    let mut result = Vec::new();
+    for ((seg_start, seg_end), seg_text) in spans.into_iter().zip(texts.into_iter()) {
+        if seg_text.trim().is_empty() { continue; }
+        result.push((seg_start, seg_end, seg_text, voice_feature(pcm, seg_start, seg_end)));
+    }
+    if result.is_empty() {
+        vec![(start_ms, end_ms, text.to_string(), voice_feature(pcm, start_ms, end_ms))]
+    } else {
+        result
+    }
 }
 
 fn analyze_turns(project: &Project, pcm: &[i16], target_language: &str, code: &str) -> Result<(Vec<DubSpeaker>, Vec<DubTurn>), String> {
@@ -536,74 +796,110 @@ fn analyze_turns(project: &Project, pcm: &[i16], target_language: &str, code: &s
         return Err("This transcript has more than 400 turns. Split it or use a shorter clip first. Nothing changed.".into());
     }
     let duration_ms = wav_duration_ms(pcm.len(), TURN_RATE);
-    let mut raw = Vec::new();
-    for (index, cue) in cues.iter().enumerate() {
+    struct RawTurn {
+        start_ms: u64,
+        end_ms: u64,
+        energy_db: f64,
+        pitch_hz: f64,
+        brightness_hz: f64,
+        confidence: f64,
+        overlap: bool,
+        wps: f64,
+        text: String,
+    }
+    let mut raw: Vec<RawTurn> = Vec::new();
+    for cue in cues.iter() {
         let start_ms = cue.start_ms.min(duration_ms);
         let end_ms = cue.end_ms.min(duration_ms);
         if end_ms <= start_ms { continue; }
         let body = slice_ms(pcm, start_ms, end_ms, TURN_RATE);
         if body.is_empty() { continue; }
-        let energy_db = rms_db(body);
-        if energy_db <= -60.0 { continue; }
-        let pitch_hz = measure_pitch_hz(body, TURN_RATE);
+        if rms_db(body) <= -60.0 { continue; }
         let text = cue.text.trim().chars().take(MAX_TEXT).collect::<String>();
         if text.is_empty() { continue; }
-        let seconds = (end_ms - start_ms) as f64 / 1000.0;
-        let wps = if seconds > 0.0 { word_count(&text) as f64 / seconds } else { 0.0 };
-        let pause_before_ms = if index == 0 { start_ms } else { cue.start_ms.saturating_sub(cues[index - 1].end_ms) };
-        raw.push((start_ms, end_ms, pause_before_ms, energy_db, pitch_hz, wps, text));
+        for (seg_start, seg_end, seg_text, feat) in split_cue_audio(pcm, start_ms, end_ms, &text) {
+            if seg_text.trim().is_empty() || seg_end <= seg_start { continue; }
+            if raw.len() >= MAX_TURNS + 200 { break; }
+            let seconds = (seg_end - seg_start) as f64 / 1000.0;
+            let wps = if seconds > 0.0 { word_count(&seg_text) as f64 / seconds } else { 0.0 };
+            raw.push(RawTurn {
+                start_ms: seg_start,
+                end_ms: seg_end,
+                energy_db: feat.energy,
+                pitch_hz: feat.pitch,
+                brightness_hz: feat.brightness,
+                confidence: feat.confidence,
+                overlap: feat.dual >= 0.30 && (seg_end - seg_start) >= 400,
+                wps,
+                text: seg_text,
+            });
+        }
     }
     if raw.is_empty() {
         return Err("The transcript has no audible speech to analyze for speakers. Nothing changed.".into());
     }
-    // Speaker ids: deterministic pause/energy/pitch heuristic, not a diarization model.
-    struct Centroid { id: String, pitch: f64, energy: f64, weight: f64 }
+    raw.sort_by_key(|item| item.start_ms);
+    // Speaker grouping: fixed threshold rule on pitch, brightness and energy.
+    // Weak matches become uncertain instead of being forced into a neighbour.
+    struct Centroid { id: String, pitch: f64, brightness: f64, energy: f64, weight: f64 }
+    const CREATE_SCORE: f64 = 0.95;
+    const UNCERTAIN_SCORE: f64 = 0.65;
     let mut centroids: Vec<Centroid> = Vec::new();
     let mut assigned: Vec<String> = Vec::new();
-    for (index, item) in raw.iter().enumerate() {
-        let (_, _, pause_before, energy, pitch, _, _) = item;
+    let mut uncertain_flags: Vec<bool> = Vec::new();
+    for item in raw.iter() {
         let mut best: Option<(usize, f64)> = None;
         for (ci, centroid) in centroids.iter().enumerate() {
-            let pitch_gap = if pitch > &0.0 && centroid.pitch > 0.0 { (pitch - centroid.pitch).abs() } else { 0.0 };
-            let mut score = pitch_gap / 22.0 + (energy - centroid.energy).abs() / 7.0;
-            // A long pause after a different-looking turn is weaker evidence for the same speaker.
-            if index > 0 && *pause_before >= 600 { score += 0.15; }
+            let pitch_gap = if item.pitch_hz > 0.0 && centroid.pitch > 0.0 {
+                (item.pitch_hz / centroid.pitch).ln().abs() / std::f64::consts::LN_2
+            } else { 0.35 };
+            let bright_gap = if item.brightness_hz > 0.0 && centroid.brightness > 0.0 {
+                (item.brightness_hz - centroid.brightness).abs() / (0.5 * (item.brightness_hz + centroid.brightness) + 150.0)
+            } else { 0.20 };
+            let energy_gap = (item.energy_db - centroid.energy).abs() / 8.0;
+            let score = pitch_gap * 2.2 + bright_gap * 1.4 + energy_gap * 0.35;
             if best.is_none_or(|(_, value)| score < value) { best = Some((ci, score)); }
         }
+        let allow_new = !item.overlap && centroids.len() < MAX_SPEAKERS;
         let chosen = match best {
-            Some((ci, score)) if score <= 1.8 => {
-                let centroid = &mut centroids[ci];
-                let weight = centroid.weight + 1.0;
-                if *pitch > 0.0 {
-                    centroid.pitch = (centroid.pitch * centroid.weight + pitch) / weight;
+            Some((ci, score)) if score <= CREATE_SCORE || !allow_new => {
+                if !item.overlap {
+                    let centroid = &mut centroids[ci];
+                    let weight = centroid.weight + 1.0;
+                    if item.pitch_hz > 0.0 { centroid.pitch = (centroid.pitch * centroid.weight + item.pitch_hz) / weight; }
+                    if item.brightness_hz > 0.0 { centroid.brightness = (centroid.brightness * centroid.weight + item.brightness_hz) / weight; }
+                    centroid.energy = (centroid.energy * centroid.weight + item.energy_db) / weight;
+                    centroid.weight = weight;
                 }
-                centroid.energy = (centroid.energy * centroid.weight + energy) / weight;
-                centroid.weight = weight;
+                let uncertain = item.confidence < 0.28 || item.pitch_hz <= 0.0 || (item.end_ms - item.start_ms) < 300 || score > UNCERTAIN_SCORE;
+                uncertain_flags.push(uncertain);
                 ci
             }
-            _ if centroids.len() < MAX_SPEAKERS || best.is_none() => {
+            _ => {
                 let ci = centroids.len();
                 centroids.push(Centroid {
                     id: format!("S{}", ci + 1),
-                    pitch: *pitch,
-                    energy: *energy,
+                    pitch: item.pitch_hz,
+                    brightness: item.brightness_hz,
+                    energy: item.energy_db,
                     weight: 1.0,
                 });
+                uncertain_flags.push(item.confidence < 0.32 || item.pitch_hz <= 0.0 || (item.end_ms - item.start_ms) < 350);
                 ci
             }
-            Some((ci, _)) => ci,
-            None => 0,
         };
         assigned.push(centroids[chosen].id.clone());
     }
     let mut speaker_pitches: HashMap<String, Vec<f64>> = HashMap::new();
     let mut speaker_rates: HashMap<String, Vec<f64>> = HashMap::new();
+    let mut speaker_brightness: HashMap<String, Vec<f64>> = HashMap::new();
     let mut speaker_order = Vec::new();
     for (index, item) in raw.iter().enumerate() {
         let id = assigned[index].clone();
         if !speaker_order.contains(&id) { speaker_order.push(id.clone()); }
-        if item.4 > 0.0 { speaker_pitches.entry(id.clone()).or_default().push(item.4); }
-        speaker_rates.entry(id).or_default().push(item.5);
+        if item.pitch_hz > 0.0 { speaker_pitches.entry(id.clone()).or_default().push(item.pitch_hz); }
+        if item.brightness_hz > 0.0 { speaker_brightness.entry(id.clone()).or_default().push(item.brightness_hz); }
+        if !item.overlap { speaker_rates.entry(id).or_default().push(item.wps); }
     }
     let speakers: Vec<DubSpeaker> = speaker_order
         .iter()
@@ -615,26 +911,29 @@ fn analyze_turns(project: &Project, pcm: &[i16], target_language: &str, code: &s
                 let values = speaker_rates.get(id).cloned().unwrap_or_default();
                 if values.is_empty() { 0.0 } else { values.iter().sum::<f64>() / values.len() as f64 }
             }),
+            brightness_hz: round3(median(speaker_brightness.get(id).cloned().unwrap_or_default())),
         })
         .collect();
-    let source_language = format!("Translated to {target_language} ({code}). Source language comes from the existing transcript.");
-    let _ = source_language;
+    let _ = (target_language, code);
     let mut turns = Vec::new();
     for (index, item) in raw.iter().enumerate() {
-        let (start_ms, end_ms, pause_before_ms, energy_db, pitch_hz, wps, text) = item;
-        let next_start = raw.get(index + 1).map(|next| next.0).unwrap_or(duration_ms);
-        let pause_after_ms = next_start.saturating_sub(*end_ms);
+        let pause_before_ms = if index == 0 { item.start_ms } else { item.start_ms.saturating_sub(raw[index - 1].end_ms) };
+        let next_start = raw.get(index + 1).map(|next| next.start_ms).unwrap_or(duration_ms);
+        let pause_after_ms = next_start.saturating_sub(item.end_ms);
         turns.push(DubTurn {
             id: Uuid::new_v4(),
             speaker_id: assigned[index].clone(),
-            start_ms: *start_ms,
-            end_ms: *end_ms,
-            pause_before_ms: *pause_before_ms,
+            start_ms: item.start_ms,
+            end_ms: item.end_ms,
+            pause_before_ms,
             pause_after_ms,
-            energy_db: round3(*energy_db),
-            pitch_hz: round3(*pitch_hz),
-            words_per_second: round3(*wps),
-            source_text: text.clone(),
+            energy_db: round3(item.energy_db),
+            pitch_hz: round3(item.pitch_hz),
+            words_per_second: round3(item.wps),
+            brightness_hz: round3(item.brightness_hz),
+            uncertain: uncertain_flags[index],
+            overlap: item.overlap,
+            source_text: item.text.clone(),
             translated_text: String::new(),
             translation_state: "none".into(),
         });
@@ -699,7 +998,7 @@ fn analyze_inner(
     }
     let mut dub = previous.dub.clone().unwrap_or_default();
     dub.target_language = language.clone();
-    dub.source_note = "Speaker turns come from the existing transcript with pause, energy and pitch measures. This is pause-based turn detection, not a diarization model.".into();
+    dub.source_note = "Speaker turns use pause plus voice-change features (pitch, brightness, energy) from the existing transcript. This is turn detection from voice change, not true diarization; overlap is flagged, not separated, and uncertain turns are marked.".into();
     dub.speakers = speakers;
     dub.turns = turns;
     if dub.turns.is_empty() {
@@ -816,7 +1115,7 @@ fn voice_profile(
     code: &str,
     work: &Path,
     index: usize,
-) -> Result<(f64, f64), String> {
+) -> Result<(f64, f64, f64), String> {
     let wav = work.join(format!("probe-{index}-voice.wav"));
     synthesize_piper(binary, model, probe_text(code), &wav)?;
     let pcm = decode_to_pcm(tools, &wav, TURN_RATE, work, &format!("probe-{index}"))?;
@@ -826,7 +1125,8 @@ fn voice_profile(
     }
     let pitch = measure_pitch_hz(&pcm, TURN_RATE);
     let rate = word_count(probe_text(code)) as f64 / (duration_ms as f64 / 1000.0);
-    Ok((round3(pitch), round3(rate)))
+    let brightness = measure_brightness_hz(&pcm, TURN_RATE);
+    Ok((round3(pitch), round3(rate), round3(brightness)))
 }
 
 fn choose_voices(
@@ -840,56 +1140,67 @@ fn choose_voices(
     let voices = installed_voices(binary, code);
     if voices.is_empty() {
         return Err(format!(
-            "Piper is installed, but no {language} voices are installed. Next step: put at least {} {code}_*.onnx voice file(s) with their .onnx.json beside piper.exe or in its piper-voices folder, or choose Captions only. Nothing changed.",
-            speakers.len().max(1)
-        ));
-    }
-    if voices.len() < speakers.len() {
-        return Err(format!(
-            "Piper has {} installed {language} voice(s) for {} speaker(s). Next step: install one more {language} voice so every speaker has a different voice, or choose Captions only. Nothing changed.",
-            voices.len(), speakers.len()
+            "Piper is installed, but no {language} voices are installed. Next step: put at least one {code}_*.onnx voice file with its .onnx.json beside piper.exe or in its piper-voices folder, or choose Captions only. Nothing changed."
         ));
     }
     let mut profiles = Vec::new();
     for (index, (name, path)) in voices.iter().enumerate() {
         match voice_profile(tools, binary, name, path, code, work, index) {
-            Ok((pitch, rate)) => profiles.push((name.clone(), path.clone(), pitch, rate)),
+            Ok((pitch, rate, brightness)) => profiles.push((name.clone(), path.clone(), pitch, rate, brightness)),
             Err(error) => return Err(format!("{error} Nothing changed.")),
         }
     }
+    const REUSE_PENALTY: f64 = 0.90;
     let mut used = HashSet::new();
     let mut choices = Vec::new();
     for speaker in speakers {
         let mut best: Option<(usize, f64)> = None;
-        for (index, (_, _, pitch, rate)) in profiles.iter().enumerate() {
-            if used.contains(&index) { continue; }
+        for (index, (_, _, pitch, rate, brightness)) in profiles.iter().enumerate() {
             let pitch_gap = if speaker.pitch_hz > 0.0 && *pitch > 0.0 {
                 (speaker.pitch_hz - pitch).abs()
             } else { 80.0 };
+            let bright_gap = if speaker.brightness_hz > 0.0 && *brightness > 0.0 {
+                (speaker.brightness_hz - brightness).abs() / (0.5 * (speaker.brightness_hz + brightness) + 150.0)
+            } else { 0.20 };
             let rate_gap = if speaker.rate_wps > 0.0 { (speaker.rate_wps - rate).abs() } else { 1.0 };
-            let score = pitch_gap / 25.0 + rate_gap / 1.5;
+            let reuse = if used.contains(&index) { REUSE_PENALTY } else { 0.0 };
+            let score = pitch_gap / 25.0 + bright_gap / 0.30 + rate_gap / 1.5 + reuse;
             if best.is_none_or(|(_, value)| score < value) { best = Some((index, score)); }
         }
         let Some((index, _)) = best else {
             return Err("Not enough different installed Piper voices for these speakers. Nothing changed.".into());
         };
+        let reused = used.contains(&index);
         used.insert(index);
-        let (name, path, pitch, rate) = profiles[index].clone();
+        let (name, path, pitch, rate, brightness) = profiles[index].clone();
         let pitch_gap = (speaker.pitch_hz - pitch).abs();
         let rate_gap = (speaker.rate_wps - rate).abs();
-        let reason = format!(
-            "Speaker {} median F0 {:.0} Hz and rate {:.2} words/s; nearest unused installed {} voice {} measured {:.0} Hz and {:.2} words/s (pitch gap {:.0} Hz, rate gap {:.2} w/s).",
-            speaker.label, speaker.pitch_hz, speaker.rate_wps, language, name, pitch, rate, pitch_gap, rate_gap
-        );
+        let bright_gap = if speaker.brightness_hz > 0.0 && brightness > 0.0 {
+            (speaker.brightness_hz - brightness).abs() / (0.5 * (speaker.brightness_hz + brightness) + 150.0)
+        } else { 0.20 };
+        let reason = if reused {
+            format!(
+                "Speaker {} median F0 {:.0} Hz, brightness {:.0} Hz and rate {:.2} words/s; every unused installed {} voice scored worse, so the lowest combined score reused {} (pitch gap {:.0} Hz, brightness gap {:.0}%, rate gap {:.2} w/s).",
+                speaker.label, speaker.pitch_hz, speaker.brightness_hz, speaker.rate_wps, language, name, pitch_gap, bright_gap * 100.0, rate_gap
+            )
+        } else {
+            format!(
+                "Speaker {} median F0 {:.0} Hz, brightness {:.0} Hz and rate {:.2} words/s; nearest unused installed {} voice {} measured {:.0} Hz, brightness {:.0} Hz and {:.2} words/s (pitch gap {:.0} Hz, brightness gap {:.0}%, rate gap {:.2} w/s).",
+                speaker.label, speaker.pitch_hz, speaker.brightness_hz, speaker.rate_wps, language, name, pitch, brightness, rate, pitch_gap, bright_gap * 100.0, rate_gap
+            )
+        };
         choices.push((VoiceChoice {
             speaker_id: speaker.id.clone(),
             speaker_label: speaker.label.clone(),
             speaker_pitch_hz: speaker.pitch_hz,
             speaker_rate_wps: speaker.rate_wps,
+            speaker_brightness_hz: speaker.brightness_hz,
             voice: name,
             voice_path: path.to_string_lossy().into_owned(),
             voice_pitch_hz: pitch,
             voice_rate_wps: rate,
+            voice_brightness_hz: brightness,
+            reused,
             reason,
         }, path));
     }
@@ -1347,7 +1658,7 @@ fn build_view(app: &AppHandle, studio: &Studio) -> Result<TranslationView, Strin
     Ok(TranslationView {
         target_language: effective_language,
         source_note: if dub.source_note.is_empty() {
-            "Speaker turns come from the existing transcript with pause, energy and pitch measures. This is pause-based turn detection, not a diarization model.".into()
+            "Speaker turns use pause plus voice-change features (pitch, brightness, energy) from the existing transcript. This is turn detection from voice change, not true diarization; overlap is flagged, not separated, and uncertain turns are marked.".into()
         } else { dub.source_note.clone() },
         speakers: dub.speakers.clone(),
         turns: dub.turns.clone(),
@@ -1672,7 +1983,7 @@ fn run_action_inner(app: &AppHandle, language: &str, mode: &str) -> Result<Actio
     let turns_count = view.turns.len();
     let timing = view.timing.as_ref();
     let mut summary = format!(
-        "Translated {turns_count} turn(s) into {} with {engine} ({cached} cached). Speakers: {speakers} (pause-based turn detection, not a diarization model). Original audio and captions kept.",
+        "Translated {turns_count} turn(s) into {} with {engine} ({cached} cached). Speakers: {speakers} (turn detection from voice change, not true diarization; overlap flagged, not separated). Original audio and captions kept.",
         view.target_language
     );
     if mode == "dub" {
@@ -1859,10 +2170,10 @@ mod tests {
     #[test]
     fn srt_and_vtt_keep_turns_and_optional_speaker_labels() {
         let mut dub = DubProject::default();
-        dub.speakers = vec![ DubSpeaker { id: "S1".into(), label: "Ana".into(), pitch_hz: 180.0, rate_wps: 2.0 } ];
+        dub.speakers = vec![ DubSpeaker { id: "S1".into(), label: "Ana".into(), pitch_hz: 180.0, rate_wps: 2.0, brightness_hz: 900.0 } ];
         dub.turns = vec![
-            DubTurn { id: Uuid::new_v4(), speaker_id: "S1".into(), start_ms: 0, end_ms: 1500, pause_before_ms: 0, pause_after_ms: 500, energy_db: -20.0, pitch_hz: 180.0, words_per_second: 2.0, source_text: "Hola".into(), translated_text: "Hello".into(), translation_state: "translated".into() },
-            DubTurn { id: Uuid::new_v4(), speaker_id: "S1".into(), start_ms: 2000, end_ms: 3500, pause_before_ms: 500, pause_after_ms: 0, energy_db: -21.0, pitch_hz: 180.0, words_per_second: 2.0, source_text: "Adiós".into(), translated_text: "Goodbye".into(), translation_state: "translated".into() },
+            DubTurn { id: Uuid::new_v4(), speaker_id: "S1".into(), start_ms: 0, end_ms: 1500, pause_before_ms: 0, pause_after_ms: 500, energy_db: -20.0, pitch_hz: 180.0, words_per_second: 2.0, brightness_hz: 900.0, uncertain: false, overlap: false, source_text: "Hola".into(), translated_text: "Hello".into(), translation_state: "translated".into() },
+            DubTurn { id: Uuid::new_v4(), speaker_id: "S1".into(), start_ms: 2000, end_ms: 3500, pause_before_ms: 500, pause_after_ms: 0, energy_db: -21.0, pitch_hz: 180.0, words_per_second: 2.0, brightness_hz: 900.0, uncertain: false, overlap: false, source_text: "Adiós".into(), translated_text: "Goodbye".into(), translation_state: "translated".into() },
         ];
         let (srt, vtt) = build_captions(&dub, true);
         assert_eq!(srt.matches(" --> ").count(), 2);
@@ -1897,5 +2208,32 @@ mod tests {
         }
         let hz = measure_pitch_hz(&samples, rate);
         assert!((hz - 150.0).abs() < 8.0, "measured {hz}");
+    }
+
+    #[test]
+    fn voice_change_splits_continuous_speech_without_a_pause() {
+        let rate = TURN_RATE;
+        let mut samples = Vec::new();
+        for n in 0..(rate as usize * 24 / 10) {
+            let t = n as f64 / rate as f64;
+            let f = if n < rate as usize * 12 / 10 { 120.0 } else { 230.0 };
+            let value = (2.0 * std::f64::consts::PI * f * t).sin()
+                + 0.4 * (4.0 * std::f64::consts::PI * f * t).sin();
+            samples.push((9000.0 * value) as i16);
+        }
+        let pieces = split_cue_audio(&samples, 0, 2400, "one two three four five six seven eight");
+        assert!(pieces.len() >= 2, "expected a split, got {}", pieces.len());
+        assert!(pieces.iter().any(|piece| piece.0 >= 900 && piece.0 <= 1500), "boundary not near 1.2 s: {:?}", pieces.iter().map(|p| p.0).collect::<Vec<_>>());
+        let joined = pieces.iter().map(|p| p.2.clone()).collect::<Vec<_>>().join(" ");
+        assert_eq!(joined.split_whitespace().count(), 8);
+    }
+
+    #[test]
+    fn split_text_keeps_every_word_in_order() {
+        let text = "one two three four five six seven eight nine ten";
+        let spans = [(0u64, 1000u64), (1000, 2200), (2200, 3000)];
+        let parts = split_cue_text(text, &spans);
+        assert_eq!(parts.join(" ").split_whitespace().collect::<Vec<_>>(), text.split_whitespace().collect::<Vec<_>>());
+        assert!(parts.iter().all(|part| !part.trim().is_empty()));
     }
 }

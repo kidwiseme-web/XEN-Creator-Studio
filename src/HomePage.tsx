@@ -5,13 +5,18 @@ import { LegalTracker } from "./LegalTracker";
 
 export type HomeRoute = "landing" | "privacy" | "terms" | "cookies" | "acceptable" | "refund" | "contact" | "about" | "account" | "legal";
 
+type HomeWorkspace = "Download" | "Tube" | "Post" | "Projects" | "Studio" | "Media Library" | "Asset Library" | "Assistant" | "Settings" | "Help";
 type Props = {
   visible: boolean;
   version: string;
   route: HomeRoute;
   onRoute: (route: HomeRoute) => void;
-  onEnter: (workspace: "Download" | "Tube" | "Post" | "Studio" | "Projects" | "Media Library" | "Asset Library") => void;
+  onEnter: (workspace: HomeWorkspace, target?: string) => void;
 };
+type ProviderState = { id: string; name: string; needsKey: boolean; keyOptional: boolean; keySaved: boolean; ready: boolean };
+type DashTools = { foundCount: number; total: number; detectionMs: number; ffmpegReady: boolean; whisperReady: boolean; piperReady: boolean; ollamaRunning: boolean; ollamaModel: string; tools: Array<{ id: string; name: string; found: boolean }> };
+type DashProject = { name: string; clips: Array<{ id: string }>; captions: { count: number }; outputs: Array<{ id?: string }> };
+type Dash = { providers: ProviderState[] | null; library: { total: number; counts: Record<string, number> } | null; tools: DashTools | null; project: DashProject | null; tubeKey: boolean | null };
 
 type AccountSummary = { state: string; email: string | null; device?: boolean };
 
@@ -41,7 +46,7 @@ async function openExternal(url: string, setNotice: (value: string) => void) {
 function Doc({ title, children }: { title: string; children: ReactNode }) {
   return <article className="legal-doc">
     <h2>{title}</h2>
-    <p className="legal-updated">Last updated: January 1, 2027 · Version 0.16.0</p>
+    <p className="legal-updated">Last updated: January 1, 2027 · Version 0.17.0</p>
     <p className="legal-note"><strong>Important:</strong> This document is a detailed draft written for XEN Creator Studio. It has not been reviewed by a licensed attorney. Have a qualified lawyer in your operating state or country review and complete it (including entity name, address and governing law) before you publish or sell the app.</p>
     {children}
   </article>;
@@ -84,6 +89,7 @@ function LegalPages({ title, children }: { title: string; children: ReactNode })
 
 export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
   const [account, setAccount] = useState<AccountSummary>();
+  const [dash, setDash] = useState<Dash | null>(null);
   const [notice, setNotice] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
   const signedIn = account?.state === "signedIn";
@@ -92,6 +98,28 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
     if (!visible) return;
     let live = true;
     void invoke<AccountSummary>("identity_snapshot").then(value => { if (live) setAccount(value); }).catch(() => {});
+    return () => { live = false; };
+  }, [visible, route]);
+
+  useEffect(() => {
+    if (!visible || route !== "landing") return;
+    let live = true;
+    void Promise.all([
+      invoke<{ providers: ProviderState[] }>("external_media_view").catch(() => null),
+      invoke<{ total: number; counts: Record<string, number> }>("asset_library_catalog").catch(() => null),
+      invoke<DashTools>("tools_snapshot").catch(() => null),
+      invoke<DashProject>("project_state_get").catch(() => null),
+      invoke<{ keySaved: boolean }>("tube_view").catch(() => null),
+    ]).then(([ext, cat, tools, project, tube]) => {
+      if (!live) return;
+      setDash({
+        providers: ext ? ext.providers : null,
+        library: cat ? { total: cat.total, counts: cat.counts } : null,
+        tools: tools ?? null,
+        project: project ?? null,
+        tubeKey: tube ? tube.keySaved : null,
+      });
+    });
     return () => { live = false; };
   }, [visible, route]);
 
@@ -251,6 +279,65 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
     </div>;
   }
 
+  const providers = dash?.providers ?? [];
+  const readyNames = providers.filter(item => item.ready).map(item => item.name);
+  const missingNames = providers.filter(item => !item.ready).map(item => item.name);
+  const requiredKeys = providers.filter(item => item.needsKey && !item.keyOptional);
+  const savedKeys = requiredKeys.filter(item => item.keySaved).length;
+  const externalCount = dash?.library?.counts?.external ?? 0;
+  const tools = dash?.tools ?? null;
+  const foundNames = tools ? tools.tools.filter(item => item.found).map(item => item.name) : [];
+  const missingTools = tools ? tools.tools.filter(item => !item.found).map(item => item.name) : [];
+  const clips = dash?.project?.clips?.length ?? 0;
+  const cues = dash?.project?.captions?.count ?? 0;
+  const outputs = dash?.project?.outputs?.length ?? 0;
+  const findState = providers.length > 0
+    ? "7 tabs: YouTube + 6 providers. " + (readyNames.length ? readyNames.join(" and ") + " ready now." : "") + (missingNames.length ? " " + missingNames.join(", ") + " need a key." : "") + (dash?.tubeKey ? " YouTube key saved." : " YouTube needs a key; paste-link works.")
+    : "Tube with YouTube, Pixabay, Pexels, Giphy, Freesound, Openverse and Wikimedia Commons.";
+  const libraryState = dash?.library
+    ? dash.library.total + " assets, " + externalCount + " from outside providers. Top strip: Library + 6 provider tabs."
+    : "Bundled assets and outside media. Top strip: Library + 6 provider tabs.";
+  const studioState = clips > 0
+    ? clips + " clip(s) in " + (dash?.project?.name || "your project") + ". " + cues + " caption cue(s), " + outputs + " output(s)."
+    : "Project timeline, trim, clip finder, highlights and export. Open Studio to import a video.";
+  const assistantState = tools
+    ? "Chat and Job log ready. Local planner needs no AI. Ollama " + (tools.ollamaRunning ? "running with " + (tools.ollamaModel || "a model") : "not running") + "."
+    : "Chat, Job log and local planner. No AI model needed for local jobs.";
+  const translateState = tools
+    ? "Translation: " + (tools.ollamaRunning && tools.ollamaModel ? "Ollama " + tools.ollamaModel : "needs Ollama or an API key") + ". Piper " + (tools.piperReady ? "ready" : "not found") + ". Turn detection from voice change, not diarization."
+    : "Speaker turns, translation, voices and translated SRT/VTT. Turn detection from voice change, not diarization.";
+  const captionsState = tools
+    ? "Styled caption burn-in and SRT/VTT. " + (tools.whisperReady ? "Whisper ready" : "Bundled Whisper tiny.en") + "; FFmpeg " + (tools.ffmpegReady ? "ready" : "not found") + ". " + cues + " cue(s) in current project."
+    : "Styled caption burn-in and SRT/VTT from the local transcript. " + cues + " cue(s) in current project.";
+  const toolsState = tools
+    ? tools.foundCount + " of " + tools.total + " tools detected in " + tools.detectionMs + " ms. Missing: " + (missingTools.length ? missingTools.join(", ") : "none") + ". Found: " + (foundNames.length ? foundNames.join(", ") : "none") + "."
+    : "Check Ollama, Piper, FFmpeg, FFprobe, Whisper and yt-dlp on this PC.";
+  const settingsState = providers.length > 0
+    ? "Outside media keys saved: " + savedKeys + " of " + requiredKeys.length + ". YouTube " + (dash?.tubeKey ? "key saved" : "needs a key") + ". Download folder, cookies, appearance and updates live here."
+    : "Outside media keys, YouTube key, download folder, cookies, appearance and updates.";
+  const step = clips > 0 ? 4 : externalCount > 0 ? 3 : 1;
+  const flowNote = step === 4
+    ? "Your project has clips. Keep editing or export the finished file."
+    : step === 3
+      ? "Your library has outside media. Add it to a project in Studio."
+      : "Start in Tube, or open a provider tab in Asset Library.";
+  const tiles: Array<{ id: string; title: string; state: string; go: string; onClick: () => void }> = [
+    { id: "find-media", title: "Find media", state: findState, go: "Open Tube", onClick: () => onEnter("Tube", "tube-heading") },
+    { id: "library", title: "My library", state: libraryState, go: "Open Asset Library", onClick: () => onEnter("Asset Library", "asset-source-library") },
+    { id: "studio", title: "Studio", state: studioState, go: "Open Studio", onClick: () => onEnter("Studio", "studio-heading") },
+    { id: "assistant", title: "Assistant", state: assistantState, go: "Open Assistant", onClick: () => onEnter("Assistant", "assistant-heading") },
+    { id: "translate", title: "Translate and dub", state: translateState, go: "Open Translate & dub in Studio", onClick: () => onEnter("Studio", "studio-dub-heading") },
+    { id: "captions", title: "Captions and burn-in", state: captionsState, go: "Open Caption styles in Studio", onClick: () => onEnter("Studio", "styled-captions-heading") },
+    { id: "tools", title: "Tools detection", state: toolsState, go: "Open Settings > Tools", onClick: () => onEnter("Settings", "settings-tools-heading") },
+    { id: "settings", title: "Settings", state: settingsState, go: "Open Settings", onClick: () => onEnter("Settings", "settings-heading") },
+  ];
+  const steps: Array<{ n: number; title: string; desc: string; onClick: () => void }> = [
+    { n: 1, title: "Find media", desc: "Pick a provider in Tube or open the provider strip.", onClick: () => onEnter("Tube", "tube-heading") },
+    { n: 2, title: "Send to library", desc: "Asset Library > Openverse: Download or Send to library.", onClick: () => onEnter("Asset Library", "asset-source-openverse") },
+    { n: 3, title: "Add to a project", desc: "Asset Library > Library: press Add to project.", onClick: () => onEnter("Asset Library", "asset-source-library") },
+    { n: 4, title: "Produce in Studio", desc: "Edit, caption and export in Studio.", onClick: () => onEnter("Studio", "studio-heading") },
+  ];
+
   return <div className="shell-page home-page" ref={rootRef} hidden={!visible}>
     <div className="home-banner" role="note">
       <strong>Free to download</strong> · Version {version} for Windows ARM64 and x64 · No subscription, no paywall · No account needed for local tools
@@ -291,6 +378,35 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
         <li>Your media stays on your computer</li>
         <li>Local account available with no server</li>
       </ul>
+    </section>
+
+    <section className="home-dashboard" aria-labelledby="home-dashboard-title">
+      <div className="home-start-head">
+        <h2 id="home-dashboard-title">Start here</h2>
+        <p>Every tool opens from Home. Each card shows what is ready, what needs a key and which tool is missing.</p>
+      </div>
+      <div className="home-tiles">
+        {tiles.map(tile => <button key={tile.id} type="button" className="home-tile" data-testid={"home-tile-" + tile.id} onClick={tile.onClick}>
+          <span className="home-tile-kicker">{tile.title}</span>
+          <span className="home-tile-state" title={tile.state}>{tile.state}</span>
+          <span className="home-tile-go">{tile.go} →</span>
+        </button>)}
+      </div>
+      <div className="home-flow" aria-labelledby="home-flow-title">
+        <div className="home-flow-head">
+          <h3 id="home-flow-title">One-app flow</h3>
+          <p data-testid="home-flow-current" role="status"><strong>You are here: Step {step} of 4 — {steps[step - 1].title}.</strong> {flowNote}</p>
+        </div>
+        <ol className="home-flow-steps">
+          {steps.map(item => <li key={item.n}>
+            <button type="button" data-testid={"home-flow-step-" + item.n} className={"home-flow-step" + (step === item.n ? " current" : "")}
+              aria-current={step === item.n ? "step" : undefined} onClick={item.onClick}>
+              <span className="home-flow-num" aria-hidden="true">{item.n}</span>
+              <span><strong>{item.title}</strong><small>{item.desc}</small></span>
+            </button>
+          </li>)}
+        </ol>
+      </div>
     </section>
 
     <aside className="home-ad" aria-label="Sponsor notice">
@@ -365,7 +481,7 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
         <details><summary>Do I need an account?</summary><p>No account is needed to use the local Download and Studio tools. You can create a free device account on this PC to sign in, reset your password with a recovery code, and delete your account or local data. A hosted account option is available in builds where a XEN identity provider is configured.</p></details>
         <details><summary>Does XEN upload videos to social platforms for me?</summary><p>No. XEN prepares the caption, hashtags, page link and checks, then opens the platform's upload page in your browser. You sign in there and choose the video file.</p></details>
         <details><summary>What happens to my videos and personal data?</summary><p>Your media, projects, drafts and history stay on your computer unless you choose to export or share them. See the Privacy Policy for details, and use Home, Your account and data to delete your account or local app data.</p></details>
-        <details><summary>Will macOS and Linux builds be released?</summary><p>The current 0.16.0 build is tested for Windows ARM64 and Windows x64 only. macOS and Linux builds are not yet available because the app still uses Windows-only features. Check the project page for new releases.</p></details>
+        <details><summary>Will macOS and Linux builds be released?</summary><p>The current 0.17.0 build is tested for Windows ARM64 and Windows x64 only. macOS and Linux builds are not yet available because the app still uses Windows-only features. Check the project page for new releases.</p></details>
         <details><summary>Which platforms can I prepare posts for?</summary><p>YouTube / Shorts, TikTok, Instagram Reels, Facebook, Threads, X, Snapchat Spotlight and LinkedIn. Each has its own caption length and video checks.</p></details>
       </div>
     </section>

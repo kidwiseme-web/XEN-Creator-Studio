@@ -89,7 +89,7 @@ type Job = VoiceJob | TranscriptionJob | "Finding highlights" | "Making transcri
 type Replacement = "new" | "import" | "open" | "exit" | "import-package" | { recentId: string } | { templateId: TemplateId } | { customId: string };
 
 export type StudioStatus = { name: string; save: string; activity: string };
-export type StudioCommands = { newFromTemplate: (id: TemplateId) => void; newFromCustom: (id: string) => void; openRecent: (id: string) => void; run: (command: string) => void; addLibraryClips: (ids: string[]) => void; addLibraryAudio: (id: string) => void; addDownload: (downloadId: string) => void };
+export type StudioCommands = { newFromTemplate: (id: TemplateId) => void; newFromCustom: (id: string) => void; openRecent: (id: string) => void; run: (command: string) => void; openPanel: (panel: "translate" | "captions") => void; addLibraryClips: (ids: string[]) => void; addLibraryAudio: (id: string) => void; addDownload: (downloadId: string) => void };
 
 const empty: View = {
   clips: [], selectedClipId: null, sequenceDurationUs: 0, sequenceImportAvailable: false, clipLimit: 0, canExport: false, canUndo: false, canRedo: false, audio: null,
@@ -1077,6 +1077,23 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
     addLibraryClips,
     addDownload,
     addLibraryAudio(id) { pickAudio("narration", 0, null, false, id); },
+    openPanel(panel) {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (panel === "translate") {
+          const node = document.querySelector<HTMLElement>('[data-testid="translate-dub-panel"]');
+          if (node) { node.scrollIntoView({ block: "start" }); node.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true }); }
+          return;
+        }
+        const details = document.querySelector<HTMLDetailsElement>('[data-testid="styled-captions-panel"]');
+        if (details) {
+          details.open = true;
+          details.scrollIntoView({ block: "start" });
+          details.querySelector<HTMLElement>("summary")?.focus({ preventScroll: true });
+        } else {
+          document.getElementById("studio-heading")?.focus();
+        }
+      }));
+    },
     run(command) {
       switch (command) {
         case "new": case "open": case "exit": case "import-package": request(command); break;

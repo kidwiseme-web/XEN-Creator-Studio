@@ -172,6 +172,7 @@ function App() {
     ? [...baseDestinations.slice(0, 8), ["Admin", "⛨"], ...baseDestinations.slice(8)]
     : baseDestinations;
   const [homeRoute, setHomeRoute] = useState<HomeRoute>("landing");
+  const [assetTabRequest, setAssetTabRequest] = useState<{ tab: string; key: number } | null>(null);
   const [studioStatus, setStudioStatus] = useState<StudioStatus>({ name: "Untitled project", save: "No media", activity: "Ready" });
   const studioCommands = useRef<StudioCommands>(null);
   const overflow = useRef<HTMLDetailsElement>(null);
@@ -677,7 +678,16 @@ function App() {
         <div className="shell-content">
           <HomePage visible={workspace === "Home"} version={version} route={homeRoute}
             onRoute={route => setHomeRoute(route)}
-            onEnter={destination => navigate(destination)} />
+            onEnter={(destination, target) => {
+              if (destination === "Asset Library" && target?.startsWith("asset-source-")) {
+                setAssetTabRequest({ tab: target.slice("asset-source-".length), key: Date.now() });
+                navigate("Asset Library", "asset-library-heading");
+                return;
+              }
+              navigate(destination, target);
+              if (destination === "Studio" && target === "studio-dub-heading") requestAnimationFrame(() => studioCommands.current?.openPanel("translate"));
+              if (destination === "Studio" && target === "styled-captions-heading") requestAnimationFrame(() => studioCommands.current?.openPanel("captions"));
+            }} />
           <section className="shell-page" aria-labelledby="settings-heading" hidden={workspace !== "Settings"}>
             <h1 id="settings-heading" tabIndex={-1}>Settings</h1>
             <div className="panel shell-info"><AppearanceSettings {...appearance} /></div>
@@ -738,7 +748,7 @@ function App() {
             onCustomTemplate={id => { navigate("Studio"); studioCommands.current?.newFromCustom(id); }}
             onImportPackage={() => { navigate("Studio"); studioCommands.current?.run("import-package"); }} />
           <PostWorkspace visible={workspace === "Post"} />
-          <AssetLibrary visible={workspace === "Asset Library"} onOpenTool={target => {
+          <AssetLibrary visible={workspace === "Asset Library"} openSource={assetTabRequest} onOpenTool={target => {
             if (target === "Legal Checklist") { openHome("legal"); return; }
             if (target === "Account and Data") { openHome("account"); return; }
             const known = Object.prototype.hasOwnProperty.call(headings, target) && target !== "Admin" && target !== "Home" ? target as Workspace : "Studio";

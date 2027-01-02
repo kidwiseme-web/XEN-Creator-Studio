@@ -366,8 +366,8 @@ export function StyledCaptions({ busy, hasEditor, sourceName, clipStartMs, durat
 
   const savedMp4 = result?.status === "saved" ? result.files.filter(name => name.endsWith(".mp4")).length : 0;
 
-  return <details className="panel studio-caption styled-captions">
-    <summary>Caption styles (animated captions + SRT/VTT)</summary>
+  return <details className="panel studio-caption styled-captions" data-testid="styled-captions-panel">
+    <summary id="styled-captions-heading" tabIndex={-1}>Caption styles (animated captions + SRT/VTT)</summary>
     <p>XEN burns styled animated captions into a clip and saves SRT and VTT subtitle files from the same cues. Timings come from the local Whisper transcript. Everything runs on this PC; no cloud service is used.</p>
     <p className="muted">Clip: <strong>{sourceName ?? "selected clip"}</strong>{durationMs > 0 ? " · length " + shortTime(durationMs) : ""}</p>
     {!usable

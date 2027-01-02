@@ -36,7 +36,7 @@ type ActionConfirmResult = {
   jobId: string; action: string; title: string; summary: string; outputs: string[];
   undoable: boolean; projectState: ProjectState;
 };
-type Props = { visible: boolean; onOpenTool: (target: string) => void };
+type Props = { visible: boolean; onOpenTool: (target: string) => void; openSource?: { tab: string; key: number } | null };
 
 function sizeText(bytes: number) {
   if (bytes >= 1024 ** 2) return (bytes / 1024 ** 2).toFixed(1) + " MB";
@@ -67,9 +67,12 @@ function kindActions(asset: Asset): Array<{ id: string; label: string; primary?:
 
 const SOURCE_TABS = [{ id: "library", label: "Library" }, { id: "pixabay", label: "Pixabay" }, { id: "pexels", label: "Pexels" }, { id: "giphy", label: "Giphy" }, { id: "freesound", label: "Freesound" }, { id: "openverse", label: "Openverse" }, { id: "wikimedia", label: "Wikimedia" }];
 
-export function AssetLibrary({ visible, onOpenTool }: Props) {
+export function AssetLibrary({ visible, onOpenTool, openSource }: Props) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [sourceTab, setSourceTab] = useState("library");
+  useEffect(() => {
+    if (openSource?.tab && SOURCE_TABS.some(tab => tab.id === openSource.tab)) setSourceTab(openSource.tab);
+  }, [openSource]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [category, setCategory] = useState("all");

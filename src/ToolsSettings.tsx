@@ -100,7 +100,7 @@ export function ToolsSettings() {
   }
 
   return <div className="panel shell-info tools-settings">
-    <h2>Local tools</h2>
+    <h2 id="settings-tools-heading" tabIndex={-1}>Local tools</h2>
     <p>XEN checks the tools it can use on this PC: Ollama, Piper, FFmpeg, FFprobe, Whisper and yt-dlp. A missing tool never blocks the app; it shows a plain line and the next step. Custom paths are stored with the same Windows DPAPI protection as keys, hidden from logs, audit text and previews.</p>
     {!snapshot && !error && <p role="status">Checking local tools…</p>}
     {notice && <p role="status">{notice}</p>}

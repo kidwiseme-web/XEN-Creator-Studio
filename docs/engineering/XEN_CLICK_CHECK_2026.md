@@ -48,3 +48,40 @@ Checked on the installed ARM64 0.16.0 build after rebuild/reinstall (evidence `.
 | Send to library actions | Result card > Send to library | PASS: Openverse actions Add to project / Send to Studio: Use as logo in 201 ms; Wikimedia actions appeared in 1,034 ms |
 | Send to Studio | Studio with clip 08_music_under_speech.mp4 open | PASS: notice "Set rain as the Studio logo.", project logo set to `ext-openverse-fae0c9638ed8cb81.jpg` |
 | Assistant with no AI | Assistant > Chat | PASS: "what tools do I have" previews `tool_check`; Continue reports 4 of 6 tools detected locally |
+
+## Part 3 - installed 0.17.0 Home click check
+
+Date: January 2, 2027. Installed ARM64 0.17.0 build, fresh restored profile, starting on Home (`Version 0.17.0` read on screen). Evidence: `.toolchain/mission-057/after/home-017-clicks.json`, `.toolchain/mission-057/home-017-state2.json`, `.toolchain/mission-057/after/home-017-captions-open.json`.
+
+Home shows 8 tiles, a numbered 4-step flow, live state lines, and "You are here". Each tile and each flow step was clicked from Home; after each click the app returned to Home before the next click.
+
+| Home item | Lands on page and tab | Result |
+| --- | --- | --- |
+| Tile: Find media | Tube > YouTube tab, top source row with 7 tabs (YouTube, Pixabay, Pexels, Giphy, Freesound, Openverse, Wikimedia Commons) | PASS |
+| Tile: My library | Asset Library > Library tab, top strip with 7 tabs (Library + 6 providers) | PASS |
+| Tile: Studio | Studio workspace > Studio heading and timeline/import area | PASS |
+| Tile: Assistant | Assistant workspace > Assistant heading (Chat/Job log/AI) | PASS |
+| Tile: Translate and dub | Studio workspace > Translate & dub panel visible at top (panel top 9 px in 763 px viewport) | PASS |
+| Tile: Captions and burn-in | Studio workspace. With no project open, lands on Studio heading/import. With a project open, opens the Caption styles details panel (open true, top 0), summary focused | PASS with project; Studio page only on clean profile |
+| Tile: Tools detection | Settings workspace > Local tools heading focused (`settings-tools-heading`) | PASS |
+| Tile: Settings | Settings workspace > Settings heading focused (`settings-heading`) | PASS |
+| Flow step 1: Find media | Tube > YouTube tab, 7 source tabs visible | PASS |
+| Flow step 2: Send to library | Asset Library > Openverse tab selected (`asset-source-openverse`), top strip visible with Search, Download, Send to library | PASS |
+| Flow step 3: Add to a project | Asset Library > Library tab selected (`asset-source-library`), Add to project buttons visible | PASS |
+| Flow step 4: Produce in Studio | Studio workspace > Studio heading | PASS |
+
+Live state lines on Home after data loaded (restored profile):
+- Find media: "7 tabs: YouTube + 6 providers. Openverse and Wikimedia Commons ready now. Pixabay, Pexels, Giphy, Freesound need a key. YouTube key saved."
+- My library: "330 assets, 0 from outside providers. Top strip: Library + 6 provider tabs."
+- Studio: "Project timeline, trim, clip finder, highlights and export. Open Studio to import a video." After importing a clip: "1 clip(s) in Untitled project. 0 caption cue(s), 0 output(s)."
+- Assistant: "Chat and Job log ready. Local planner needs no AI. Ollama running with llama3.2:3b."
+- Translate and dub: "Translation: Ollama llama3.2:3b. Piper not found. Turn detection from voice change, not diarization."
+- Captions and burn-in: "Styled caption burn-in and SRT/VTT. Bundled Whisper tiny.en; FFmpeg ready. 0 cue(s) in current project."
+- Tools detection: "4 of 6 tools detected in 5099 ms. Missing: Piper, Whisper. Found: Ollama, FFmpeg, FFprobe, yt-dlp."
+- Settings: "Outside media keys saved: 0 of 4. YouTube key saved. Download folder, cookies, appearance and updates live here."
+- Flow status on clean profile: "You are here: Step 1 of 4 — Find media." After importing a clip: "You are here: Step 4 of 4 — Produce in Studio."
+
+Home screenshot and visible area without scrolling:
+- Screenshot: `.toolchain/mission-057/home-017.png` (CDP screenshot, 1169 x 763 viewport).
+- Without scrolling: all 8 cards are visible (card rows top 525 to bottom 701), plus the Start here heading and One-app flow heading/status.
+- The 4 numbered flow step buttons sit at top 756 and bottom 806, so 43 px of scroll shows them completely. The whole Home dashboard (heading, 8 cards, flow heading, 4 steps) fits in 806 px, about 1.06 screens at this viewport. Full page scroll height is 3597 px because the landing sections, download links and footer follow below.

@@ -308,3 +308,33 @@ Honest limits:
 - Openverse and Wikimedia work with no key; Wikimedia can be slow (about 2.3 s here) and can return its plain busy message.
 - YouTube live search still needs a YouTube Data API v3 key.
 - x64 0.16.0 was built and packaged but not launched live.
+
+# Mission 0.17.0 — Home is the full view of the app (January 2, 2027)
+
+What changed:
+- Home now starts with a Start here dashboard: 8 tiles (Find media, My library, Studio, Assistant, Translate and dub, Captions and burn-in, Tools detection, Settings) and a numbered 4-step One-app flow (Find media, Send to library, Add to a project, Produce in Studio).
+- Every tile opens the real workspace/tab: Tube (7 source tabs), Asset Library > Library tab (top strip), Studio, Assistant, Studio > Translate & dub panel, Studio > Caption styles panel, Settings > Local tools, Settings. Flow step 2 opens Asset Library > Openverse tab; step 3 opens Asset Library > Library tab; steps 1 and 4 open Tube and Studio.
+- Each tile shows one live state line: connected/ready providers, keys needed, asset count (330 bundled + outside count), project clips/cues/outputs, Ollama/Piper state, Whisper/FFmpeg state, tools found/missing with detection time, and saved outside keys count. State lines filled after tools detection (about 5 s).
+- "You are here" shows the current flow step from live project/library state: Step 1 when no outside asset; Step 3 when outside assets exist but no clips; Step 4 when the project has clips. Step 2 is shown as the next action after finding media.
+- No dead tiles: every tile in the 0.17.0 Home dashboard is wired to an existing workspace or panel. Existing Home marketing sections, download links, legal pages and footer remain below the dashboard.
+- 0.16.0 behaviour kept: Tube still has 7 source tabs, Asset Library still has the 7-tab top strip, Home still has the Find media hero button (`home-find-media`), and missing keys still show the plain key line with no request.
+
+Live on installed ARM64 0.17.0:
+- All 8 tiles and all 4 flow steps clicked from Home; see `docs/engineering/XEN_CLICK_CHECK_2026.md` Part 3 and `.toolchain/mission-057/after/home-017-clicks.json`. Each landed on the expected workspace/tab.
+- Translate and dub: Studio > Translate & dub panel scrolled to top (9 px). Captions and burn-in with a project open: Caption styles details opened and summary focused (top 0). On a clean profile with no project, Captions lands Studio and shows the import area; state line says 0 cues.
+- Tools detection state line: 4 of 6 tools detected in 5099 ms (missing Piper, Whisper; found Ollama, FFmpeg, FFprobe, yt-dlp).
+- Home screenshot `.toolchain/mission-057/home-017.png` at 1169 x 763: all 8 tiles visible without scrolling (bottom 701), flow heading visible, 4 flow step buttons at 756–806 need 43 px scroll. Whole dashboard fits in 806 px (about 1.06 screens).
+
+Many-speaker stress rerun (installed ARM64 0.17.0 build):
+- Fixed the picker stall: the old picker script sent WM_COMMAND to a modern Windows DirectUI dialog and left it open. The new `.toolchain/mission-057/picker-keys.ps1` waits for the dialog, brings it to the foreground and types the path with Enter. All 9 clips imported and ran on the installed app.
+- Result (identical to 0.15.0): 9 clips, boundary precision 0.580, recall 0.553, boundary F1 0.566; missed speakers 11; extra speakers 4; speaker count exact 1/9; overlap truth segments flagged 7 of 94; overlap wrongly single-speaker 51 of 94. Per clip predicted speakers: 5, 5, 4, 3, 4, 3, 4, 1, 4 against truth 3, 4, 5, 6, 6, 6, 4, 3, 3. Movement from 0.15.0: none (0 on every number).
+- Evidence: `.toolchain/mission-057/after017/` and `after017-eval.json`.
+
+Checks: npx tsc --noEmit exit 0; native tests 163 passed, 0 failed, 49 ignored. Assistant "what tools do I have" ran on installed 0.17.0 (state lines read tools snapshot); full Assistant chat check from 0.16 remains the same code path.
+
+Honest limits:
+- Still turn detection from voice change, not diarization. Overlap is mostly missed; 5- and 6-speaker clips are undercounted; music clip collapses to 1 speaker.
+- Home live state lines wait for tools snapshot (about 5 s), so for the first seconds the cards show their plain fallback descriptions.
+- On a fresh profile with no Studio project, Caption styles has no details panel to open; the Captions tile lands on Studio and the import area.
+- Keyed outside providers (Pixabay, Pexels, Giphy, Freesound) still need Frank's keys for live search. YouTube live search still needs a YouTube key.
+- x64 0.17.0 built and packaged, not launched live. ARM64 is the live-tested build.

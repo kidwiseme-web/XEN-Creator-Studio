@@ -65,8 +65,11 @@ function kindActions(asset: Asset): Array<{ id: string; label: string; primary?:
   return [];
 }
 
+const SOURCE_TABS = [{ id: "library", label: "Library" }, { id: "pixabay", label: "Pixabay" }, { id: "pexels", label: "Pexels" }, { id: "giphy", label: "Giphy" }, { id: "freesound", label: "Freesound" }, { id: "openverse", label: "Openverse" }, { id: "wikimedia", label: "Wikimedia" }];
+
 export function AssetLibrary({ visible, onOpenTool }: Props) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const [sourceTab, setSourceTab] = useState("library");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [category, setCategory] = useState("all");
@@ -208,13 +211,18 @@ export function AssetLibrary({ visible, onOpenTool }: Props) {
     {error && <p className="message error" role="alert">{error}</p>}
     {notice && <p className="message notice" role="status">{notice} {lastJob && <span className="muted">Job logged in Assistant ({lastJob.slice(0, 8)}). <button type="button" className="secondary" disabled={undoBusy} onClick={() => void undoLast()}>{undoBusy ? "Undoing…" : "Undo last action"}</button></span>}</p>}
 
-    <OutsideMedia onLibraryChanged={reloadCatalog} onDownloaded={(jobId, summary, undoable) => { setNotice(summary); setLastJob(undoable ? jobId : ""); setPending(null); }} />
+    <div className="asset-source-tabs" role="tablist" aria-label="Asset Library sources">
+      {SOURCE_TABS.map(tab => <button key={tab.id} type="button" role="tab" data-testid={"asset-source-" + tab.id}
+        aria-selected={sourceTab === tab.id} className={sourceTab === tab.id ? "asset-source-tab active" : "asset-source-tab"}
+        onClick={() => setSourceTab(tab.id)}>{tab.label}</button>)}
+    </div>
     {projectState && <div className="panel asset-project-state" role="status">
       <strong>Shared project: {projectState.name}</strong>
       <span>{projectState.clips.length} clip(s) · {projectState.music.length} audio · logo {projectState.logo ? projectState.logo.name : "none"} · {projectState.overlays.length} overlay(s) · {projectState.captions.count} caption(s) · transcript {projectState.transcript.segments} segment(s) · {projectState.outputs.length} output(s)</span>
       <span className="muted">{mediaAssets} media assets with use actions · {toolAssets} tools open in Studio</span>
     </div>}
 
+    {sourceTab !== "library" && <OutsideMedia key={sourceTab} lockedProvider={sourceTab} onLibraryChanged={reloadCatalog} onDownloaded={(jobId, summary, undoable) => { setNotice(summary); setLastJob(undoable ? jobId : ""); setPending(null); }} />}
     {pending && <div className="panel asset-action-preview" role="dialog" aria-label="Action preview">
       <h2>{pending.title}</h2>
       <p>{pending.summary}</p>
@@ -238,8 +246,8 @@ export function AssetLibrary({ visible, onOpenTool }: Props) {
       <button type="button" className="secondary" onClick={() => setPreviewAsset(null)}>Close preview</button>
     </div>}
 
-    {!catalog && !error && <p role="status">Loading the asset library…</p>}
-    {catalog && <>
+    {sourceTab === "library" && !catalog && !error && <p role="status">Loading the asset library…</p>}
+    {sourceTab === "library" && catalog && <>
       <div className="asset-library-toolbar panel">
         <label className="asset-search">Search assets
           <input type="search" value={search} placeholder="Try green screen, whoosh, lower third, loop…" maxLength={100}

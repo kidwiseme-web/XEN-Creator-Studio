@@ -10,7 +10,7 @@ type Props = {
   version: string;
   route: HomeRoute;
   onRoute: (route: HomeRoute) => void;
-  onEnter: (workspace: "Download" | "Post" | "Studio" | "Projects" | "Media Library" | "Asset Library") => void;
+  onEnter: (workspace: "Download" | "Tube" | "Post" | "Studio" | "Projects" | "Media Library" | "Asset Library") => void;
 };
 
 type AccountSummary = { state: string; email: string | null; device?: boolean };
@@ -41,7 +41,7 @@ async function openExternal(url: string, setNotice: (value: string) => void) {
 function Doc({ title, children }: { title: string; children: ReactNode }) {
   return <article className="legal-doc">
     <h2>{title}</h2>
-    <p className="legal-updated">Last updated: January 1, 2027 · Version 0.15.0</p>
+    <p className="legal-updated">Last updated: January 1, 2027 · Version 0.16.0</p>
     <p className="legal-note"><strong>Important:</strong> This document is a detailed draft written for XEN Creator Studio. It has not been reviewed by a licensed attorney. Have a qualified lawyer in your operating state or country review and complete it (including entity name, address and governing law) before you publish or sell the app.</p>
     {children}
   </article>;
@@ -260,6 +260,7 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
       <nav className="home-tabs" aria-label="Home page sections">
         <button type="button" onClick={() => scrollTo("home-features")}>Features</button>
         <button type="button" onClick={() => scrollTo("home-how")}>How it works</button>
+        <button type="button" onClick={() => onEnter("Tube")}>Find media</button>
         <button type="button" onClick={() => scrollTo("home-download")}>Download</button>
         <button type="button" onClick={() => scrollTo("home-faq")}>FAQ</button>
         <button type="button" onClick={() => scrollTo("home-footer")}>Legal</button>
@@ -279,6 +280,7 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
       <p className="home-lead">XEN Creator Studio is a free desktop video toolkit. Trim clips, add captions, audio, titles, logos and thumbnails, remove watermarks, check a video against each platform's limits, and turn one long video, movie or series into numbered Shorts and Reels episodes.</p>
       <div className="home-actions">
         <button type="button" className="primary" onClick={() => scrollTo("home-download")}>Download free for Windows</button>
+        <button type="button" className="secondary" data-testid="home-find-media" onClick={() => onEnter("Tube")}>Find media</button>
         {signedIn
           ? <button type="button" className="secondary" onClick={() => onEnter("Studio")}>Continue to Studio as {account?.email}</button>
           : <button type="button" className="secondary" onClick={() => onRoute("account")}>Sign in or create an account</button>}
@@ -363,7 +365,7 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
         <details><summary>Do I need an account?</summary><p>No account is needed to use the local Download and Studio tools. You can create a free device account on this PC to sign in, reset your password with a recovery code, and delete your account or local data. A hosted account option is available in builds where a XEN identity provider is configured.</p></details>
         <details><summary>Does XEN upload videos to social platforms for me?</summary><p>No. XEN prepares the caption, hashtags, page link and checks, then opens the platform's upload page in your browser. You sign in there and choose the video file.</p></details>
         <details><summary>What happens to my videos and personal data?</summary><p>Your media, projects, drafts and history stay on your computer unless you choose to export or share them. See the Privacy Policy for details, and use Home, Your account and data to delete your account or local app data.</p></details>
-        <details><summary>Will macOS and Linux builds be released?</summary><p>The current 0.15.0 build is tested for Windows ARM64 and Windows x64 only. macOS and Linux builds are not yet available because the app still uses Windows-only features. Check the project page for new releases.</p></details>
+        <details><summary>Will macOS and Linux builds be released?</summary><p>The current 0.16.0 build is tested for Windows ARM64 and Windows x64 only. macOS and Linux builds are not yet available because the app still uses Windows-only features. Check the project page for new releases.</p></details>
         <details><summary>Which platforms can I prepare posts for?</summary><p>YouTube / Shorts, TikTok, Instagram Reels, Facebook, Threads, X, Snapchat Spotlight and LinkedIn. Each has its own caption length and video checks.</p></details>
       </div>
     </section>
@@ -385,6 +387,7 @@ export function HomePage({ visible, version, route, onRoute, onEnter }: Props) {
           <button type="button" onClick={() => onEnter("Studio")}>Studio</button>
           <button type="button" onClick={() => onEnter("Post")}>Post</button>
           <button type="button" onClick={() => onEnter("Projects")}>Projects</button>
+          <button type="button" onClick={() => onEnter("Tube")}>Find media</button>
           <button type="button" onClick={() => onEnter("Asset Library")}>Asset Library</button>
         </div>
         <div>

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { OutsideMedia } from "./OutsideMedia";
 
 const TUBE_CONSOLE_URL = "https://console.cloud.google.com/apis/library/youtube.googleapis.com";
 
@@ -219,7 +220,10 @@ function YouTubePlayer({ videoId, onPlaying, onError }: {
   return <div className="tube-player-mount" ref={containerRef} />;
 }
 
+const TUBE_SOURCES = [{ id: "youtube", label: "YouTube" }, { id: "pixabay", label: "Pixabay" }, { id: "pexels", label: "Pexels" }, { id: "giphy", label: "Giphy" }, { id: "freesound", label: "Freesound" }, { id: "openverse", label: "Openverse" }, { id: "wikimedia", label: "Wikimedia Commons" }];
+
 export function Tube({ visible, onNavigate }: { visible: boolean; onNavigate: (destination: "Settings") => void }) {
+  const [sourceTab, setSourceTab] = useState("youtube");
   const [view, setView] = useState<TubeView | null>(null);
   const [viewError, setViewError] = useState("");
   const [error, setError] = useState("");
@@ -506,6 +510,16 @@ export function Tube({ visible, onNavigate }: { visible: boolean; onNavigate: (d
       </div>
     </div>
 
+    <div className="tube-source-tabs" role="tablist" aria-label="Media sources">
+      {TUBE_SOURCES.map(tab => <button key={tab.id} type="button" role="tab" data-testid={"tube-source-" + tab.id}
+        aria-selected={sourceTab === tab.id} className={sourceTab === tab.id ? "tube-source-tab active" : "tube-source-tab"}
+        onClick={() => setSourceTab(tab.id)}>{tab.label}</button>)}
+    </div>
+
+    {sourceTab !== "youtube" && <OutsideMedia key={sourceTab} lockedProvider={sourceTab}
+      onLibraryChanged={() => {}} onDownloaded={(_jobId, summary) => setDownloadNotice({ ok: true, text: summary })} />}
+
+    {sourceTab === "youtube" && <>
     {viewError && !view && <div className="panel"><p className="message error" role="alert">{viewError} Next step: try again, or restart XEN if this keeps happening.</p>
       <button type="button" className="secondary" onClick={() => void refreshView()}>Try again</button></div>}
     {!view && !viewError && <div className="panel"><p className="muted">Loading Tube…</p></div>}
@@ -660,6 +674,7 @@ export function Tube({ visible, onNavigate }: { visible: boolean; onNavigate: (d
       </div>
 
       <p className="tube-rights muted">Only download videos you have the right to keep: your own videos, videos you have permission to save, or videos whose license allows it.</p>
+    </>}
     </>}
   </section>;
 }

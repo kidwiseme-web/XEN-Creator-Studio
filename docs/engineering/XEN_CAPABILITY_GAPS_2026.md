@@ -281,3 +281,30 @@ Still broken / not solved:
 - Background music (three sine tones at 110/165/220 Hz) still dominates pitch/brightness and gives 1 speaker, 12 turns from 5 truth segments.
 - Bundled Whisper tiny.en still rejects some valid windows with "The engine returned invalid caption data." (4 stress windows excluded for this reason; engine validation bug not fixed).
 - Dubbing a 19-turn stress clip stretches 10 turns past 1.15x and trims 7 tails; worst trimmed remainder 18 ms in the final run.
+
+# Mission 0.16.0 — outside media visible in Tube, Asset Library and Home (January 2, 2027)
+
+Before (installed 0.15.0):
+- Six outside providers lived only in Asset Library > Outside media, a panel below the asset grid. A user had to scroll past the catalog to find them. Tube was YouTube only. Home had no entry to outside media.
+- Outside media had search and Preview, but no Download or Send to library button.
+
+After (installed 0.16.0):
+- Tube has a source row at the top: YouTube, Pixabay, Pexels, Giphy, Freesound, Openverse, Wikimedia Commons. Each provider tab has its own search box, kind picker, result cards (picture, title, kind, licence, attribution), Preview, Download and Send to library. Giphy shows "Powered by GIPHY" and stores licence Unknown.
+- Asset Library has the same provider strip at the top (Library + six providers). The old buried panel is gone. Home has a visible "Find media" button (top nav, hero, footer) that opens Tube with the source row at the top.
+- Settings > Outside media keeps the keys. With no key, Pixabay, Pexels, Giphy and Freesound show one plain line naming what to do, a signup link button, a disabled Search button and make 0 requests.
+- Send to library opens the normal asset actions: Add to project, or Send to Studio (Use as logo for images, music for audio, clip for video) through action_preview / action_confirm. With no Studio project open, the plain error says to import a video in Studio first.
+
+Live on installed ARM64 0.16.0:
+- Openverse, Tube tab Openverse, query rain, Image, no key: click-to-results 510 ms; panel meta 20 results, 374 ms, requests this session 1 (total 1). Downloaded rain by Wim Vandenbussche, CC BY-NC-SA 2.0, 154,914 bytes, asset ext-openverse-fae0c9638ed8cb81. Send to library showed Add to project / Send to Studio: Use as logo in 201 ms. Send to Studio set the logo ext-openverse-fae0c9638ed8cb81.jpg.
+- Wikimedia Commons, Tube tab Wikimedia Commons, query bridge, Image, no key: click-to-results 2,268 ms; card Bridge and deck of Gullbritt.jpg by W.carter, CC BY-SA 4.0. Send to library downloaded it in 1,034 ms (7,297,384 bytes, asset ext-wikimedia-e4342986a8d268b4) and showed Add to project / Send to Studio: Use as logo.
+- Pixabay, Pexels, Giphy, Freesound: each showed the plain key line and signup link, disabled Search, and made 0 requests.
+- Assistant with no AI: "what tools do I have" -> preview tool_check -> Continue -> "Local tools on this PC: 4 of 6 detected in 6607 ms" (Ollama, FFmpeg, FFprobe, yt-dlp found; Piper and Whisper not found in restored profile paths). "check my local tools" is still not recognised.
+
+Checks: npx tsc --noEmit exit 0; native suite 163 passed, 0 failed, 49 ignored. Six release assets packaged with SHA-256 in .toolchain/mission-056/hashes-arm64.json and hashes-x64.json. Full click checklist: docs/engineering/XEN_CLICK_CHECK_2026.md.
+
+Honest limits:
+- 0.16.0 changes the screen and outside media actions only. Rust core is unchanged from 0.15.0; the 0.15.0 stress numbers still apply: boundary F1 0.566, missed speakers 11, extra 4, exact count 1/9, overlap flagged 7/94, overlap wrongly single-speaker 51/94. Speaker handling is still turn detection from voice change, not diarization. The 0.16.0 nine-clip stress rerun did not complete because the local file picker automation kept the dialog open; 0.15.0 remains the latest full stress measurement.
+- Pixabay, Pexels, Giphy and Freesound live search and download were not run because no keys are stored on this tablet. Keys are the only items needed from Frank.
+- Openverse and Wikimedia work with no key; Wikimedia can be slow (about 2.3 s here) and can return its plain busy message.
+- YouTube live search still needs a YouTube Data API v3 key.
+- x64 0.16.0 was built and packaged but not launched live.

@@ -41,3 +41,10 @@
 .outside-missing { color: #ffb86b; }
 .outside-settings label { display: block; font-size: 0.85rem; margin: 6px 0 4px; }
 .outside-settings .input-row input { flex: 1 1 260px; }
+
+.tube-source-tabs, .asset-source-tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.6rem 0 0.9rem; }
+.tube-source-tab, .asset-source-tab { border: 1px solid var(--border, #3a3f4b); background: transparent; color: inherit; border-radius: 999px; padding: 0.35rem 0.8rem; cursor: pointer; font: inherit; }
+.tube-source-tab.active, .asset-source-tab.active { background: var(--accent, #f2c94c); color: #14161b; border-color: transparent; font-weight: 600; }
+.outside-key-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+.outside-send-actions { margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px solid var(--border, #3a3f4b); }
+.outside-preview { margin-top: 1rem; }

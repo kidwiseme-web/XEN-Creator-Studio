@@ -21,6 +21,11 @@ type ExternalPage = {
   noKeyWorks: boolean; attributionNote: string; giphyAttribution: boolean;
 };
 type DownloadResult = { jobId: string; summary: string; path: string; created: boolean; undoable: boolean; undoNote: string };
+type LibraryAsset = { id: string; title: string; kind: string; external?: boolean; provider?: string; sourceUrl?: string };
+type LibraryCatalog = { assets: LibraryAsset[] };
+type SentAsset = { id: string; title: string; kind: string };
+type ActionPreview = { previewId: string; title: string; summary: string; warning: string };
+type ActionConfirmResult = { jobId: string; summary: string };
 
 function errorText(reason: unknown) {
   if (typeof reason === "string") return reason;
@@ -43,11 +48,12 @@ const KIND_LABEL: Record<string, string> = { image: "Image", audio: "Audio", vid
 type Props = {
   onLibraryChanged: () => void | Promise<void>;
   onDownloaded: (jobId: string, summary: string, undoable: boolean) => void;
+  lockedProvider?: string;
 };
 
-export function OutsideMedia({ onLibraryChanged, onDownloaded }: Props) {
+export function OutsideMedia({ onLibraryChanged, onDownloaded, lockedProvider }: Props) {
   const [view, setView] = useState<MediaView | null>(null);
-  const [provider, setProvider] = useState("openverse");
+  const [provider, setProvider] = useState(lockedProvider ?? "openverse");
   const [kind, setKind] = useState("image");
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
@@ -57,6 +63,8 @@ export function OutsideMedia({ onLibraryChanged, onDownloaded }: Props) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [downloaded, setDownloaded] = useState<Record<string, boolean>>({});
+  const [sent, setSent] = useState<Record<string, SentAsset>>({});
+  const [previewResult, setPreviewResult] = useState<ExternalResult | null>(null);
   const [pageBusy, setPageBusy] = useState(false);
 
   async function refreshView() {
@@ -71,6 +79,11 @@ export function OutsideMedia({ onLibraryChanged, onDownloaded }: Props) {
   }
 
   useEffect(() => { void refreshView(); }, []);
+
+  useEffect(() => {
+    if (lockedProvider) chooseProvider(lockedProvider);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lockedProvider]);
 
   const current = view?.providers.find(item => item.id === provider) ?? null;
 
@@ -91,6 +104,11 @@ export function OutsideMedia({ onLibraryChanged, onDownloaded }: Props) {
       setError("Type search words first. Next step: enter a word like rain or sunrise.");
       return;
     }
+    const active = view?.providers.find(item => item.id === providerId);
+    if (active && !active.ready) {
+      setError(providerKeyLine(active));
+      return;
+    }
     setPageBusy(true);
     try {
       const result = await invoke<ExternalPage>("external_search", { provider: providerId, query: text, kind: kindValue, page: targetPage });
@@ -109,28 +127,17 @@ export function OutsideMedia({ onLibraryChanged, onDownloaded }: Props) {
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (pageBusy || !current?.ready) return;
+    if (pageBusy || busyId) return;
+    if (current && !current.ready) {
+      setError(providerKeyLine(current));
+      return;
+    }
     void runSearch(1);
   }
 
-  async function download(result: ExternalResult) {
-    if (busyId) return;
-    setBusyId(result.resultId);
-    setError("");
-    setNotice("");
-    try {
-      const saved = await invoke<DownloadResult>("external_download", { result });
-      setDownloaded(map => ({ ...map, [result.resultId]: true }));
-      setNotice(saved.summary);
-      onDownloaded(saved.jobId, saved.summary, saved.undoable);
-      await refreshView();
-      await onLibraryChanged();
-    } catch (reason) {
-      setError(errorText(reason));
-      await refreshView();
-    } finally {
-      setBusyId("");
-    }
+  function providerKeyLine(item: ProviderView) {
+    const where = item.signupUrl ? " Signup: " + item.signupUrl + "." : "";
+    return item.name + " needs its own API key. Next step: open the " + item.name + " API key page, get a key, then add it in Settings > Outside media." + where;
   }
 
   async function openSource(url: string) {
@@ -142,14 +149,81 @@ export function OutsideMedia({ onLibraryChanged, onDownloaded }: Props) {
     }
   }
 
+  async function findLibraryAsset(result: ExternalResult): Promise<SentAsset | null> {
+    try {
+      const catalog = await invoke<LibraryCatalog>("asset_library_catalog");
+      const match = catalog.assets.find(asset => asset.external && (
+        (result.sourceUrl && asset.sourceUrl === result.sourceUrl)
+        || (asset.provider === result.provider && asset.title === result.title)
+      ));
+      if (match) return { id: match.id, title: match.title, kind: match.kind };
+    } catch { /* catalog reload below is optional */ }
+    return null;
+  }
+
+  async function download(result: ExternalResult, sendToLibrary: boolean) {
+    if (busyId) return;
+    setBusyId(result.resultId);
+    setError("");
+    setNotice("");
+    try {
+      const saved = await invoke<DownloadResult>("external_download", { result });
+      setDownloaded(map => ({ ...map, [result.resultId]: true }));
+      setNotice(saved.summary);
+      onDownloaded(saved.jobId, saved.summary, saved.undoable);
+      await refreshView();
+      await onLibraryChanged();
+      if (sendToLibrary) {
+        const asset = await findLibraryAsset(result);
+        if (asset) {
+          setSent(map => ({ ...map, [result.resultId]: asset }));
+          setNotice(saved.summary + " Ready to send: choose Add to project or Send to Studio.");
+        } else {
+          setNotice(saved.summary + " Saved in the asset library. Open Asset Library to use it.");
+        }
+      }
+    } catch (reason) {
+      setError(errorText(reason));
+      await refreshView();
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  async function runAssetAction(result: ExternalResult, actionId: string) {
+    const asset = sent[result.resultId];
+    if (!asset || busyId) return;
+    setBusyId(result.resultId);
+    setError("");
+    setNotice("");
+    try {
+      const preview = await invoke<ActionPreview>("action_preview", {
+        actionId, assetId: asset.id, libraryId: null, platform: null, title: null, description: null, tags: null,
+      });
+      if (preview.warning) throw new Error(preview.warning);
+      const done = await invoke<ActionConfirmResult>("action_confirm", { previewId: preview.previewId });
+      setNotice(done.summary);
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  function studioActionFor(asset: SentAsset) {
+    if (asset.kind === "audio") return { id: "asset_send_music", label: "Use as music" };
+    if (asset.kind === "video") return { id: "asset_send_clip", label: "Add as clip" };
+    return { id: "asset_send_logo", label: "Use as logo" };
+  }
+
   const providers = view?.providers ?? [];
   const unknownLicense = (result: ExternalResult) => result.licenseName.toLowerCase() === "unknown";
 
   return <div className="panel outside-media-panel">
     <div className="outside-heading">
       <div>
-        <h2>Outside media</h2>
-        <p className="muted">Search Pixabay, Pexels, Giphy, Freesound, Openverse and Wikimedia Commons, then download a result into this Asset Library with its author and licence. Openverse and Wikimedia Commons work with no key. Giphy items have an unknown licence and are never marked as free.</p>
+        <h2>{lockedProvider ? (current?.name ?? lockedProvider) : "Outside media"}</h2>
+        <p className="muted">Search Pixabay, Pexels, Giphy, Freesound, Openverse and Wikimedia Commons, then download a result into the Asset Library with its author and licence. Openverse and Wikimedia Commons work with no key. Giphy items have an unknown licence and are never marked as free.</p>
       </div>
       {view && <div className="outside-session" role="status" aria-label="Session request count">
         <strong>{view.totalRequests}</strong>
@@ -158,12 +232,12 @@ export function OutsideMedia({ onLibraryChanged, onDownloaded }: Props) {
     </div>
 
     <form className="outside-search" onSubmit={submit}>
-      <label>Provider
+      {!lockedProvider && <label>Provider
         <select value={provider} disabled={pageBusy || busyId !== ""} onChange={event => chooseProvider(event.target.value)} aria-label="Outside media provider">
           {providers.length === 0 && <option value="openverse">Openverse</option>}
           {providers.map(item => <option key={item.id} value={item.id}>{item.name}{item.ready ? "" : " (key needed)"}</option>)}
         </select>
-      </label>
+      </label>}
       <label>Kind
         <select value={kind} disabled={pageBusy || busyId !== "" || !current} onChange={event => setKind(event.target.value)} aria-label="Media kind">
           {(current?.kinds ?? ["image"]).map(item => <option key={item} value={item}>{KIND_LABEL[item] ?? item}</option>)}
@@ -171,17 +245,22 @@ export function OutsideMedia({ onLibraryChanged, onDownloaded }: Props) {
       </label>
       <label className="outside-query">Search words
         <input type="search" value={query} maxLength={100} placeholder="rain, sunrise, city loop…" disabled={pageBusy || busyId !== ""}
+          aria-label={(current?.name ?? "Outside media") + " search words"}
           onChange={event => setQuery(event.target.value)} />
       </label>
       <button type="submit" className="primary" disabled={pageBusy || busyId !== "" || !current?.ready}>
-        {pageBusy ? "Searching…" : "Search outside media"}
+        {pageBusy ? "Searching…" : "Search " + (current?.name ?? "outside media")}
       </button>
     </form>
 
     {current && <div className="outside-provider-info">
       <p><strong>{current.name}:</strong> {current.status}</p>
       <p className="muted">{current.limits} Requests this session: {current.requestsThisSession}. {current.actionHint}</p>
-      {!current.ready && <p className="message notice" role="status">This provider needs its own key. Other providers keep working. Add the key in Settings (Outside media), or choose Openverse or Wikimedia Commons.</p>}
+      {!current.ready && <div className="message notice outside-key-line" role="status">
+        <p>{providerKeyLine(current)}</p>
+        <button type="button" className="secondary" data-testid={"outside-key-link-" + current.id}
+          onClick={() => void openSource(current.signupUrl)}>{current.id === "wikimedia" ? "Open Commons API docs" : "Open " + current.name + " API key page"}</button>
+      </div>}
     </div>}
 
     {error && <p className="message error" role="alert">{error}</p>}
@@ -196,11 +275,15 @@ export function OutsideMedia({ onLibraryChanged, onDownloaded }: Props) {
       {data.results.length === 0
         ? <div className="empty">No results on this page. Try different search words or choose another provider.</div>
         : <div className="outside-grid">
-          {data.results.map(result => <article key={result.provider + result.resultId} className={"outside-card outside-" + result.kind}>
+          {data.results.map(result => <article key={result.provider + result.resultId} className={"outside-card outside-" + result.kind} data-provider={result.provider}>
             <div className="outside-thumb">
-              {result.thumbnailUrl
-                ? <img src={result.thumbnailUrl} alt={result.title} loading="lazy" decoding="async" />
-                : <span aria-hidden="true">{result.kind === "audio" ? "♫" : result.kind === "video" ? "▶" : "▣"}</span>}
+              {result.kind === "video" && result.downloadUrl
+                ? <video controls preload="metadata" src={result.downloadUrl} aria-label={"Play " + result.title} />
+                : result.kind === "audio" && result.downloadUrl
+                  ? <span aria-hidden="true">♫</span>
+                  : result.thumbnailUrl
+                    ? <img src={result.thumbnailUrl} alt={result.title} loading="lazy" decoding="async" />
+                    : <span aria-hidden="true">{result.kind === "audio" ? "♫" : result.kind === "video" ? "▶" : "▣"}</span>}
             </div>
             <div className="outside-body">
               <h3 title={result.title}>{result.title}</h3>
@@ -215,14 +298,29 @@ export function OutsideMedia({ onLibraryChanged, onDownloaded }: Props) {
                 Licence: <strong>{result.licenseName || "Unknown"}</strong>
                 {unknownLicense(result) && " — not free until you check the source page."}
               </p>
+              {result.attribution && <p className="muted outside-attribution">{result.attribution}</p>}
               {result.licenseUrl && <button type="button" className="link-button" onClick={() => void openSource(result.licenseUrl)}>Open licence page</button>}
               <p className="muted outside-note">{result.licenseNote}</p>
               {result.sourceUrl && <button type="button" className="link-button" onClick={() => void openSource(result.sourceUrl)}>Open source page</button>}
+              {result.kind === "audio" && result.downloadUrl && <audio controls preload="none" src={result.downloadUrl} aria-label={"Play " + result.title} />}
               <div className="asset-actions">
-                <button type="button" className="primary" disabled={busyId !== "" || pageBusy} onClick={() => void download(result)}>
-                  {busyId === result.resultId ? "Downloading…" : downloaded[result.resultId] ? "Downloaded — Download again" : "Download to library"}
+                <button type="button" className="secondary" disabled={busyId !== "" || pageBusy} onClick={() => setPreviewResult(result)}>
+                  Preview
+                </button>
+                <button type="button" className="primary" disabled={busyId !== "" || pageBusy} onClick={() => void download(result, false)}>
+                  {busyId === result.resultId ? "Downloading…" : downloaded[result.resultId] ? "Downloaded — Download again" : "Download"}
+                </button>
+                <button type="button" className="secondary" disabled={busyId !== "" || pageBusy} onClick={() => void download(result, true)}>
+                  Send to library
                 </button>
               </div>
+              {sent[result.resultId] && <div className="outside-send-actions" data-testid={"outside-send-" + result.resultId}>
+                <p className="muted">In the Asset Library: {sent[result.resultId].title}</p>
+                <div className="asset-actions">
+                  <button type="button" className="primary" disabled={busyId !== ""} onClick={() => void runAssetAction(result, "asset_add_to_project")}>Add to project</button>
+                  <button type="button" className="secondary" disabled={busyId !== ""} onClick={() => void runAssetAction(result, studioActionFor(sent[result.resultId]).id)}>Send to Studio: {studioActionFor(sent[result.resultId]).label}</button>
+                </div>
+              </div>}
             </div>
           </article>)}
         </div>}
@@ -232,6 +330,16 @@ export function OutsideMedia({ onLibraryChanged, onDownloaded }: Props) {
         <button type="button" className="secondary" disabled={pageBusy || busyId !== "" || !data.hasNext} onClick={() => void runSearch(data.page + 1)}>Next page</button>
       </div>
     </>}
+    {previewResult && <div className="panel asset-action-preview outside-preview" role="dialog" aria-label="Outside media preview">
+      <h2>Preview: {previewResult.title}</h2>
+      {previewResult.kind === "audio"
+        ? <audio controls autoPlay src={previewResult.downloadUrl || previewResult.thumbnailUrl} aria-label={"Play " + previewResult.title} />
+        : previewResult.kind === "video"
+          ? <video className="asset-dialog-media" controls autoPlay playsInline src={previewResult.downloadUrl || previewResult.thumbnailUrl} aria-label={"Play " + previewResult.title} />
+          : <img className="asset-dialog-media" src={previewResult.downloadUrl || previewResult.thumbnailUrl} alt={previewResult.title} />}
+      <p className="muted">{previewResult.description || previewResult.licenseNote}</p>
+      <button type="button" className="secondary" onClick={() => setPreviewResult(null)}>Close preview</button>
+    </div>}
     {view && <p className="muted outside-attribution-note">{view.attributionNote}</p>}
   </div>;
 }

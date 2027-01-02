@@ -770,7 +770,7 @@ pub(crate) fn prepare_registry_call(
 ) -> Result<(PreviewAction, PreparedAction), String> {
     let spec = crate::studio_actions::registry_spec(action)?;
     let studio = app.state::<crate::studio::Studio>();
-    if crate::studio_actions::is_project_asset_action(action) || action == crate::studio_actions::POST_PUBLISH || action == crate::studio_actions::EXTERNAL_IMPORT || action == crate::studio_actions::TOOL_CHECK {
+    if crate::studio_actions::is_project_asset_action(action) || action == crate::studio_actions::POST_PUBLISH || action == crate::studio_actions::EXTERNAL_IMPORT || action == crate::studio_actions::TOOL_CHECK || action == crate::studio_actions::TRANSLATE_DUB {
         match crate::studio_actions::registry_preview(app, &studio, action, inputs) {
             Ok(preview) => Ok((preview_from_action_preview(preview), PreparedAction::Registry { action_id: action.into(), inputs: inputs.clone() })),
             Err(error) => Ok((registry_warning_preview(action, &spec.title, &error), PreparedAction::Registry { action_id: action.into(), inputs: inputs.clone() })),
@@ -802,7 +802,7 @@ pub(crate) fn execute_registry_call(
     action: &str,
     inputs: &BTreeMap<String, String>,
 ) -> Result<ActionOutcome, String> {
-    if crate::studio_actions::is_project_asset_action(action) || action == crate::studio_actions::POST_PUBLISH || action == crate::studio_actions::EXTERNAL_IMPORT || action == crate::studio_actions::TOOL_CHECK {
+    if crate::studio_actions::is_project_asset_action(action) || action == crate::studio_actions::POST_PUBLISH || action == crate::studio_actions::EXTERNAL_IMPORT || action == crate::studio_actions::TOOL_CHECK || action == crate::studio_actions::TRANSLATE_DUB {
         let studio = ctx.app.state::<crate::studio::Studio>();
         return crate::studio_actions::dispatch_registry_call(&ctx.app, &studio, action, inputs);
     }
@@ -2123,6 +2123,77 @@ struct ResolvedModel {
     base_url: String,
     model: String,
     key: Option<String>,
+}
+
+/// Model used for 0.14 translation: configured OpenAI-compatible key first, then local Ollama.
+#[derive(Clone)]
+pub(crate) struct TranslationBackend {
+    pub(crate) provider: String,
+    pub(crate) kind: String,
+    pub(crate) base_url: String,
+    pub(crate) model: String,
+    pub(crate) key: Option<String>,
+    pub(crate) engine: String,
+}
+
+pub(crate) fn translation_backend(
+    app: &AppHandle,
+    snapshot: &crate::tooling::ToolsSnapshot,
+) -> Option<TranslationBackend> {
+    let root = assistant_root(app).ok()?;
+    let config = normalize_config(load_config(&root));
+    let mut providers: Vec<String> = Vec::new();
+    providers.push(config.provider.clone());
+    for name in ["custom", "freebuff", "chatgpt"] {
+        if !providers.iter().any(|item| item == name) {
+            providers.push(name.to_string());
+        }
+    }
+    for provider in providers {
+        let Some(preset) = preset_for(&provider) else { continue };
+        if preset.kind != "openai" {
+            continue;
+        }
+        let Some(key) = get_provider_key(&root, &provider) else { continue };
+        if key.trim().is_empty() {
+            continue;
+        }
+        let (saved_base, saved_model) = profile_base(&config, &provider);
+        let base = if saved_base.trim().is_empty() {
+            preset.base_url.to_string()
+        } else {
+            saved_base.trim_end_matches('/').to_string()
+        };
+        let model = if saved_model.trim().is_empty() && config.provider == provider {
+            config.model.trim().to_string()
+        } else {
+            saved_model.trim().to_string()
+        };
+        if base.is_empty() || model.is_empty() {
+            continue;
+        }
+        let engine = format!("{} · {}", preset.name, model);
+        return Some(TranslationBackend {
+            provider,
+            kind: "openai".into(),
+            base_url: base,
+            model,
+            key: Some(key),
+            engine,
+        });
+    }
+    if snapshot.ollama_running && !snapshot.ollama_model.trim().is_empty() {
+        let model = snapshot.ollama_model.clone();
+        return Some(TranslationBackend {
+            provider: "ollama".into(),
+            kind: "ollama".into(),
+            base_url: "http://127.0.0.1:11434".into(),
+            model: model.clone(),
+            key: None,
+            engine: format!("Ollama · {model}"),
+        });
+    }
+    None
 }
 
 fn profile_base(config: &Config, provider: &str) -> (String, String) {
@@ -3913,10 +3984,89 @@ fn tool_check_filter(lower: &str) -> Option<String> {
         .map(|(_, id)| (*id).to_string())
 }
 
+fn translation_request(text: &str, lower: &str) -> Option<(Option<String>, String)> {
+    let mentions = lower.contains("translate")
+        || (lower.contains("dub") && (lower.contains("caption") || lower.contains("subtitle") || lower.contains("voice") || lower.contains("audio")));
+    if !mentions {
+        return None;
+    }
+    let captions_only = lower.contains("captions only")
+        || lower.contains("captions-only")
+        || lower.contains("caption only")
+        || lower.contains("no dub")
+        || lower.contains("without dubbing")
+        || lower.contains("without a dub")
+        || (lower.contains("caption") && !lower.contains("dub") && !lower.contains("translate into"));
+    let mode = if captions_only { "captions".to_string() } else { "dub".to_string() };
+    let languages = [
+        ("Spanish", "es"), ("English", "en"), ("French", "fr"), ("German", "de"),
+        ("Italian", "it"), ("Portuguese", "pt"), ("Dutch", "nl"), ("Russian", "ru"),
+        ("Chinese", "zh"), ("Japanese", "ja"), ("Korean", "ko"), ("Polish", "pl"),
+        ("Turkish", "tr"), ("Arabic", "ar"), ("Hindi", "hi"), ("Ukrainian", "uk"),
+        ("Czech", "cs"), ("Swedish", "sv"), ("Norwegian", "no"), ("Danish", "da"),
+        ("Finnish", "fi"), ("Greek", "el"), ("Hebrew", "he"), ("Romanian", "ro"),
+        ("Hungarian", "hu"), ("Vietnamese", "vi"),
+    ];
+    let mut found: Option<(usize, String)> = None;
+    for (name, _) in languages {
+        let needle = name.to_lowercase();
+        if let Some(pos) = lower.find(&needle) {
+            let before = &lower[..pos];
+            let preferred = before.ends_with("into ") || before.ends_with("to ") || before.ends_with("in ") || before.ends_with("as ");
+            let score = if preferred { 0 } else { 1 };
+            if found.as_ref().is_none_or(|(best, _)| score < *best) {
+                found = Some((score, name.to_string()));
+            }
+        }
+    }
+    if found.is_none() {
+        for marker in [" into ", " to ", " in "] {
+            if let Some(pos) = lower.find(marker) {
+                let rest = &text[pos + marker.len()..];
+                let token = rest.split_whitespace().next().unwrap_or("").trim_matches(|c: char| !c.is_alphabetic());
+                if !token.is_empty() && token.len() <= 24 && !["dub", "captions", "caption", "it", "this", "that", "the"].contains(&token.to_lowercase().as_str()) {
+                    let mut chars = token.chars();
+                    if let Some(first) = chars.next() {
+                        found = Some((2, format!("{}{}", first.to_uppercase(), chars.as_str().to_lowercase())));
+                    }
+                }
+            }
+        }
+    }
+    Some((found.map(|(_, name)| name), mode))
+}
+
 fn local_registry_plan(app: &AppHandle, text: &str) -> Option<Plan> {
     let studio = app.state::<crate::studio::Studio>();
     let state = crate::studio_actions::project_state(app, &studio).ok()?;
     let lower = text.to_lowercase();
+    if let Some((language, mode)) = translation_request(text, &lower) {
+        let Some(language) = language else {
+            return Some(Plan {
+                say: "Which language should I translate into? For example: translate this into Spanish and dub it.".into(),
+                actions: Vec::new(),
+                post: None,
+            });
+        };
+        let mut inputs = BTreeMap::new();
+        inputs.insert("language".into(), language.clone());
+        inputs.insert("mode".into(), mode.clone());
+        let preview = crate::studio::translation::preview_translation(app, &studio, &language, &mode).ok();
+        let say = match preview {
+            Some(preview) if !preview.warning.is_empty() => format!("I can translate this into {language} in {mode} mode, but not yet: {}", preview.warning),
+            Some(preview) => format!("I will translate the Studio project into {language} in {mode} mode. {} Confirm the preview to run it.", preview.summary),
+            None => format!("I will translate the Studio project into {language} in {mode} mode. Confirm the preview to run it."),
+        };
+        return Some(Plan {
+            say,
+            actions: vec![PlanAction::Registry {
+                action_id: crate::studio_actions::TRANSLATE_DUB.into(),
+                inputs,
+                captions: None,
+            }],
+            post: None,
+        });
+    }
     if let Some(filter) = tool_check_filter(&lower) {
         let mut inputs = BTreeMap::new();
         inputs.insert("tool".into(), filter.clone());

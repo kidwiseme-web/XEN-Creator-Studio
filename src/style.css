@@ -1262,3 +1262,12 @@ body.assistant-resizing { cursor: col-resize; user-select: none; }
 .command-preview dt { opacity: 0.7; }
 .command-empty { opacity: 0.72; font-size: 0.86rem; padding: 8px; }
 @media (max-width: 760px) { .command-body { grid-template-columns: 1fr; } .command-list { max-height: 28vh; border-right: 0; border-bottom: 1px solid var(--line, #2b3c57); } }
+
+.studio-dub-panel textarea{width:100%;min-height:48px;font:inherit}
+.studio-dub-panel pre{white-space:pre-wrap;max-height:240px;overflow:auto}
+.dub-turn-list{list-style:none;padding:0;display:grid;gap:10px}
+.dub-turn{border:1px solid rgba(128,128,128,.35);border-radius:8px;padding:10px}
+.dub-turn-meta{display:flex;flex-wrap:wrap;gap:10px;font-size:.9em;margin-bottom:6px}
+.dub-source{white-space:pre-wrap}
+.dub-state{font-style:italic}
+.dub-disclaimer{font-size:.92em}

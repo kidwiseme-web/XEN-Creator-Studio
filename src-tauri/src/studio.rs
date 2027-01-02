@@ -118,6 +118,8 @@ use sequence::{read_project, validate_project, Clip, Project, MAX_CLIPS};
 pub(crate) mod audio;
 #[path = "studio_captions.rs"]
 pub(crate) mod captions;
+#[path = "studio_translation.rs"]
+pub(crate) mod translation;
 #[path = "studio_logo.rs"]
 pub(crate) mod logo;
 #[path = "studio_redact.rs"]
@@ -2990,6 +2992,101 @@ impl Studio {
         let selected = session.selected;
         session.record_edit(Some(previous), selected);
         Ok(id)
+    }
+
+    pub(crate) fn action_project_snapshot(&self) -> Result<String, String> {
+        let session = self.session()?;
+        serde_json::to_string(&session.project).map_err(|_| "Could not save the Studio project snapshot.".into())
+    }
+
+    pub(crate) fn action_restore_project_snapshot(&self, snapshot: &str) -> Result<(), String> {
+        let restored: Option<Project> = serde_json::from_str(snapshot)
+            .map_err(|_| "The Studio undo snapshot could not be read.".to_string())?;
+        if let Some(project) = &restored {
+            validate_project(project)?;
+        }
+        let mut session = self.session()?;
+        session.project = restored;
+        let len = session.project.as_ref().map_or(0, |project| project.clips.len());
+        session.selected = session.selected.min(len.saturating_sub(1));
+        session.finish_edit();
+        Ok(())
+    }
+
+    /// Apply a translation project state without adding a timeline undo step.
+    pub(crate) fn action_translation_update_only(&self, dub: translation::DubProject) -> Result<(), String> {
+        let mut session = self.session()?;
+        let previous = session.project.clone().ok_or("Open a Studio project first.")?;
+        let mut next = previous;
+        next.dub = Some(dub);
+        validate_project(&next)?;
+        session.project = Some(next);
+        session.finish_edit();
+        Ok(())
+    }
+
+    /// Apply a translation state, optionally adding the dubbed WAV on the Narration track.
+    /// Returns the new audio clip id and the previous project JSON snapshot.
+    pub(crate) fn action_translation_apply(
+        &self,
+        _app: &AppHandle,
+        audio_path: Option<&Path>,
+        mut dub: translation::DubProject,
+    ) -> Result<(Option<Uuid>, String), String> {
+        let mut session = self.session()?;
+        let previous = session.project.clone().ok_or("Open a Studio project first.")?;
+        let previous_json = serde_json::to_string(&previous)
+            .map_err(|_| "Could not save the Studio project snapshot.".to_string())?;
+        let mut next = previous.clone();
+        let mut clip_id = None;
+        if let Some(path) = audio_path {
+            if !audio::EXTENSIONS.iter().any(|ext| {
+                path.extension().and_then(|value| value.to_str()).is_some_and(|value| value.eq_ignore_ascii_case(ext))
+            }) {
+                return Err("The dubbed audio has an unsupported format.".into());
+            }
+            let cancel = AtomicBool::new(false);
+            let asset = audio::inspect(path, &cancel)?;
+            let total = audio::program_samples(&next);
+            if total == 0 {
+                return Err("Import a video before adding the dub track.".into());
+            }
+            let mut mix = next.audio.clone().unwrap_or_default();
+            // Re-dubbing replaces only the previous dub clip on the Narration track.
+            if let Some(old_id) = previous.dub.as_ref().and_then(|old| old.dub_audio_clip_id) {
+                mix.clips.retain(|clip| clip.id != old_id);
+            }
+            if mix.clips.len() >= 12 {
+                return Err("Studio supports up to 12 audio clips per project. Remove one audio clip before adding a dub.".into());
+            }
+            let id = Uuid::new_v4();
+            let end = asset.source.duration.min(total);
+            mix.clips.push(audio::AudioClip {
+                id,
+                source: asset.source.clone(),
+                placement: audio::Placement { track: audio::Track::Narration, at: 0, start: 0, end, fade_in: 0, fade_out: 0, gain: 100, mute: false },
+            });
+            next.audio = Some(mix);
+            next.schema_version = next.schema_version.max(5);
+            if !session.audio_assets.iter().any(|existing| existing.source == asset.source) {
+                session.audio_assets.push(Arc::new(asset));
+            }
+            clip_id = Some(id);
+            dub.dub_audio_clip_id = Some(id);
+        } else {
+            let existing = previous
+                .dub
+                .as_ref()
+                .and_then(|old| old.dub_audio_clip_id)
+                .filter(|id| previous.audio.as_ref().is_some_and(|mix| mix.clips.iter().any(|clip| clip.id == *id)));
+            dub.dub_audio_clip_id = existing;
+        }
+        next.dub = Some(dub);
+        validate_project(&next)?;
+        session.project = Some(next);
+        let selected = session.selected;
+        session.record_edit(Some(previous), selected);
+        Ok((clip_id, previous_json))
     }
 
     pub(crate) fn action_add_logo_asset(&self, path: &Path) -> Result<Option<logo::Logo>, String> {

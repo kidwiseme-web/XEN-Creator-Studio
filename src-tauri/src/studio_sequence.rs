@@ -110,6 +110,8 @@ pub(super) struct Project {
     pub smart_reframe: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlays: Vec<Overlay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dub: Option<translation::DubProject>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -162,6 +164,7 @@ impl Project {
             crop: None,
             smart_reframe: false,
             overlays: Vec::new(),
+            dub: None,
         }
     }
 
@@ -217,6 +220,7 @@ impl ProjectFile {
                     crop: None,
                     smart_reframe: false,
                     overlays: Vec::new(),
+                    dub: None,
                 }
             }
         };
@@ -330,6 +334,9 @@ pub(super) fn validate_project(project: &Project) -> Result<(), String> {
     }
     if let Some(captions) = &project.captions {
         captions.validate(project)?;
+    }
+    if let Some(dub) = &project.dub {
+        dub.validate()?;
     }
     Ok(())
 }

@@ -24,6 +24,7 @@ pub(crate) const ASSET_SHOW_IN_FOLDER: &str = "asset_show_in_folder";
 pub(crate) const POST_PUBLISH: &str = "post_publish";
 pub(crate) const EXTERNAL_IMPORT: &str = "external_import";
 pub(crate) const TOOL_CHECK: &str = "tool_check";
+pub(crate) const TRANSLATE_DUB: &str = "translate_dub";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -176,6 +177,17 @@ pub(crate) fn action_catalog() -> Vec<ActionSpec> {
             tags: vec!["tools".to_string(), "check".to_string(), "ffmpeg".to_string(), "ffprobe".to_string(), "ollama".to_string(), "whisper".to_string(), "piper".to_string(), "yt-dlp".to_string(), "diagnostics".to_string()],
             can_preview: true,
             can_undo: false,
+        },
+        ActionSpec {
+            id: TRANSLATE_DUB.into(),
+            title: "Translate and dub".into(),
+            description: "Turn the current Studio transcript into a translated dub and translated SRT/VTT captions. Keeps the original audio, transcript and captions, uses pause-based speaker turns, measured-pitch Piper voices and a cached per-turn translation the user can edit.".into(),
+            group: "Studio".into(),
+            inputs: vec![input("language", "language"), optional_input("mode", "mode")],
+            outputs: vec!["Dubbed WAV audio track".into(), "Translated SRT captions".into(), "Translated VTT captions".into(), "Studio project change".into()],
+            tags: vec!["translate".into(), "translation".into(), "dub".into(), "dubbing".into(), "voice".into(), "captions".into(), "subtitles".into(), "srt".into(), "vtt".into(), "speaker".into(), "spanish".into(), "piper".into(), "ollama".into()],
+            can_preview: true,
+            can_undo: true,
         },
         ActionSpec {
             id: "publish_facebook".into(),
@@ -557,6 +569,7 @@ fn action_title(action: &str) -> Result<&'static str, String> {
         ASSET_SHOW_IN_FOLDER => Ok("Show in folder"),
         EXTERNAL_IMPORT => Ok("Bring in outside media"),
         TOOL_CHECK => Ok("Check local tools"),
+        TRANSLATE_DUB => Ok("Translate and dub"),
         POST_PUBLISH => Ok("Publish post"),
         _ => Err(format!("Unknown action \"{action}\".")),
     }
@@ -854,6 +867,8 @@ enum UndoOp {
     RestoreLogo { logo: Option<logo::Logo> },
     RemoveFile { path: String },
     RemoveExternalAsset { id: String },
+    RestoreStudioProject { snapshot: String },
+    RemoveProjectFiles { paths: Vec<String>, root: String },
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -877,6 +892,20 @@ fn save_undo(app: &AppHandle, ops: Vec<UndoOp>, summary: &str) -> Result<String,
     Ok(token)
 }
 
+pub(crate) fn record_translation_undo(
+    app: &AppHandle,
+    before_snapshot: String,
+    files: Vec<String>,
+    root: String,
+    note: &str,
+) -> Result<String, String> {
+    let mut ops = vec![UndoOp::RestoreStudioProject { snapshot: before_snapshot }];
+    if !files.is_empty() {
+        ops.push(UndoOp::RemoveProjectFiles { paths: files, root });
+    }
+    save_undo(app, ops, note)
+}
+
 pub(crate) fn undo_action(app: &AppHandle, token: &str) -> Result<String, String> {
     if !token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err("The undo record is invalid.".into());
@@ -897,6 +926,22 @@ pub(crate) fn undo_action(app: &AppHandle, token: &str) -> Result<String, String
                     removed += 1;
                 } else {
                     return Err("The downloaded asset is no longer in the Asset Library, so there is nothing to remove.".into());
+                }
+            }
+            UndoOp::RestoreStudioProject { snapshot } => {
+                studio.action_restore_project_snapshot(snapshot)?;
+                removed += 1;
+            }
+            UndoOp::RemoveProjectFiles { paths, root } => {
+                let root = dunce::canonicalize(root).map_err(|_| "The project folder is no longer available.")?;
+                for path in paths {
+                    let Ok(canonical) = dunce::canonicalize(&path) else { continue };
+                    if canonical.starts_with(&root) && canonical.is_file() {
+                        fs::remove_file(&canonical).map_err(|_| "XEN could not remove a translated file.")?;
+                        removed += 1;
+                    } else if !canonical.starts_with(&root) {
+                        return Err("For safety, undo only removes translated files inside the project folder.".into());
+                    }
                 }
             }
             UndoOp::RemoveFile { path } => {
@@ -1193,6 +1238,8 @@ pub(crate) fn command_inputs(
     for item in &spec.inputs {
         let (value, placeholder) = match (action_id, item.name.as_str()) {
             (TOOL_CHECK, "tool") => ("all".into(), "all, ollama, piper, ffmpeg, ffprobe, whisper or yt-dlp".into()),
+            (TRANSLATE_DUB, "language") => ("Spanish".into(), "Language to translate into, for example Spanish".into()),
+            (TRANSLATE_DUB, "mode") => ("dub".into(), "dub or captions".into()),
             (POST_PUBLISH, "platform") => (
                 state.post_drafts.first().map(|d| d.platform.clone()).unwrap_or_else(|| "youtube".into()),
                 "youtube, tiktok, instagram or facebook".into(),
@@ -1302,6 +1349,11 @@ pub(crate) fn registry_preview(
 ) -> Result<ActionPreview, String> {
     if action == EXTERNAL_IMPORT {
         return crate::external_media::preview_import(app, inputs);
+    }
+    if action == TRANSLATE_DUB {
+        let language = inputs.get("language").map(String::as_str).unwrap_or("Spanish");
+        let mode = inputs.get("mode").map(String::as_str).unwrap_or("dub");
+        return crate::studio::translation::preview_translation(app, studio, language, mode);
     }
     if action == TOOL_CHECK {
         let filter = inputs.get("tool").map(String::as_str).unwrap_or("all");
@@ -1499,6 +1551,11 @@ pub(crate) fn dispatch_registry_call(
     if action == EXTERNAL_IMPORT {
         return execute_external_import(app, studio, inputs);
     }
+    if action == TRANSLATE_DUB {
+        let language = inputs.get("language").map(String::as_str).unwrap_or("Spanish");
+        let mode = inputs.get("mode").map(String::as_str).unwrap_or("dub");
+        return crate::studio::translation::run_translation_action(app, language, mode);
+    }
     if action == TOOL_CHECK {
         let filter = inputs.get("tool").map(String::as_str).unwrap_or("all");
         let snapshot = crate::tooling::refresh(app)?;
@@ -1581,7 +1638,7 @@ mod tests {
     #[test]
     fn registry_lists_asset_and_assistant_actions_with_metadata() {
         let catalog = action_catalog();
-        assert_eq!(catalog.len(), 20);
+        assert_eq!(catalog.len(), 21);
         let mut ids = std::collections::HashSet::new();
         for spec in &catalog {
             assert!(ids.insert(spec.id.clone()), "duplicate action id {}", spec.id);
@@ -1591,7 +1648,7 @@ mod tests {
         }
         for id in [ASSET_PREVIEW, ASSET_ADD_TO_PROJECT, ASSET_SEND_MUSIC, ASSET_SEND_SFX, ASSET_SEND_LOGO,
                    ASSET_SEND_OVERLAY, ASSET_SEND_TITLE_BACKGROUND, ASSET_SEND_BACKGROUND, ASSET_SEND_CLIP, ASSET_SAVE_COPY,
-                   ASSET_SHOW_IN_FOLDER, POST_PUBLISH, EXTERNAL_IMPORT, TOOL_CHECK,
+                   ASSET_SHOW_IN_FOLDER, POST_PUBLISH, EXTERNAL_IMPORT, TOOL_CHECK, TRANSLATE_DUB,
                    "download", "create_reels", "open_browser", "open_folder", "mcp_call", "publish_facebook"] {
             assert!(ids.contains(id), "missing registry action {id}");
         }

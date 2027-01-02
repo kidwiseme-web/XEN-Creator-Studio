@@ -30,6 +30,7 @@ pub(super) enum ArtifactKind {
     Video,
     Narration,
     Captions,
+    CaptionsVtt,
     Package,
     Template,
 }
@@ -40,13 +41,14 @@ impl ArtifactKind {
             Self::Video => "mp4",
             Self::Narration => "wav",
             Self::Captions => "srt",
+            Self::CaptionsVtt => "vtt",
             Self::Package => "xenpack",
             Self::Template => "xentpl",
         }
     }
 
     fn can_open(self) -> bool {
-        matches!(self, Self::Video | Self::Narration | Self::Captions)
+        matches!(self, Self::Video | Self::Narration | Self::Captions | Self::CaptionsVtt)
     }
 }
 

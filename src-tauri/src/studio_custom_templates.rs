@@ -76,6 +76,7 @@ impl Template {
             transitions: Vec::new(), title: None, logo: None,
             redactions: Vec::new(), crop: None, smart_reframe: false,
             overlays: Vec::new(),
+            dub: None,
             production: Some(templates::Production {
                 template: templates::TemplateId::Custom, version: self.revision,
                 allow_variance: false, caption_style: self.caption_style, custom: Some(self.layout.clone()),

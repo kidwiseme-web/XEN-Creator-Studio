@@ -33,7 +33,7 @@ type Props = {
 };
 const formats = { h264Mp4: "Source dimensions", widescreen: "16:9", vertical: "9:16", portrait: "4:5", square: "1:1" };
 
-const artifactKinds = { video: "MP4", narration: "WAV", captions: "SRT", package: "Portable project", template: "Production template" };
+const artifactKinds = { video: "MP4", narration: "WAV", captions: "SRT", captionsVtt: "VTT", package: "Portable project", template: "Production template" };
 
 function time(ms: number) {
   return new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });

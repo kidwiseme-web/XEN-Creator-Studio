@@ -9,6 +9,7 @@ import { LogoWorkspace, type Logo, type LogoSettings } from "./LogoWorkspace";
 import { TitleWorkspace, type Title } from "./TitleWorkspace";
 import { TransitionWorkspace, type Transition, type TransitionEdit } from "./TransitionWorkspace";
 import { TranscriptionWorkspace, type Segment as TranscriptSegment, type Transcript, type TranscriptCut, type TranscriptionJob } from "./TranscriptionWorkspace";
+import { TranslateDubPanel } from "./TranslateDubPanel";
 import { ClipFinder } from "./ClipFinder";
 import { HighlightFinder } from "./HighlightFinder";
 import { DEFAULT_STYLED_CAPTIONS, StyledCaptionOverlay, StyledCaptions, captionRange, transcriptBaseMs, useStyledCues, type StyledCaptionConfig } from "./StyledCaptions";
@@ -1253,6 +1254,9 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
       clipStartMs={view.trim ? Math.round(view.trim.startUs / 1000) : 0}
       run={withJob} place={placeTranscript} cut={cutTranscript} pauseCut={pauseCut} addHighlight={addHighlightFromTranscript} announce={announce}
       onTranscript={setStudioTranscript} />
+    <TranslateDubPanel busy={job !== null} clipStartMs={clipStartMs} clipDurationMs={clipDurationMs}
+      onRefresh={() => void invoke<View>("studio_snapshot").then(next => setView(next)).catch(() => {})}
+      onStatus={announce} />
     <HighlightFinder busy={job !== null} hasEditor={hasEditor}
       sourceName={view.sourceName}
       clipStartMs={clipStartMs}

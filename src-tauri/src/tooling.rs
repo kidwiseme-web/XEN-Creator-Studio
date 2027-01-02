@@ -116,7 +116,7 @@ fn bundled_names(id: &str) -> &'static [&'static str] {
 fn default_fix(id: &str) -> String {
     match id {
         "ollama" => "Next step: install Ollama from https://ollama.com, start it, then press Check again.".into(),
-        "piper" => "Next step: install Piper, add piper.exe to PATH or set its path in Settings > Tools. Voice features are not wired to Piper yet.".into(),
+        "piper" => "Next step: install Piper, add piper.exe to PATH or set its path in Settings > Tools. Piper is used for translated dubs; install at least two voices for two speakers.".into(),
         "ffmpeg" => "Next step: place ffmpeg.exe in the tools folder beside the app, add it to PATH, or set its path in Settings > Tools.".into(),
         "ffprobe" => "Next step: place ffprobe.exe in the tools folder beside the app, add it to PATH, or set its path in Settings > Tools.".into(),
         "whisper" => "Next step: install whisper.cpp (whisper-cli.exe), add it to PATH, or set its path in Settings > Tools. Bundled tiny.en remains the default.".into(),
@@ -265,11 +265,15 @@ pub(crate) fn parse_version(id: &str, output: &str) -> (String, bool) {
         "piper" => {
             let lower = output.to_lowercase();
             let valid = lower.contains("piper") || lower.contains("usage:");
-            let line = output
-                .lines()
-                .find(|line| line.to_lowercase().contains("version"))
-                .unwrap_or("");
-            (if valid && !line.is_empty() { token_after_version(line) } else { String::new() }, valid)
+            let version = first
+                .strip_prefix("piper ")
+                .and_then(|rest| rest.split_whitespace().next())
+                .filter(|token| token.chars().next().is_some_and(|c| c.is_ascii_digit()))
+                .unwrap_or("")
+                .chars()
+                .take(40)
+                .collect::<String>();
+            (version, valid)
         }
         "whisper" => {
             let lower = output.to_lowercase();
@@ -289,7 +293,7 @@ fn probe_args(id: &str) -> &'static [&'static str] {
         "ffmpeg" | "ffprobe" => &["-version"],
         "ollama" => &["--version"],
         "yt-dlp" => &["--version"],
-        "piper" => &["--help"],
+        "piper" => &["--version"],
         "whisper" => &["--help"],
         _ => &[],
     }
@@ -453,7 +457,7 @@ fn detect_one(
                     }
                 }
                 "piper" => {
-                    format!("{base} Voice features are not wired to Piper yet; XEN does not use it for speech.")
+                    format!("{base} Piper is used for translated dubs (pitch-matched voices); install at least two voices for two speakers.")
                 }
                 "whisper" => {
                     format!("{base} XEN uses it when bundled tiny.en cannot cover the audio; bundled tiny.en stays the default.")
@@ -873,7 +877,7 @@ mod tests {
         let snapshot = detect_with(&HashMap::new(), &[root.path().to_path_buf()], &[env.path().to_path_buf()]);
         let piper = snapshot.tool("piper").unwrap();
         let combined = format!("{} {}", piper.status, piper.fix);
-        assert!(combined.contains("Voice features are not wired to Piper yet"));
+        assert!(combined.contains("Piper is used for translated dubs"));
         assert!(!combined.to_lowercase().contains("speech works"));
     }
 

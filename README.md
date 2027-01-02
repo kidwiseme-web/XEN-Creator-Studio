@@ -2,7 +2,7 @@
 
 Free desktop video toolkit for downloading, editing, cutting and posting short videos.
 
-Current release: **0.17.0** (Windows ARM64 and Windows x64).
+Current release: **0.18.0** (Windows ARM64 and Windows x64).
 
 ## Download
 
@@ -10,7 +10,7 @@ Get the free Windows builds from the official release page:
 
 <https://github.com/kidwiseme-web/XEN-Creator-Studio/releases/latest>
 
-For Windows 11 ARM64, download `XEN-Creator-Studio-0.17.0-windows-arm64-setup.exe` (NSIS installer) or `XEN-Creator-Studio-0.17.0-windows-arm64.msi`. For standard 64-bit Windows 10 and 11, use `XEN-Creator-Studio-0.17.0-windows-x64-setup.exe` or `XEN-Creator-Studio-0.17.0-windows-x64.msi`. Portable ZIP files are also published for both architectures.
+For Windows 11 ARM64, download `XEN-Creator-Studio-0.18.0-windows-arm64-setup.exe` (NSIS installer) or `XEN-Creator-Studio-0.18.0-windows-arm64.msi`. For standard 64-bit Windows 10 and 11, use `XEN-Creator-Studio-0.18.0-windows-x64-setup.exe` or `XEN-Creator-Studio-0.18.0-windows-x64.msi`. Portable ZIP files are also published for both architectures.
 
 - The app is free to download and use. There is no subscription and no paywall.
 - The installers include FFmpeg, FFprobe, yt-dlp, Deno, license texts and the 330-item bundled asset library. Third-party tools remain under their own licenses in the `licenses` folder.
@@ -20,6 +20,8 @@ For Windows 11 ARM64, download `XEN-Creator-Studio-0.17.0-windows-arm64-setup.ex
 ## Main features
 
 - **Home start dashboard** (0.17.0): Home is the one starting point. Cards open Find media (Tube with seven provider tabs), My library (Asset Library with the provider strip), Studio, Assistant, Translate and dub, Captions and burn-in, Tools detection and Settings. Each card shows live state: what is connected, what needs a key and which tool is missing. A numbered four-step flow shows where you are: find media, send to library, add to a project, produce in Studio.
+
+- **Stacked proof** (0.18.0): one real Studio project stacks trim, split, vertical 9:16 reframe, cleanup crop, redaction, transition, title, logo, image overlay, burned-in captions, music bed with fades and a Spanish translate/dub pass in one export (18.000000 s, 1080 x 1920, 30 fps, 552,540 bytes). Unlinked image overlays block export with a plain note and can be relinked per layer with "Locate original image". See `docs/engineering/XEN_CAPABILITY_GAPS_2026.md` for the stacking limits (animated Styled captions remain a separate export path).
 
 - **Download**: save video and audio from supported links.
 - **Tube** (0.7.0): search and browse YouTube inside the side panel with category tabs (Music, Videos, Gaming, News, Sports, Podcasts, Learning, Shorts, Movies) and play results in YouTube's own IFrame player beside the grid. "Send to download" on every card and in the player goes through the normal Assistant download preview, output folder and Job log. A "Paste a link" box resolves a link, shows its title and thumbnail, plays YouTube links and sends them to download with no key. Search and category tabs use the free YouTube Data API v3 with a key you paste in Settings; the key is stored with Windows DPAPI protection and never shown unmasked. Quota: `search.list` has its own 100 calls per day bucket, all other calls share 10,000 units per day, and both reset at midnight Pacific; the panel shows the search calls left today. The most-popular category tabs use YouTube's fixed category ids (Music 10, Videos 22, Gaming 20, News 25, Sports 17, Learning 27, Movies 30); Podcasts and Shorts use YouTube search with documented filters because YouTube has no most-popular podcast or Shorts category in the Data API. Watching uses the YouTube player and downloads nothing. With no key, the Tube opens a plain setup panel with three Google Cloud steps, a console button and the working paste-link box, never a blank screen or fake results. Errors are plain words with a next step. Download only content you have the right to keep.

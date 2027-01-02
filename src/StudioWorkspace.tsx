@@ -73,6 +73,7 @@ type View = {
   transitions: Transition[];
   title: Title | null;
   overlays?: OverlayLayer[];
+  dub?: unknown;
   logo: Logo | null;
   redactions: CleanupRegion[];
   crop: CleanupCrop | null;
@@ -225,6 +226,7 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
   const missingClips = view.clips.filter(clip => !clip.linked).length;
   const missingAudio = view.audio?.mix.clips.filter(clip => !view.audio?.linked.includes(clip.id)).length ?? 0;
   const missingLogo = Boolean(view.logo && !view.logo.linked);
+  const missingOverlays = (view.overlays ?? []).filter(layer => layer.asset && layer.linked === false).length;
   const unattached = Boolean((view.intro && !view.intro.imageUrl) || (view.outro && !view.outro.imageUrl));
   const composition = compositionMode ? view.composition : null;
   const playbackUrl = composition?.url ?? view.previewUrl;
@@ -566,7 +568,7 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
 
   function exportClip(force = false) {
     stopSequence();
-    if (!canExport || unattached || missingLogo) return;
+    if (!canExport || unattached || missingLogo || missingOverlays > 0) return;
     if (!force && exportVerdict && !exportVerdict.fits) {
       setExportConfirm({ name: exportVerdict.name, problems: exportVerdict.problems });
       announce("Export check has warnings for " + exportVerdict.name + ". Choose Export anyway to export.");
@@ -944,12 +946,18 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
     });
   }
 
-  async function overlayPick(role: "overlay" | "titleBackground") {
+  async function overlayPick(role: "overlay" | "titleBackground", relink: string | null = null) {
     if (job !== null) return;
     try {
-      const next = await invoke<View | null>("studio_overlay_pick", { role, operationId: null });
-      if (next) adopt(next, true);
+      const next = await invoke<View | null>("studio_overlay_pick", { role, relink, operationId: null });
+      if (next) {
+        adopt(next, true);
+        if (relink) announce("Original overlay image linked.");
+      }
     } catch (reason) { setError(String(reason)); }
+  }
+  async function overlayRelink(id: string) {
+    await overlayPick("overlay", id);
   }
   async function overlayEdit(id: string, patch: OverlayPatch) {
     if (job !== null) return;
@@ -1143,7 +1151,7 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
           {view.packageBytes != null && <button type="button" className="secondary" disabled={job !== null} onClick={exportPackage}>
             Save portable package (about {size(view.packageBytes)})
           </button>}
-          <button className="primary" data-export disabled={job !== null || !canExport || unattached || missingLogo}
+          <button className="primary" data-export disabled={job !== null || !canExport || unattached || missingLogo || missingOverlays > 0}
             aria-describedby={isSequence && missingClips > 0 ? "studio-sequence-export" : undefined} onClick={() => exportClip()}>Export MP4</button>
         </>}
       </div>
@@ -1222,9 +1230,10 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
       Relink the {missingImages.join(" and ")} {missingImages.length === 1 ? "image" : "images"} to export.
       {" "}<a href="#studio-images-heading">Go to intro &amp; outro</a>
     </p>}
-    {(missingAudio > 0 || missingLogo) && <p className="studio-relink-note">
+    {(missingAudio > 0 || missingLogo || missingOverlays > 0) && <p className="studio-relink-note">
       {missingAudio > 0 && <>Locate {missingAudio} {missingAudio === 1 ? "audio source" : "audio sources"} in Audio tracks. </>}
-      {missingLogo && "Locate the original logo in Logo overlay."}
+      {missingLogo && "Locate the original logo in Logo overlay. "}
+      {missingOverlays > 0 && <>Locate {missingOverlays} missing overlay {missingOverlays === 1 ? "image" : "images"} in Overlay layers.</>}
     </p>}
     {view.catalogNotice && <p className="message notice" role="status">{view.catalogNotice}</p>}
     {view.workerDiagnostic && <p className="studio-worker-note">{view.workerDiagnostic}</p>}
@@ -1330,7 +1339,7 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
         duration={Math.floor((view.audio?.programSamples ?? 0) / 48)} busy={job !== null} edit={editTitle} />}
     {hasProject && view.sequenceImportAvailable &&
       <OverlayWorkspace overlays={view.overlays ?? []} busy={job !== null}
-        pick={overlayPick} edit={overlayEdit} toggle={overlayToggle} move={overlayMove} remove={overlayRemove} />}
+        pick={overlayPick} edit={overlayEdit} toggle={overlayToggle} move={overlayMove} remove={overlayRemove} relink={id => { void overlayRelink(id); }} />}
     {hasProject && view.sequenceImportAvailable &&
       <LogoWorkspace key={"logo:" + JSON.stringify(view.logo)} logo={view.logo} busy={job !== null} pick={chooseLogo} edit={editLogo} />}
     {hasProject && view.sequenceImportAvailable &&
@@ -1350,8 +1359,8 @@ export function StudioWorkspace({ ref, visible, onStatus }: {
             </button>}
           </div>
 
-          {(hasMix || Boolean(view.logo) || Boolean(view.title) || view.transitions.length > 0 || view.exportPreset !== "h264Mp4" || view.redactions.length > 0 || Boolean(view.crop) || Boolean(view.captions?.cues.length && !view.captions.stale) || (view.media && !isSequence && (view.intro || view.outro))) && <div className="studio-transport">
-            <button className="secondary" disabled={job !== null || compositionMode || unattached || (hasMix && !view.canExport)}
+          {(hasMix || Boolean(view.logo) || Boolean(view.title) || view.transitions.length > 0 || view.exportPreset !== "h264Mp4" || view.redactions.length > 0 || Boolean(view.crop) || Boolean(view.dub) || (view.overlays ?? []).length > 0 || Boolean(view.captions?.cues.length && !view.captions.stale) || (view.media && !isSequence && (view.intro || view.outro))) && <div className="studio-transport">
+            <button className="secondary" disabled={job !== null || compositionMode || unattached || ((hasMix || (view.overlays ?? []).length > 0) && !view.canExport)}
               onClick={openComposition}>{hasMix ? "Prepare mixed preview" : "Preview composition"}</button>
             {compositionMode && <button className="secondary" onClick={() => switchPlayer(false)}>Back to source preview</button>}
           </div>}

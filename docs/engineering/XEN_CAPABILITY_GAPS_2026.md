@@ -338,3 +338,27 @@ Honest limits:
 - On a fresh profile with no Studio project, Caption styles has no details panel to open; the Captions tile lands on Studio and the import area.
 - Keyed outside providers (Pixabay, Pexels, Giphy, Freesound) still need Frank's keys for live search. YouTube live search still needs a YouTube key.
 - x64 0.17.0 built and packaged, not launched live. ARM64 is the live-tested build.
+
+# Mission 0.18.0 — Stacked proof (January 2, 2027)
+
+One real project, "Stacked proof", now stacks every requested Studio effect in one composition and exports a real MP4. Project: `.toolchain/mission-058/proof/Stacked proof.xenproj` (8,850 bytes). Export: `.toolchain/mission-058/proof/Stacked proof.mp4` (552,540 bytes, 18.000000 s, 1080 x 1920, 30 fps, H.264 + AAC stereo 48 kHz, SHA-256 6CF5EAABBA4B917FDD83CEEE235C93089E0CB953D4D313E3CC986B2E0E0CFCF8).
+
+What stacks in one Sequence export:
+- Trim (29 s to 18 s), split at 6 s and 12 s (3 clips), vertical 9:16 format, Smart reframe (analysis 3 clips, 36 samples at 2 per second, 2469 ms), cleanup crop top/bottom 2%, redaction cover top-left, Fade to black 10-frame transition at boundary 1 to 2, text title, logo watermark, image overlay with timing/opacity/position, caption style highContrast with 4 burned-in cues, music bed with fade in 0.5 s and fade out 2.5 s, original gain 45%, and a Spanish translate/dub pass (2 speakers, 5 turns, 5 of 5 translated, narration WAV 1,728,044 bytes / 18 s) all apply together in one export.
+- Burn-in proof: exported frames inspected at 1.0 s (title, redaction, logo, overlay), 7.5 s ("And then I got some stuff." caption, logo, overlay), 11.5 s ("No." caption), 15.0 s (logo, overlay). Audio RMS shows the dub louder at 6-12 s (-16.9 to -17.5 dBFS against -33.7 to -37.6 elsewhere) and fade-out at 17.8-18 s (-49.5 dBFS against -36.7 just before).
+
+Stacking defects fixed in 0.18.0:
+- Preview and export conditions now include redactions, crop, smart_reframe and dub. Before, a project with one of those effects could use the plain single-clip path and lose the stacked Sequence path.
+- Image overlays now have a linked flag, export and preview require every overlay linked, and a note says how many images are missing. Added studio_overlay_pick(relink: Option<Uuid>) and a per-layer "Locate original image" button, with identity check (volume, file index, size, mtime) that updates the layer in place. A copied overlay/source/audio with a changed mtime is rejected with a plain message.
+
+Tools that do not stack or have limits (plain reasons):
+- Styled captions (animated) is a separate burn-in export path from the project caption style. It cannot be combined with the Sequence stack in one export yet, so Stacked proof uses the project Caption styles panel (highContrast, burned in). This remains a gap.
+- Prepare mixed preview renders the full stack into a composition preview, but the preview does not fill sequence.reframe; the export computes and records the Smart reframe result. Preview is a probe, not the proof.
+- Reopen rule stays: a saved project never authorizes opening media by itself. After close/reopen, all media links are unlinked and export is disabled until each original is located. Relink requires the original file identity. After a profile restore, source must come from `test-fixtures/stress-015/01_three_speakers.mp4`; the linked dub `01-three-speakers-spanish-dub-3.wav` must come from the folder that generated it (the proof folder).
+- Translate/dub: turn 1 kept its edit "Y luego yo", so "Save turn" was disabled because the saved text was unchanged. This is disabled-state behaviour, not a dead button. Translate/dub is still turn detection from voice change, not diarization.
+- Pixabay, Pexels, Giphy and Freesound live search need Frank's API keys; tests showed the plain key line and 0 requests. YouTube live search still needs a YouTube key.
+- x64 0.18.0 built and packaged, not launched live. ARM64 is the live-tested build.
+
+Checks on installed ARM64 0.18.0: tsc exit 0; native tests 163 passed, 0 failed, 49 ignored; assistant "what tools do I have" 5 of 6 tools detected in 8609 ms (Whisper missing; Ollama, Piper, FFmpeg, FFprobe, yt-dlp found); Studio click check and fourth Home/Tube/Asset Library click check passed with no regression. Full tables: docs/engineering/XEN_CLICK_CHECK_2026.md Parts 4 and 5.
+
+Release assets 0.18.0 (unsigned, package.ps1): ARM64 zip 247,554,436 CA1B2B80A0059F4C0AFE743419D1A70CC74DF0CE2A0E9A95CC6200E225FF4B6F; setup 199,419,556 1A7F4DC768133360585D1626DE1376A80CE4D3D75719C72EAB7AEFDA2D10B846; msi 247,730,556 EB8F3538779F6255BBFF643869FDA3BB822CE9AD046A0F84A460CBB823CB3D21. x64 zip 296,369,972 D0C8147F0A02D57F08B83FFDE36CEC0C476B2B474B7169943EC6BBFB3B97FBE8; setup 239,453,056 D5BD5A252571831A2D81439C8BB50E70B65B864FAE56AF14FD9959D69695E42D; msi 296,182,140 1B99CDA9D2BCF49928336CB718C589BD38133F4322065773715C6FCD1152FC76.

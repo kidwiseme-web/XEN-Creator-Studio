@@ -248,6 +248,7 @@ pub(crate) struct OverlayView {
     pub enabled: bool,
     pub opacity: u8,
     pub role: OverlayRole,
+    pub linked: bool,
 }
 
 pub(crate) fn overlay_timing(project: &Project, overlay: &Overlay) -> (Option<u32>, Option<u32>) {
@@ -328,6 +329,7 @@ impl Session {
                     enabled: overlay.enabled,
                     opacity: overlay.opacity,
                     role: overlay.role,
+                    linked: self.overlay_sources.iter().any(|image| image.identity == overlay.identity),
                 }
             })
             .collect()
@@ -476,7 +478,14 @@ impl Session {
                     .is_none_or(|mix| {
                         require_sequence_worker().is_ok()
                             && audio::sources_for(mix, &self.audio_assets).is_ok()
-                    }),
+                    })
+                && self.project.as_ref().is_none_or(|project| {
+                    project.overlays.iter().all(|overlay| {
+                        self.overlay_sources
+                            .iter()
+                            .any(|image| image.identity == overlay.identity)
+                    })
+                }),
             clip_limit: MAX_CLIPS,
             can_undo: !self.undo.is_empty(),
             audio: self.project.as_ref().map(|project| {
@@ -1441,6 +1450,10 @@ pub(crate) async fn studio_composition_preview(
                     || project.captions.is_some()
                     || !project.transitions.is_empty()
                     || project.export_preset != ExportPreset::H264Mp4
+                    || !project.redactions.is_empty()
+                    || project.crop.is_some()
+                    || project.smart_reframe
+                    || project.dub.is_some()
             })
             .map(|_| session.sequence_plan())
             .transpose()?
@@ -1501,16 +1514,32 @@ pub(crate) async fn studio_overlay_pick(
     app: State<'_, AppState>,
     operation_id: Option<u32>,
     role: Option<OverlayRole>,
+    relink: Option<Uuid>,
 ) -> Result<Option<View>, String> {
     require_sequence_worker()?;
     let work = studio.begin(&app, operation_id)?;
-    if studio.session()?.project.is_none() {
-        return Err("Open a Studio project first.".into());
-    }
-    let role = role.unwrap_or(OverlayRole::Overlay);
-    let title = match role {
-        OverlayRole::TitleBackground => "Choose a title background image",
-        OverlayRole::Overlay => "Choose an overlay image",
+    let previous = studio
+        .session()?
+        .project
+        .clone()
+        .ok_or("Open a Studio project first.")?;
+    let (title, expected) = if let Some(id) = relink {
+        let overlay = previous
+            .overlays
+            .iter()
+            .find(|overlay| overlay.id == id)
+            .ok_or("The project has no such overlay.")?;
+        let title = match overlay.role {
+            OverlayRole::TitleBackground => "Locate original title background image",
+            OverlayRole::Overlay => "Locate original overlay image",
+        };
+        (title, Some((overlay.identity.clone(), overlay.role)))
+    } else {
+        let role = role.unwrap_or(OverlayRole::Overlay);
+        (match role {
+            OverlayRole::TitleBackground => "Choose a title background image",
+            OverlayRole::Overlay => "Choose an overlay image",
+        }, None)
     };
     let picker = window
         .dialog()
@@ -1524,6 +1553,29 @@ pub(crate) async fn studio_overlay_pick(
     if work.cancel.load(Ordering::Acquire) {
         return Err(CANCELLED.into());
     }
+    if let Some((identity, _)) = expected {
+        let cancel = work.cancel.clone();
+        let cache = studio.preview_cache.clone();
+        let image = tauri::async_runtime::spawn_blocking(move || {
+            media::composition::load_image(&path, Some(&identity), &cache, &cancel)
+        })
+        .await
+        .map_err(|_| "The overlay worker stopped.")??;
+        if work.cancel.load(Ordering::Acquire) {
+            return Err(CANCELLED.into());
+        }
+        let mut session = studio.session()?;
+        if session.project.as_ref() != Some(&previous) {
+            return Err("The active project changed.".into());
+        }
+        session
+            .overlay_sources
+            .retain(|prior| prior.identity != image.identity);
+        session.overlay_sources.push(Arc::new(image));
+        session.composed = None;
+        return Ok(Some(session.view()));
+    }
+    let role = role.unwrap_or(OverlayRole::Overlay);
     studio.action_add_overlay_asset(&path, role)?;
     Ok(Some(studio.session()?.view()))
 }
@@ -2553,6 +2605,10 @@ pub(crate) async fn studio_export(
             || project.captions.is_some()
             || !project.transitions.is_empty()
             || project.export_preset != ExportPreset::H264Mp4
+            || !project.redactions.is_empty()
+            || project.crop.is_some()
+            || project.smart_reframe
+            || project.dub.is_some()
         {
             ExportPlan::Sequence(session.sequence_plan()?)
         } else {

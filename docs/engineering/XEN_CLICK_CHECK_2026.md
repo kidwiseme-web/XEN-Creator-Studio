@@ -85,3 +85,75 @@ Home screenshot and visible area without scrolling:
 - Screenshot: `.toolchain/mission-057/home-017.png` (CDP screenshot, 1169 x 763 viewport).
 - Without scrolling: all 8 cards are visible (card rows top 525 to bottom 701), plus the Start here heading and One-app flow heading/status.
 - The 4 numbered flow step buttons sit at top 756 and bottom 806, so 43 px of scroll shows them completely. The whole Home dashboard (heading, 8 cards, flow heading, 4 steps) fits in 806 px, about 1.06 screens at this viewport. Full page scroll height is 3597 px because the landing sections, download links and footer follow below.
+
+## Part 4 - installed 0.18.0 Studio, Stacked proof (January 2, 2027)
+
+Installed Windows ARM64 app read `Version 0.18.0`. Project: "Stacked proof" (`Stacked proof.xenproj`, 8,850 bytes) made from `test-fixtures/stress-015/01_three_speakers.mp4`. Evidence files: `.toolchain/mission-058/step1.json` (trim and split), `click-studio-a.json` (50-step effect pass), `click-studio-captions-fix.json` (9 steps), `click-studio-preview.json` (12 entries), `click-studio-b.json` (6 steps), `reopen-before-relink.json` (reopen state), `export-probe.json` (export facts).
+
+Reopen after close: the project came back with 3 clips (0-6 s, 6-12 s, 12-18 s), trim 29 s to 18 s, vertical format, smart reframe on, cleanup crop and 1 redaction, 1 transition, title, logo, 1 overlay, 4 highContrast caption cues, music with fades/mix, and the dub audio clip. All media links were unlinked after reopen by design: export was disabled, note said "Locate 3 missing clips..." plus audio, logo and overlay notes. Relinked through the UI pickers: source from `test-fixtures/stress-015/01_three_speakers.mp4`, music bed, logo, overlay ("Locate original overlay image") and a regenerated dub `01-three-speakers-spanish-dub-3.wav` (pick the original generated file). After relink: `canExport true`, `dirty false`.
+
+| Effect control (Studio) | Before | After (clicked) | Result |
+| --- | --- | --- | --- |
+| Trim (stack build) | Source 29.000000 s, 1 clip | Trim 29 s to 18.000000 s applied: clip 0-18 s | PASS (`step1.json`) |
+| Split at playhead (twice, stack build) | 1 clip 0-18 s | Split at 6 s and 12 s: 3 clips 0-6000000, 6000000-12000000, 12000000-18000000 us; middle clip selected | PASS (`step1.json`) |
+| Production format select | vertical | square -> vertical | PASS (preset changed, 3 clips kept) |
+| Smart reframe checkbox | true | false -> true | PASS |
+| Analyze this clip (Smart reframe) | No reframe result | 12 samples, 772 ms; export later recorded vertical, 3 clips, 36 samples at 2 per second, 2469 ms | PASS |
+| Cleanup: Add cover area | redactions 1, domAreas 1 | domAreas 2 | PASS |
+| Cleanup: Apply cleanup | redactions 1 | redactions 2 | PASS |
+| Cleanup: Clear cleanup | redactions 2 | redactions 0, crop null | PASS |
+| Undo / Redo / Undo cleanup | redactions 0 | 0 -> 1 -> 2 -> 1 restored | PASS |
+| Text overlay: edit + Apply | Existing title | Title text changed and applied; restored to "STACKED PROOF 0.18" (top, 500-4500 ms) | PASS |
+| Remove text overlay + Undo | title set | title null -> restored | PASS |
+| Watermark size + Apply watermark settings | size 20, bottomRight, opacity 95 | size 22 -> 20; logo linked true | PASS |
+| Remove watermark + Undo | logo set | logo null, linkedAudio 2 kept -> restored | PASS |
+| Overlay Visible checkbox | on | off -> on | PASS |
+| Overlay opacity | 90 | 80 -> 90 | PASS |
+| Overlay position | bottomLeft | topRight -> bottomLeft | PASS |
+| Overlay start | 500 ms | 700 ms -> 500 ms | PASS |
+| Overlay Delete layer + Undo | 1 layer | 0 layers -> 1 layer, linked true | PASS |
+| Overlay relink button ("Locate original image") | layer unlinked, export blocked | "Locate original overlay image" picker, original overlay-banner.png; layer linked true, export enabled | PASS (tested during relink and again in pass B) |
+| Caption style select | highContrast | top -> highContrast | PASS |
+| Captions: Confirm caption timing | stale true after dub | stale false; 4 cues, highContrast | PASS |
+| Caption edit first cue + Apply | "And then I got some stuff." | "And then I got some stuff.!"; restored to original | PASS |
+| Caption Duplicate at playhead + Undo | 4 cues | 5 cues -> 4 cues | PASS in caption pass (A step returned 4 only because captions were stale before Confirm timing; fixed, then passed) |
+| Caption Remove + Undo | 4 cues | 3 cues -> 4 cues | PASS |
+| Audio: select music clip + Read waveform | Music clip present | Inspector true, waveform true | PASS |
+| Audio fade out | 2.5 s | 2.0 s (96000 us) -> restored 2.5 s | PASS |
+| Audio Mix: original gain | 45% | 40% -> 45% applied | PASS |
+| Video transitions: boundary select + Apply | No transition | Fade to black, 10 frames at boundary 1 to 2 | PASS |
+| Video transitions: Remove then Apply again | 1 transition | 0 -> 1 (kept in stack) | PASS |
+| Preview transport: Prepare preview | No video | Source preview video present; message "Dubbing and captions finished: 5 turn(s), 2 speaker(s)." | PASS |
+| Preview Play | paused true, t 0 | paused false, t 0.67 s | PASS |
+| Preview Mute | muted false | muted true; button became Unmute | PASS (preview has no Stop control; controls are Play/Pause, Restart, Mute/Unmute, volume, position) |
+| Preview Restart | t 1.78 s | t 0.65 s | PASS |
+| Prepare mixed preview | No composition | Composition ["Mixed production", 0, 18000000]; message "Composition preview ready."; buttons Play, Restart, Unmute, Safe-area guides, segment seek, Stop sequence | PASS |
+| Back to source preview | Mixed composition shown | Source preview shown | PASS |
+| Translate & dub: Find speakers | 2 speakers, 5 turns | 2 speakers, 5 turns | PASS |
+| Translate & dub: Translate turns | 5 turns | 5 of 5 translated (Ollama llama3.2:3b, 53.4 s), SRT 231 bytes, VTT 229 bytes | PASS |
+| Translate & dub: edit turn 1 + Save turn | translated turn "Y luego yo" | Edit kept; Save turn disabled because text equals saved turn | PASS as disabled state (no dead button; no state damage) |
+| Translate & dub: Captions only | SRT 231 / VTT 229 bytes | SRT 231 / VTT 229 bytes written | PASS |
+| Translate & dub: Dub and captions | 5 turns translated | Narration WAV 01-three-speakers-spanish-dub-3.wav, 1,728,044 bytes, 18 s, 5 voice(s), linkedAudio 2, audio clips music-bed.wav + dub-3.wav | PASS |
+| Save project | dirty true | dirty false, message "Project saved." | PASS |
+| Export MP4 (after caption confirm + save) | canExport true | Saved Stacked proof.mp4, message "Verified MP4 saved: Stacked proof.mp4 · 0.55 MB." | PASS |
+
+Export facts (`.toolchain/mission-058/export-probe.json`): duration 18.000000 s; 1080 x 1920; 30/1 fps, 540 frames; H.264; AAC stereo 48 kHz, 845 frames, 18 s; 552,540 bytes; bitrate 245,573 bit/s; SHA-256 `6CF5EAABBA4B917FDD83CEEE235C93089E0CB953D4D313E3CC986B2E0E0CFCF8`.
+
+Burned-in caption frames inspected in `.toolchain/mission-058/frames/`: at 1.0 s title "STACKED PROOF 0.18", redaction top-left, logo bottom-right, overlay banner bottom-left; at 7.5 s high-contrast caption "And then I got some stuff." with logo and overlay; at 11.5 s caption "No."; at 15.0 s logo and overlay remain. Studio screenshots: `.toolchain/mission-058/studio-stacked-title.png` (2.0 s mixed preview with title, redaction, logo, overlay), `studio-stacked-caption.png` (7.5 s caption), `exported-playing.png` (exported Stacked proof.mp4 playing in Studio at 8.48 s, source 1080 x 1920, 30 fps, 17.999999 s, 0.55 MB).
+
+## Part 5 - second full click check of Home, Tube and Asset Library on installed 0.18.0 (January 2, 2027)
+
+Done on the installed ARM64 0.18.0 app after the Studio checks, to catch shared-state regressions. Evidence: `.toolchain/mission-058/check-hta2.json` (full) and `short-click-018.json` (short repeat). Version read on Home: `Version 0.18.0`.
+
+| Area | Clicked or read | Result |
+| --- | --- | --- |
+| Home tiles (8) | find-media -> Tube (youtube tab, 7 tabs); library -> Asset Library (Library tab); studio -> Studio; assistant -> Assistant; translate -> Studio; captions -> Studio; tools -> Settings; settings -> Settings | PASS, 8 of 8 landed on the expected workspace/heading |
+| Home flow steps (4) | Step 1 Tube; Step 2 Asset Library Openverse; Step 3 Asset Library Library; Step 4 Studio | PASS, 4 of 4; status "You are here: Step 4 of 4 — Produce in Studio." |
+| Home live state lines | 8 of 8 filled: 7 tabs ready/key summary; 330 assets, 0 outside; project 1 clip in Stacked proof; Ollama running; Piper ready; Whisper tiny.en + FFmpeg ready; 5 of 6 tools detected in 7463 ms (Whisper missing; Ollama, Piper, FFmpeg, FFprobe, yt-dlp found); 0 of 4 outside keys, YouTube key saved | PASS |
+| Tube tabs (7) | YouTube, Pixabay, Pexels, Giphy, Freesound, Openverse, Wikimedia Commons | PASS. 4 keyed providers show key line and disabled search, 0 request. Openverse and Wikimedia ready. |
+| Tube Openverse live search | Query "rain" | PASS: 20 results, meta "Openverse · rain · Image · page 1 · about 240 result(s) · 20 on this page · 286 ms · requests this session: 1"; cards have Open licence page, Open source page, Preview, Download, Send to library |
+| Asset Library tabs (7) | Library, Openverse, Wikimedia, Pixabay, Pexels, Giphy, Freesound | PASS. Library: 330 cards, 300 Add to project buttons; keyed providers show key line; Openverse/Wikimedia ready. |
+| Asset Library Openverse live search | Query "rain" | PASS: 20 results, meta "Openverse · rain · Image · page 1 · about 240 result(s) · 20 on this page · 166 ms · requests this session: 2"; same card buttons |
+| Short repeat on 0.18.0 | Home version, tiles find-media/library/studio/assistant, Tube 7 tabs + Openverse ready, Asset Library Library 330 cards + Openverse "Search Openverse" + Wikimedia "Search Wikimedia Commons" | PASS (`.toolchain/mission-058/short-click-018.json`) |
+
+No regression found in Home, Tube or Asset Library. Note for test automation: the first provider mount can wait several seconds while Windows secret reads or the asset catalog hold the app main thread; wait for the provider-info panel and an enabled `Search <Provider>` button before clicking.

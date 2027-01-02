@@ -12,6 +12,7 @@ export type OverlayLayer = {
   enabled: boolean;
   opacity: number;
   role: string;
+  linked?: boolean;
 };
 
 export type OverlayPatch = {
@@ -33,7 +34,7 @@ const positions = [
   ["bottomRight", "Bottom right"],
 ];
 
-export function OverlayWorkspace({ overlays, busy, pick, edit, toggle, move, remove }: {
+export function OverlayWorkspace({ overlays, busy, pick, edit, toggle, move, remove, relink }: {
   overlays: OverlayLayer[];
   busy: boolean;
   pick: (role: "overlay" | "titleBackground") => void;
@@ -41,6 +42,7 @@ export function OverlayWorkspace({ overlays, busy, pick, edit, toggle, move, rem
   toggle: (id: string) => void;
   move: (id: string, direction: "up" | "down") => void;
   remove: (id: string) => void;
+  relink: (id: string) => void;
 }) {
   const [rows, setRows] = useState<Record<string, { start: string; end: string; opacity: string; position: string }>>({});
   useEffect(() => {
@@ -106,6 +108,8 @@ export function OverlayWorkspace({ overlays, busy, pick, edit, toggle, move, rem
               </select></label>
             </div>
             <div className="library-actions">
+              {layer.asset && layer.linked === false && <button type="button" className="secondary" disabled={busy}
+                aria-label={"Locate original image for " + label} onClick={() => relink(layer.id)}>Locate original image</button>}
               <button type="button" className="secondary" disabled={busy || layer.ordering === 0} onClick={() => move(layer.id, "up")}>Move up</button>
               <button type="button" className="secondary" disabled={busy || layer.ordering >= overlays.length - 1} onClick={() => move(layer.id, "down")}>Move down</button>
               <button type="button" className="secondary" disabled={busy} onClick={() => remove(layer.id)}>Delete layer</button>
